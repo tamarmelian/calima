@@ -31,7 +31,7 @@ const LOOK_EN = {
 const NEG = 'static, frozen, blurry, low quality, distorted face, extra limbs, deformed hands, text, subtitles, watermark, jpeg artifacts';
 
 const pad = (n) => String(n).padStart(3, '0');
-const clipName = (i) => `p${pad(i + 1)}.mp4`;
+const clipName = (i, v = 0) => `p${pad(i + 1)}${v ? '-' + v : ''}.mp4`;
 const fmtTime = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
 const pick = (list, rx) => list.find((n) => rx.test(n));
 function b64Blob(data, mime) {
@@ -98,7 +98,7 @@ with exactly ${count} shots.`;
 
 export function initVideo(ctx) {
   const blank = () => ({
-    id: 'v' + Date.now().toString(36), idea: '', lyrics: '', director: '', kind: 'historia', look: 'Cine', ratio: '16:9',
+    id: 'v' + Date.now().toString(36), ver: 0, segs: null, idea: '', lyrics: '', director: '', kind: 'historia', look: 'Cine', ratio: '16:9',
     span: 'full', custom: 60, start: 0, song: null, chars: [], shots: [], final: null,
   });
   let D = Object.assign(blank(), store.get('video', {}));
@@ -107,6 +107,7 @@ export function initVideo(ctx) {
   let busy = '';
   let running = 0;
   let stopAll = false;
+  let piloting = false;
   const thumbs = new Map();    // índice de plano -> URL de la imagen fija
   const owns = new Map();      // índice de plano -> imagen propia lista para viajar (solo en memoria)
 
@@ -137,7 +138,7 @@ export function initVideo(ctx) {
     a.onloadedmetadata = () => {
       audio = file;
       D.song = { name: file.name, size: file.size, duration: Math.round(a.duration * 10) / 10, uploaded: false };
-      D.start = 0; D.final = null;
+      D.start = 0; D.final = null; delete D.segs;
       URL.revokeObjectURL(url); save(); paint();
     };
     a.onerror = () => { URL.revokeObjectURL(url); toast('No pude leer ese audio. Prueba con MP3, M4A o WAV.', 5000); };
@@ -155,8 +156,72 @@ export function initVideo(ctx) {
     busy = ''; paint();
   }
 
+  const audioName = () => 'cancion' + (/\.\w{2,4}$/.exec(D.song?.name || '')?.[0].toLowerCase() || '.mp3');
+  async function ensureSong() {
+    if (!D.song) throw new Error('Sube antes la canción.');
+    if (D.song.uploaded) return;
+    if (!audio) throw new Error('Vuelve a elegir la canción: al recargar la app se pierde el archivo.');
+    await putFile(audio, audioName());
+    D.song.uploaded = true; save();
+  }
+
+  /** Saca la letra del audio con Whisper, con el segundo en que se canta cada frase. */
+  async function transcribe() {
+    try {
+      await ensureSong();
+      busy = 'Escuchando la canción para sacar la letra…'; paint();
+      const out = await runJob({ op: 'letra', pid: D.id, name: audioName() }, 20 * 60000);
+      D.segs = (out.segments || []).map((x) => ({ a: x.start, b: x.end, t: x.text }));
+      D.lyrics = D.segs.length ? D.segs.map((x) => x.t).join('\n') : (out.text || '');
+      save();
+      busy = ''; paint();
+      if (!D.lyrics) toast('No he entendido ninguna voz en el audio.', 5000);
+      return !!D.lyrics;
+    } catch (e) { busy = ''; paint(); toast(e.message || explain(e), 7000); return false; }
+  }
+
+  /** La IA decide de qué va, el tipo, el estilo y los protagonistas a partir de la letra y de lo que haya escrito el usuario. */
+  async function concept() {
+    busy = 'Pensando el videoclip…'; paint();
+    try {
+      const prompt = `You are a music video director. Read the song and decide the concept of its video.
+
+${D.idea.trim() ? `What the artist wants: ${D.idea.trim()}\n` : ''}${D.director.trim() ? `Artist notes: ${D.director.trim()}\n` : ''}Lyrics:
+${(D.lyrics || 'instrumental, no lyrics').slice(0, 2500)}
+
+Answer with JSON only:
+{"idea":"what the song is about and what the video shows, two sentences, in Spanish","kind":"one of: ${KINDS.map((k) => k.id).join(', ')}","look":"one of: ${LOOKS.join(', ')}","characters":[{"name":"short name","look":"English description: adult, gender, age, hair, face, build, clothes, colors"}]}
+Use one to three characters. All characters are adults.`;
+      let res;
+      try { res = parseJson(await ask(prompt, 700)); } catch { res = parseJson(await ask(prompt, 700)); }
+      if (!D.idea.trim() && res.idea) D.idea = String(res.idea);
+      if (KINDS.some((k) => k.id === res.kind)) D.kind = res.kind;
+      if (LOOKS.includes(res.look)) D.look = res.look;
+      if (!D.chars.length && Array.isArray(res.characters)) D.chars = res.characters.slice(0, 3).filter((c) => c && c.look).map((c) => ({ name: String(c.name || ''), look: String(c.look) }));
+      save(); busy = ''; paint();
+      return true;
+    } catch (e) { busy = ''; paint(); toast(/JSON/.test(e.message || '') || e instanceof SyntaxError ? 'La IA se lio pensando el concepto. Dale otra vez.' : (e.message || explain(e)), 6000); return false; }
+  }
+
+  /** Piloto automático: letra, concepto, guion, planos y montaje, sin tocar nada más. */
+  async function autopilot() {
+    if (!wanFiles()) return toast('Faltan los modelos de vídeo. Actualiza la lista de modelos en Ajustes.', 6000);
+    if (!ctx.model()) return toast('Elige un modelo de imagen en la pantalla de crear.');
+    if (!D.song && !D.idea.trim() && !D.lyrics.trim()) return toast('Sube la canción o cuenta de qué va.');
+    piloting = true; stopAll = false; paint();
+    try {
+      if (D.song && !D.lyrics.trim() && !(await transcribe())) toast('Sigo sin letra: me guío por lo que has escrito.', 4000);
+      if (stopAll || !(await concept())) return;
+      if (stopAll || !(await plan())) return;
+      if (stopAll) return;
+      await generate(null, true);
+      if (stopAll || !doneCount()) return;
+      await assemble();
+    } finally { piloting = false; paint(); }
+  }
+
   async function plan() {
-    if (!D.idea.trim() && !D.lyrics.trim()) return toast('Cuenta de qué va la canción o pega la letra.');
+    if (!D.idea.trim() && !D.lyrics.trim()) { toast('Cuenta de qué va la canción o pega la letra.'); return false; }
     const total = shotCount();
     const lines = D.lyrics.split('\n').map((l) => l.trim()).filter(Boolean);
     const groups = [];
@@ -167,7 +232,9 @@ export function initVideo(ctx) {
       let made = 0;
       for (const g of groups) {   // de uno en uno: el modelo de texto vive en una sola gráfica
         const a = Math.floor((g.from / total) * lines.length); const b = Math.ceil(((g.from + g.count) / total) * lines.length);
-        const prompt = directorPrompt({ D, from: g.from, count: g.count, total, lyrics: lines.slice(a, b).join('\n') });
+        const t1 = D.start + g.from * SHOT; const t2 = t1 + g.count * SHOT;
+        const sung = D.segs?.length ? D.segs.filter((x) => x.b > t1 && x.a < t2).map((x) => x.t).join('\n') : lines.slice(a, b).join('\n');
+        const prompt = directorPrompt({ D, from: g.from, count: g.count, total, lyrics: sung });
         let res;
         try { res = parseJson(await ask(prompt, 1500)); } catch { res = parseJson(await ask(prompt, 1500)); }
         (res.shots || []).slice(0, g.count).forEach((s, k) => {
@@ -177,9 +244,12 @@ export function initVideo(ctx) {
         busy = `Escribiendo el guion: ${Math.min(made, total)} de ${total} planos`; paint();
       }
       for (let i = 0; i < total; i++) if (!shots[i]?.image) shots[i] = { ...(shots[i - 1] || shots.find(Boolean) || { image: D.idea, motion: 'slow push in' }), state: 'new', seed: Math.floor(Math.random() * 2 ** 40) };
-      D.shots = shots; D.final = null; D.id = 'v' + Date.now().toString(36); thumbs.clear(); owns.clear(); if (D.song) D.song.uploaded = false; save();
+      D.shots = shots; D.final = null; D.ver = (D.ver || 0) + 1; thumbs.clear(); owns.clear(); save();
+      busy = ''; paint();
+      return true;
     } catch (e) { toast(e instanceof SyntaxError || /JSON/.test(e.message || '') ? 'El modelo de texto se lio con el guion. Dale otra vez.' : (e.message || explain(e)), 6000); }
     busy = ''; paint();
+    return false;
   }
 
   /** Grafo completo de un plano: imagen fija (o la que subió el usuario) y su animación. */
@@ -191,7 +261,7 @@ export function initVideo(ctx) {
     const look = LOOK_EN[D.look] || '';
     const prefix = `calima/${D.id}-${pad(i + 1)}-${Date.now().toString(36)}`;
     const motion = [s.motion, look].filter(Boolean).join('. ');
-    const input = { op: 'prompt', timeout: 1500, save: { pid: D.id, name: clipName(i) } };
+    const input = { op: 'prompt', timeout: 1500, save: { pid: D.id, name: clipName(i, D.ver) } };
     if (s.own && owns.has(i)) {
       const stop = ctx.limits(motion, true);
       if (stop) return { stop };
@@ -234,10 +304,10 @@ export function initVideo(ctx) {
   }
 
   /** Lanza los planos que falten, de dos en dos (lo que da el endpoint). */
-  async function generate(only) {
+  async function generate(only, keepStop) {
     const todo = (only != null ? [only] : D.shots.map((_, i) => i)).filter((i) => only != null || !['done', 'running'].includes(D.shots[i].state));
     if (!todo.length) return toast('Todos los planos están hechos.');
-    stopAll = false;
+    if (!keepStop) stopAll = false;
     const next = async () => {
       while (todo.length && !stopAll) await runShot(todo.shift());
     };
@@ -252,7 +322,7 @@ export function initVideo(ctx) {
     busy = 'Mirando qué planos hay ya hechos…'; paint();
     try {
       const have = new Set(((await runJob({ op: 'ls', pid: D.id })).files || []).map((f) => f.name));
-      D.shots.forEach((s, i) => { if (have.has(clipName(i)) && s.state !== 'running') s.state = 'done'; });
+      D.shots.forEach((s, i) => { if (have.has(clipName(i, D.ver)) && s.state !== 'running') s.state = 'done'; });
       save();
     } catch (e) { toast(e.message || explain(e), 6000); }
     busy = ''; paint();
@@ -279,17 +349,12 @@ export function initVideo(ctx) {
   }
 
   async function assemble() {
-    const shots = D.shots.map((s, i) => (s.state === 'done' ? clipName(i) : null)).filter(Boolean);
+    const shots = D.shots.map((s, i) => (s.state === 'done' ? clipName(i, D.ver) : null)).filter(Boolean);
     if (!shots.length) return toast('Todavía no hay ningún plano hecho.');
-    if (D.song && !audio && !D.song.uploaded) return toast('Vuelve a elegir la canción: al recargar la app se pierde el archivo.', 6000);
     try {
-      let audioName = null;
-      if (D.song) {
-        audioName = 'cancion' + (/\.\w{2,4}$/.exec(D.song.name)?.[0].toLowerCase() || '.mp3');
-        if (!D.song.uploaded) { await putFile(audio, audioName); D.song.uploaded = true; save(); }
-      }
+      if (D.song) await ensureSong();
       busy = 'Montando el videoclip…'; paint();
-      const out = await runJob({ op: 'montar', pid: D.id, shots, audio: audioName, start: D.start, duration: Math.min(duration(), shots.length * SHOT), out: 'final.mp4' }, 30 * 60000);
+      const out = await runJob({ op: 'montar', pid: D.id, shots, audio: D.song ? audioName() : null, start: D.start, duration: Math.min(duration(), shots.length * SHOT), out: 'final.mp4' }, 30 * 60000);
       const blob = await getFile(out.name, out.size);
       const slug = (D.song?.name || D.idea || 'videoclip').toLowerCase().normalize('NFD').replace(/\.\w{2,4}$/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'videoclip';
       const item = { id: `video-${D.id}-${Date.now().toString(36)}`, created: Date.now(), name: `${slug}.mp4`, prompt: D.idea, styleName: D.look, mime: 'video/mp4', kind: 'video', thumb: null, pw: 0, ph: 0 };
@@ -326,8 +391,8 @@ export function initVideo(ctx) {
         s.state === 'done' ? h('button.btn.ghost', { onclick: async (e) => {
           e.target.disabled = true; e.target.textContent = 'Trayendo el clip…';
           try {
-            const size = ((await runJob({ op: 'ls', pid: D.id })).files || []).find((f) => f.name === clipName(i))?.size || 0;
-            const out = await runJob({ op: 'get', pid: D.id, name: clipName(i), offset: 0, length: Math.max(1, size) });
+            const size = ((await runJob({ op: 'ls', pid: D.id })).files || []).find((f) => f.name === clipName(i, D.ver))?.size || 0;
+            const out = await runJob({ op: 'get', pid: D.id, name: clipName(i, D.ver), offset: 0, length: Math.max(1, size) });
             const blob = b64Blob(out.data, 'video/mp4');
             player.replaceChildren(h('video', { src: URL.createObjectURL(blob), controls: true, loop: true, autoplay: true, playsInline: true, style: { width: '100%', borderRadius: '12px' } }));
             e.target.remove();
@@ -349,7 +414,7 @@ export function initVideo(ctx) {
     if (ctx.view() !== 'video') return;
     const body = $('#videoBody');
     if (!body) return;
-    const working = !!busy || running > 0;
+    const working = !!busy || running > 0 || piloting;
     const m = ctx.model();
     const seg = (list, value, set, label = (x) => x) => h('div.seg', list.map((x) => h('button', { class: x === value ? 'on' : '', disabled: working, onclick: () => { set(x); save(); paint(); } }, label(x))));
     const songIn = h('input', { type: 'file', accept: 'audio/*', hidden: true, onchange: () => pickSong(songIn.files[0]) });
@@ -368,9 +433,15 @@ export function initVideo(ctx) {
       D.span === 'custom' ? h('div.row', h('span', 'Segundos'), h('input', { type: 'number', min: 5, max: 600, value: D.custom, 'aria-label': 'Segundos', oninput: (e) => { D.custom = Number(e.target.value) || 30; save(); }, onchange: paint })) : null,
       D.song && D.span !== 'full' ? h('div.row', h('span', 'Empieza en el segundo', h('small', 'Para coger el estribillo, por ejemplo')), h('input', { type: 'number', min: 0, max: Math.floor(D.song.duration), value: D.start, 'aria-label': 'Segundo de inicio', oninput: (e) => { D.start = Math.max(0, Number(e.target.value) || 0); save(); }, onchange: paint })) : null,
       h('p.note', `${fmtTime(duration())} de vídeo: ${n} planos de 5 segundos.`),
+      h('button.btn', { disabled: working, style: { background: 'var(--calima)', marginTop: '10px' }, onclick: autopilot }, 'Que lo haga todo la IA'),
+      h('p.note', piloting ? 'La IA va sola: letra, idea, guion, planos y montaje. Deja la app abierta.' : 'Con la canción subida basta: saca la letra, decide la idea, el estilo y los protagonistas, escribe el guion, genera los planos y monta el vídeo. Lo que rellenes abajo lo respeta.'),
+      piloting && busy ? h('p.note', { style: { color: 'var(--calima)' } }, busy) : null,
+      piloting ? h('button.btn.ghost', { onclick: () => { stopAll = true; toast('Paro en cuanto acabe lo que está en marcha.'); } }, 'Parar') : null,
       h('h3', 'De qué va'),
       h('textarea.inp', { placeholder: 'De qué va la canción y qué quieres ver. Dos o tres frases.', value: D.idea, style: { minHeight: '90px' }, oninput: (e) => { D.idea = e.target.value; save(); } }),
-      h('textarea.inp', { placeholder: 'Letra (opcional). El guion sigue la letra plano a plano.', value: D.lyrics, style: { minHeight: '90px' }, oninput: (e) => { D.lyrics = e.target.value; save(); } }),
+      h('textarea.inp', { placeholder: 'Letra (opcional). El guion sigue la letra plano a plano.', value: D.lyrics, style: { minHeight: '90px' }, oninput: (e) => { D.lyrics = e.target.value; const L = D.lyrics.split('\n').map((l) => l.trim()).filter(Boolean); if (D.segs?.length === L.length) D.segs.forEach((x, k) => { x.t = L[k]; }); else delete D.segs; save(); } }),
+      D.song ? h('button.btn.ghost', { disabled: working, onclick: transcribe }, D.lyrics.trim() ? 'Volver a sacar la letra del audio' : 'Sacar la letra del audio') : null,
+      D.segs?.length ? h('p.note', 'Letra sacada del audio con sus tiempos: cada plano sigue lo que se canta en ese momento. Corrige las palabras que haya entendido mal.') : null,
       h('h3', 'Tipo de videoclip'), seg(KINDS.map((k) => k.id), D.kind, (v) => { D.kind = v; }, (v) => KINDS.find((k) => k.id === v).name),
       h('p.note', KINDS.find((k) => k.id === D.kind).hint.replace(/^./, (c) => c.toUpperCase()) + '.'),
       h('h3', 'Estilo'),
