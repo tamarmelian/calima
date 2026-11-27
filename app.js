@@ -1,0 +1,654 @@
+// Calima: interfaz.
+import {
+  VERSION, FAMILIES, FAMILY_ORDER, DEFAULT_STYLES, RATIOS, guessFamily, modelDefaults, ignoresNegative,
+  sizeFor, sizeForImage, ratioOf, composePrompt, checkLimits, modelInfo,
+} from './data.js';
+import { $, h, sleep, toast, store, gallery, stamp, fmtBytes, isIOS, makeThumb, fitImage, toJpeg, saveFiles, loadBitmap } from './core.js';
+import { initComic } from './comic.js';
+import { caps, loadCaps, listModels, encodersFor, short, buildGraph, analyzeWorkflow, prepareWorkflow, Jobs, uploadRef, explain, AuthError, conn, configured, setConn, health } from './runpod.js';
+
+const app = $('#app');
+const ICON = {
+  book: '<path d="M4 5a2 2 0 0 1 2-2h6v18H6a2 2 0 0 1-2-2zM12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6M8 8h1M8 12h1M15 8h2M15 12h2"/>',
+  grid: '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/>',
+  back: '<path d="M15 5l-7 7 7 7"/>',
+  close: '<path d="M6 6l12 12M18 6 6 18"/>',
+  save: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>',
+  again: '<path d="M4 12a8 8 0 0 1 14-5.3L20 9M20 4v5h-5M20 12a8 8 0 0 1-14 5.3L4 15M4 20v-5h5"/>',
+  ref: '<rect x="4" y="5" width="16" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M4 17l5-4 4 3 3-2 4 3"/>',
+  reuse: '<path d="M5 7h10M5 12h14M5 17h8"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
+  trash: '<path d="M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13"/>',
+};
+const svg = (name) => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.innerHTML = ICON[name]; return s; };
+const icoBtn = (name, label, onclick) => h('button.ico', { 'aria-label': label, onclick }, svg(name));
+
+// --------------------------------------------------------------------- estado
+const S = Object.assign({
+  prompt: '', negative: '', styleId: 'foto', ratio: '2:3', count: null, model: null, wfId: null,
+  seedFixed: false, seed: 0, loras: [], denoise: 0.6, quality: true, autosave: !isIOS, jpg: false,
+  autoStop: 'never', wakeUrl: '',
+}, store.get('s', {}));
+let prefs = store.get('models', {});
+let styles = store.get('styles', null) || DEFAULT_STYLES;
+let workflows = store.get('workflows', []);
+let ref = null;             // { blob, url, w, h }
+let current = null;         // trabajo que se ve en el escenario
+let results = [];           // [{ id, url, kind }] del último trabajo
+let view = 'create';
+const urls = new Map();
+
+const persist = () => store.set('s', S);
+const style = () => styles.find((s) => s.id === S.styleId) || styles[0];
+const workflow = () => workflows.find((w) => w.id === S.wfId) || null;
+const models = () => listModels(prefs);
+function model() {
+  const list = models().usable;
+  return list.find((m) => m.name === S.model?.name && m.kind === S.model?.kind) || list[0] || null;
+}
+function params(m = model()) {
+  if (!m) return null;
+  const d = modelDefaults(m.name, m.family);
+  const p = { ...d, ...(prefs[m.name] || {}) };
+  if (!caps.samplers.includes(p.sampler)) p.sampler = caps.samplers.includes(d.sampler) ? d.sampler : (caps.samplers[0] || 'euler');
+  if (!caps.schedulers.includes(p.scheduler)) p.scheduler = caps.schedulers.includes(d.scheduler) ? d.scheduler : (caps.schedulers[0] || 'normal');
+  return p;
+}
+function setParam(key, value) {
+  const m = model();
+  if (!m) return;
+  prefs[m.name] = { ...(prefs[m.name] || {}), [key]: value };
+  store.set('models', prefs);
+}
+const blobUrl = (id, blob) => { if (!urls.has(id)) urls.set(id, URL.createObjectURL(blob)); return urls.get(id); };
+
+// ------------------------------------------------------------------- trabajos
+const jobs = new Jobs({
+  onChange() { store.set('jobs', jobs.list()); },
+  onUpdate(job) { if (current && job.pid === current.pid) paintStage(); app.classList.toggle('busy', jobs.jobs.size > 0); paintPod(); },
+  onError(job, msg) { toast(msg, 6000); },
+  onText(job, text) { comic.onText(job, text); },
+  onFail(job, msg) { comic.onFail(job, msg); },
+  async onFiles(job, got) {
+    if (job.meta?.comic) { comic.onPanel(job, got); return; }
+    if (job.meta?.kind === 'text') return;
+    const made = [];
+    let i = 0;
+    for (const { file, blob } of got) {
+      const video = /\.(mp4|webm|mov)$/i.test(file.filename);
+      const t = video ? { thumb: null, w: 0, h: 0 } : await makeThumb(blob);
+      const item = {
+        ...job.meta, id: `${job.pid}-${i++}`, created: Date.now() + i, name: file.filename,
+        mime: blob.type || (video ? 'video/mp4' : 'image/png'), kind: video ? 'video' : 'image',
+        thumb: t.thumb, pw: t.w, ph: t.h,
+      };
+      await gallery.put(item, blob);
+      made.push({ item, blob });
+    }
+    if (current && job.pid === current.pid) {
+      results = made.map(({ item, blob }) => ({ id: item.id, url: blobUrl(item.id, blob), kind: item.kind, clean: !item.photo }));
+    } else if (made.length) toast(made.length > 1 ? `${made.length} imágenes listas en la galería` : 'Imagen lista en la galería');
+    if (navigator.vibrate) navigator.vibrate(12);
+    if (S.autosave && !isIOS && made.length) saveFiles(await asFiles(made)).catch(() => {});
+    if (view === 'gallery') showGallery();
+  },
+}, store.get('jobs', []));
+
+/** Prompt y grafo de una imagen suelta (lo usa el cómic para cada viñeta). */
+function prepare(text, st, m, o) {
+  const mp = params(m);
+  const made = composePrompt({ prompt: text, negative: S.negative, style: st, family: m.family, modelName: m.name, quality: S.quality, hasRef: !!o.hasRef });
+  const stop = checkLimits({ positive: made.positive, negative: made.negative, hasRef: !!o.hasRef });
+  if (stop) return { stop };
+  return {
+    graph: buildGraph({
+      positive: made.positive, negative: made.negative, w: o.w, h: o.h, batch: 1, seed: o.seed, prefix: o.prefix, ref: null,
+      model: m, family: m.family, enc: m.kind === 'unet' ? encodersFor(m.family) : null,
+      loras: S.loras.filter((l) => caps.loras.includes(l.name)), noNeg: ignoresNegative(m.family, m.name),
+      steps: mp.steps, cfg: mp.cfg, sampler: mp.sampler, scheduler: mp.scheduler, shift: mp.shift, guidance: mp.guidance, clipSkip: mp.clipSkip,
+    }),
+  };
+}
+
+const comic = initComic({
+  app, jobs, prepare, model, styles: () => styles, icoBtn,
+  familyMode: () => (FAMILIES[model()?.family] || FAMILIES.sdxl).mode,
+  view: () => view, setView: (v) => { view = v; },
+  showCreate: () => showCreate(), showGallery: () => showGallery(),
+  autosave: (items) => { if (S.autosave && !isIOS) saveItems(items).catch(() => {}); },
+});
+
+async function asFiles(list) {
+  const out = [];
+  for (const { item, blob } of list) {
+    let b = blob;
+    let name = item.name || `calima-${item.id}.png`;
+    if (S.jpg && item.kind === 'image') { b = await toJpeg(blob); name = name.replace(/\.\w+$/, '') + '.jpg'; }
+    out.push(new File([b], name, { type: b.type }));
+  }
+  return out;
+}
+
+async function saveItems(items) {
+  const list = [];
+  for (const item of items) list.push({ item, blob: await gallery.blob(item.id) });
+  const ok = await saveFiles(await asFiles(list.filter((x) => x.blob)));
+  if (ok && !isIOS) toast(list.length > 1 ? `${list.length} archivos guardados` : 'Guardada en Descargas');
+}
+
+// --------------------------------------------------------------------- generar
+async function generate(over = {}) {
+  if (!configured()) return connSheet();
+  if (!caps.ready) {
+    toast('Preguntando a la gráfica qué modelos hay. La primera vez tarda uno o dos minutos.', 6000);
+    try { await loadCaps(); } catch (e) { if (!(e instanceof AuthError)) toast(explain(e), 6000); return; }
+    paintPod(); paintComposer();
+  }
+  const wf = over.wf !== undefined ? over.wf : workflow();
+  const m = wf ? null : (over.model || model());
+  if (!wf && !m) return toast('No hay modelos en el volumen. Pon alguno en ComfyUI/models/checkpoints.');
+  const text = (over.prompt ?? S.prompt).trim();
+  if (!text) { $('#prompt')?.focus(); return toast('Escribe qué quieres ver.'); }
+  const st = over.style || style();
+  const family = wf ? null : m.family;
+  const mp = wf ? {} : params(m);
+  const useRef = over.noRef ? null : ref;
+  const photoRef = !!useRef && !useRef.clean; // referencia subida (o derivada de una subida)
+  const made = composePrompt({
+    prompt: text, negative: S.negative, style: st, family, modelName: m?.name, quality: S.quality,
+    hasRef: photoRef, mode: wf ? wf.mode : undefined,
+  });
+  const stop = checkLimits({ positive: made.positive, negative: made.negative, hasRef: photoRef });
+  if (stop) return toast(stop.message, 6000);
+  if (wf && wf.needsImage && !useRef) return toast('Este workflow necesita una imagen de referencia.');
+
+  const go = $('.go');
+  if (go) go.disabled = true;
+  try {
+    const fam = family || 'sdxl';
+    const [w, hh] = useRef && S.ratio === 'orig' ? sizeForImage(useRef.w, useRef.h, fam) : sizeFor(S.ratio === 'orig' ? '1:1' : S.ratio, fam);
+    const batch = over.batch ?? S.count ?? mp.batch ?? 1;
+    const seed = over.seed ?? (S.seedFixed ? Number(S.seed) || 0 : Math.floor(Math.random() * 2 ** 48));
+    const prefix = `calima/${stamp()}-${String(seed).slice(-5)}`;
+    let up = null;
+    if (useRef) up = await uploadRef(await fitImage(useRef.blob, w, hh), `ref-${stamp()}-${Math.random().toString(36).slice(2, 7)}.jpg`);
+    const p = {
+      positive: made.positive, negative: made.negative, w, h: hh, batch, seed, prefix,
+      ref: up ? { image: up.image, denoise: S.denoise } : null,
+    };
+    let graph;
+    if (wf) graph = prepareWorkflow(wf.wf, { ...p, safetyNeg: made.explicit ? 'child, loli, underage' : '' });
+    else {
+      graph = buildGraph({
+        ...p, model: m, family, enc: m.kind === 'unet' ? encodersFor(family) : null,
+        loras: S.loras.filter((l) => caps.loras.includes(l.name)), noNeg: ignoresNegative(family, m.name),
+        steps: mp.steps, cfg: mp.cfg, sampler: mp.sampler, scheduler: mp.scheduler, shift: mp.shift, guidance: mp.guidance,
+        clipSkip: mp.clipSkip,
+      });
+    }
+    const meta = {
+      prompt: text, negative: S.negative, positive: made.positive, styleId: st.id, styleName: st.name,
+      model: wf ? wf.name : m.name, modelKind: wf ? 'wf' : m.kind, family, w, h: hh, seed, batch,
+      steps: mp.steps, cfg: mp.cfg, sampler: mp.sampler, scheduler: mp.scheduler, ratio: S.ratio,
+      ref: !!up, photo: photoRef, denoise: up ? S.denoise : null,
+    };
+    results = [];
+    current = await jobs.submit(graph, meta, up?.file);
+    paintStage();
+  } catch (e) {
+    if (!(e instanceof AuthError)) toast(explain(e), 6000);
+  } finally {
+    if (go) go.disabled = false;
+  }
+}
+
+// --------------------------------------------------------------------- hojas
+function sheet(title, build) {
+  const body = h('div.body');
+  const close = () => veil.remove();
+  const veil = h('div.veil', { onclick: (e) => { if (e.target === veil) close(); } },
+    h('div.sheet', { role: 'dialog', 'aria-label': title },
+      h('header', h('h2', title), icoBtn('close', 'Cerrar', close)), body));
+  const api2 = { body, close, redraw: () => { body.replaceChildren(); build(api2); } };
+  build(api2);
+  document.body.append(veil);
+  return api2;
+}
+const row = (label, control, note) => h('label.row', h('span', label, note ? h('small', note) : null), control);
+const toggle = (value, onchange) => h('input.sw', { type: 'checkbox', checked: value, onchange: (e) => onchange(e.target.checked) });
+const select = (list, value, onchange, label = (x) => x) => {
+  const el = h('select', { onchange: (e) => onchange(e.target.value) }, list.map((x) => h('option', { value: x }, label(x))));
+  el.value = value;
+  return el;
+};
+const number = (value, step, onchange) => h('input', { type: 'number', inputmode: 'decimal', step, value, onchange: (e) => onchange(Number(e.target.value)) });
+const seg = (list, value, onpick, label = (x) => x) => h('div.seg', list.map((x) => h('button', { class: x === value ? 'on' : '', onclick: () => onpick(x) }, label(x))));
+
+function formatSheet() {
+  sheet('Formato', (s) => {
+    const list = ref ? ['orig', ...RATIOS] : RATIOS;
+    const m = model();
+    const count = S.count ?? params(m)?.batch ?? 1;
+    s.body.append(
+      seg(list, S.ratio, (r) => { S.ratio = r; persist(); s.redraw(); paintComposer(); }, (r) => (r === 'orig' ? 'Original' : r)),
+      h('h3', 'Imágenes por tanda'),
+      seg([1, 2, 3, 4], count, (n) => { S.count = n; persist(); s.redraw(); paintComposer(); }),
+      m?.family === 'bigasp' ? h('p.note', 'bigASP acierta más o menos una de cada ocho. Tira de cuatro en cuatro.') : null,
+    );
+  });
+}
+
+function modelSheet(after) {
+  sheet('Modelo', (s) => {
+    const { usable, other } = models();
+    const pick = (fn) => () => { fn(); persist(); s.close(); paintComposer(); after?.(); };
+    if (!usable.length && !workflows.length) s.body.append(h('p.note', 'No veo modelos en el pod. Súbelos a models/checkpoints y vuelve a abrir esta lista.'));
+    for (const m of usable) {
+      const on = !S.wfId && model()?.name === m.name;
+      s.body.append(h('button.row', { onclick: pick(() => { S.model = { kind: m.kind, name: m.name }; S.wfId = null; S.count = null; }) },
+        h('span', { style: on ? { color: 'var(--calima)' } : null }, short(m.name), modelInfo(m.name) ? h('small', { style: { color: 'var(--polvo)' } }, h('b', { style: { color: 'var(--cal)', fontWeight: 500 } }, modelInfo(m.name).best), '. ', modelInfo(m.name).note) : null), h('em', FAMILIES[m.family].label)));
+    }
+    if (workflows.length) s.body.append(h('h3', 'Workflows propios'));
+    for (const w of workflows) {
+      s.body.append(h('button.row', { onclick: pick(() => { S.wfId = w.id; }) },
+        h('span', { style: S.wfId === w.id ? { color: 'var(--calima)' } : null }, w.name), h('em', w.needsImage ? 'con referencia' : 'workflow')));
+    }
+    if (other.length) {
+      s.body.append(h('h3', 'Necesitan workflow propio'),
+        h('p.note', other.map(short).join(', ') + '. Impórtales su workflow desde Ajustes.'));
+    }
+  });
+}
+
+function loraSheet(after) {
+  sheet('Añadir LoRA', (s) => {
+    if (!caps.loras.length) s.body.append(h('p.note', 'No hay LoRAs en models/loras.'));
+    for (const name of caps.loras) {
+      s.body.append(h('button.row', { onclick: () => { if (!S.loras.some((l) => l.name === name)) S.loras.push({ name, strength: 0.8 }); persist(); s.close(); after(); } }, h('span', short(name))));
+    }
+  });
+}
+
+function tuneSheet() {
+  sheet('Ajustes de la imagen', (s) => {
+    const wf = workflow();
+    const m = model();
+    s.body.append(h('button.row', { onclick: () => modelSheet(s.redraw) }, h('span', 'Modelo'), h('em', wf ? wf.name : (m ? short(m.name) : 'ninguno'))));
+    if (!wf && m) {
+      const p = params(m);
+      const fam = FAMILIES[m.family];
+      const neg = !ignoresNegative(m.family, m.name);
+      s.body.append(
+        m.kind === 'ckpt' ? row('Tipo de modelo', select(FAMILY_ORDER, m.family, (v) => { prefs[m.name] = { family: v }; store.set('models', prefs); s.redraw(); paintComposer(); }, (f) => FAMILIES[f].label),
+          guessFamily(m.name) === m.family ? 'Detectado por el nombre' : 'Cambiado a mano') : null,
+        row('Pasos', number(p.steps, 1, (v) => setParam('steps', Math.max(1, Math.round(v))))),
+        row(m.family === 'flux' ? 'Guía' : 'CFG', m.family === 'flux'
+          ? number(p.guidance, 0.1, (v) => setParam('guidance', v)) : number(p.cfg, 0.5, (v) => setParam('cfg', v))),
+        fam.flow ? row('Shift', number(p.shift, 0.5, (v) => setParam('shift', v)), m.family === 'bigasp' ? 'Con scheduler beta, déjalo en 1' : null) : null,
+        row('Sampler', select(caps.samplers, p.sampler, (v) => setParam('sampler', v))),
+        row('Scheduler', select(caps.schedulers, p.scheduler, (v) => setParam('scheduler', v))),
+        h('button.row', { onclick: () => { const fam2 = prefs[m.name]?.family; prefs[m.name] = fam2 ? { family: fam2 } : {}; store.set('models', prefs); s.redraw(); } },
+          h('span', 'Volver a los valores recomendados')),
+        h('h3', 'LoRA'),
+        S.loras.map((l, i) => h('div', null,
+          h('div.row', h('span', short(l.name)), h('button.link.warn', { onclick: () => { S.loras.splice(i, 1); persist(); s.redraw(); } }, 'Quitar')),
+          h('div.range', 'Fuerza', h('input', { type: 'range', min: 0, max: 1.5, step: 0.05, value: l.strength, oninput: (e) => { l.strength = Number(e.target.value); e.target.nextSibling.textContent = l.strength.toFixed(2); persist(); } }), h('output', l.strength.toFixed(2))))),
+        S.loras.length < 4 ? h('button.row', { onclick: () => loraSheet(s.redraw) }, h('span', 'Añadir LoRA')) : null,
+        h('h3', 'Prompt'),
+        row('Etiquetas de calidad', toggle(S.quality, (v) => { S.quality = v; persist(); }), fam.qpos ? `Añade «${fam.qpos}» por ti` : 'Este modelo no las usa'),
+        neg ? h('textarea.inp', { placeholder: 'Negativo extra (lo que no quieres ver)', value: S.negative, oninput: (e) => { S.negative = e.target.value; persist(); } })
+          : h('p.note', 'Este modelo no usa prompt negativo.'),
+      );
+    }
+    s.body.append(
+      h('h3', 'Semilla'),
+      row('Semilla fija', toggle(S.seedFixed, (v) => { S.seedFixed = v; persist(); s.redraw(); }), 'Repite la misma imagen con los mismos ajustes'),
+      S.seedFixed ? row('Número', number(S.seed, 1, (v) => { S.seed = Math.max(0, Math.round(v)); persist(); })) : null,
+    );
+  });
+}
+
+// --------------------------------------------------------------------- crear
+function pickRef() {
+  const input = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: async () => {
+    const file = input.files[0];
+    input.remove();
+    if (file) await setRef(file);
+  } });
+  document.body.append(input);
+  input.click();
+}
+async function setRef(blob, clean = false) {
+  try {
+    const bmp = await loadBitmap(blob);
+    if (ref) URL.revokeObjectURL(ref.url);
+    ref = { blob, url: URL.createObjectURL(blob), w: bmp.width, h: bmp.height, clean };
+    S.ratio = 'orig';
+    persist();
+    paintComposer();
+  } catch { toast('No puedo abrir esa imagen.'); }
+}
+function clearRef() {
+  if (ref) URL.revokeObjectURL(ref.url);
+  ref = null;
+  if (S.ratio === 'orig') S.ratio = '2:3';
+  persist();
+  paintComposer();
+}
+
+function paintPod() {
+  const el = $('.pod');
+  if (!el) return;
+  el.classList.toggle('on', configured());
+  const n = jobs.jobs.size;
+  el.lastChild.textContent = !configured() ? 'Sin conectar' : n > 1 ? `${n} en marcha` : n === 1 ? 'Generando' : 'Lista';
+}
+
+function paintStage() {
+  const stage = $('.stage');
+  const under = $('.under');
+  if (!stage) return;
+  const job = current && jobs.jobs.has(current.pid) ? current : null;
+  under.replaceChildren();
+  if (job) {
+    const frac = job.max ? job.value / job.max : 0;
+    const ratio = `${job.meta.w} / ${job.meta.h}`;
+    let work = $('.work', stage);
+    if (!work) {
+      work = h('div.work', h('div.frame', h('img', { alt: '', hidden: true }), h('div.tell'), h('i.line')));
+      stage.replaceChildren(work);
+    }
+    const frame = work.firstChild;
+    frame.style.aspectRatio = ratio;
+    const img = frame.firstChild;
+    if (job.preview && job.preview !== img._b) {
+      const old = img.src;
+      img._b = job.preview;
+      img.src = URL.createObjectURL(job.preview);
+      img.hidden = false;
+      if (old) setTimeout(() => URL.revokeObjectURL(old), 500);
+    }
+    const secs = Math.round((Date.now() - job.created) / 1000);
+    $('.tell', frame).textContent = job.state === 'running' ? `Generando, ${secs} s`
+      : secs > 12 ? `Arrancando la gráfica, ${secs} s` : 'Enviada';
+    $('.line', frame).style.width = job.state === 'running' ? `${Math.min(92, Math.round((Date.now() - (job.started || job.created)) / 400))}%` : '0%';
+    under.append(h('button.link.warn', { onclick: () => jobs.cancel(job) }, 'Cancelar'));
+    return;
+  }
+  if (results.length) {
+    stage.replaceChildren(h('div.slides', results.map((r, i) => h('div', { onclick: () => openViewerById(r.id) },
+      r.kind === 'video' ? h('video', { src: r.url, controls: true, playsinline: true, loop: true }) : h('img', { src: r.url, alt: `Resultado ${i + 1}` })))));
+    const first = () => results[currentSlide(stage)] || results[0];
+    under.append(
+      h('button.link', { onclick: async () => saveItems(await itemsById([first().id])) }, 'Guardar'),
+      h('button.link', { onclick: () => generate() }, 'Variar'),
+      h('button.link', { onclick: async () => { const r = first(); const b = await gallery.blob(r.id); if (b) setRef(b, r.clean); } }, 'Usar de referencia'),
+    );
+    return;
+  }
+  stage.replaceChildren(h('p.hint', configured() ? 'Describe una imagen abajo. Aparecerá aquí.' : 'Conecta tu gráfica de RunPod en Ajustes para empezar.'));
+}
+const currentSlide = (root) => { const s = $('.slides', root); return s ? Math.round(s.scrollLeft / Math.max(1, s.clientWidth)) : 0; };
+async function itemsById(ids) { const all = await gallery.all(); return all.filter((i) => ids.includes(i.id)); }
+
+function paintComposer() {
+  const box = $('.composer');
+  if (!box) return;
+  const st = style();
+  const m = model();
+  const wf = workflow();
+  const count = S.count ?? params(m)?.batch ?? 1;
+  const ta = h('textarea', { id: 'prompt', rows: 2, enterkeyhint: 'done', placeholder: 'Describe la imagen. En inglés acierta más.', value: S.prompt,
+    oninput: (e) => { S.prompt = e.target.value; persist(); grow(e.target); idea.hidden = !!S.prompt; } });
+  const grow = (el) => { el.style.height = 'auto'; el.style.height = Math.min(132, el.scrollHeight) + 'px'; };
+  const idea = h('button.idea', { hidden: !!S.prompt, onclick: () => {
+    const list = st.ideas?.length ? st.ideas : DEFAULT_STYLES[0].ideas;
+    S.prompt = list[Math.floor(Math.random() * list.length)];
+    persist(); paintComposer();
+  } }, 'Probar una idea para este estilo');
+  box.replaceChildren(
+    h('div.chips', { role: 'listbox', 'aria-label': 'Estilo' }, styles.map((s) => h('button.chip', {
+      class: s.id === st.id ? 'chip on' : 'chip', role: 'option', 'aria-selected': s.id === st.id,
+      onclick: () => { S.styleId = s.id; persist(); paintComposer(); },
+    }, s.name))),
+    h('div.field', ref ? h('div.refbox', h('img', { src: ref.url, alt: 'Referencia' }), h('button', { 'aria-label': 'Quitar referencia', onclick: clearRef }, '×')) : null, ta),
+    ref ? h('div.range', 'Cambio', h('input', { type: 'range', min: 0.15, max: 0.95, step: 0.05, value: S.denoise,
+      'aria-label': 'Cuánto cambia respecto a la referencia',
+      oninput: (e) => { S.denoise = Number(e.target.value); e.target.nextSibling.textContent = Math.round(S.denoise * 100) + '%'; persist(); } }),
+      h('output', Math.round(S.denoise * 100) + '%')) : null,
+    idea,
+    h('div.tools',
+      h('button.tool', { onclick: formatSheet }, h('b', S.ratio === 'orig' ? 'Original' : S.ratio), count > 1 ? `×${count}` : null),
+      ref ? null : h('button.tool', { onclick: pickRef }, 'Referencia'),
+      h('button.tool', { onclick: tuneSheet }, wf ? wf.name : (m ? FAMILIES[m.family].label : 'Modelo')),
+      h('button.go', { onclick: () => generate() }, 'Generar')),
+  );
+  const chip = $('.chip.on', box);
+  chip?.scrollIntoView({ block: 'nearest', inline: 'center' });
+  grow(ta);
+}
+
+function showCreate() {
+  view = 'create';
+  app.replaceChildren(
+    h('header.bar', h('span.mark', 'calima'), h('span.pod', h('i'), ''),
+      icoBtn('book', 'Cómic', () => comic.show()), icoBtn('grid', 'Galería', showGallery), icoBtn('gear', 'Ajustes', showSettings)),
+    h('main', h('div.stage'), h('div.under'), h('div.composer')),
+  );
+  paintPod(); paintStage(); paintComposer();
+}
+
+// -------------------------------------------------------------------- galería
+let picked = null;
+async function showGallery() {
+  view = 'gallery';
+  const items = await gallery.all();
+  const sel = picked;
+  const head = h('header.bar', icoBtn('back', 'Volver', () => { picked = null; showCreate(); }),
+    h('h1', sel ? `${sel.size} elegidas` : 'Galería'),
+    items.length ? h('button.link', { onclick: () => { picked = sel ? null : new Set(); showGallery(); } }, sel ? 'Hecho' : 'Elegir') : null);
+  const grid = h('div.grid', items.map((it, i) => h('button', {
+    class: sel?.has(it.id) ? 'sel' : '', 'aria-label': it.prompt || 'Imagen',
+    onclick: () => { if (picked) { picked.has(it.id) ? picked.delete(it.id) : picked.add(it.id); showGallery(); } else openViewer(items, i); },
+  }, it.thumb ? h('img', { src: blobUrl('t' + it.id, it.thumb), loading: 'lazy', alt: '' }) : h('span', it.kind === 'video' ? 'Vídeo' : ''))));
+  const chosen = () => items.filter((i) => sel.has(i.id));
+  app.replaceChildren(head, h('main',
+    h('div.scroll', { style: { flex: 1 } }, items.length ? grid
+      : h('p.empty', 'Aún no hay imágenes.', h('br'), 'Las que generes se quedan aquí, en este dispositivo.')),
+    sel && sel.size ? h('div.dock',
+      h('button.btn', { onclick: async () => { await saveItems(chosen()); picked = null; showGallery(); } }, 'Guardar'),
+      h('button.btn.ghost', { onclick: async () => { if (confirm(`¿Borrar ${sel.size} de la galería?`)) { await gallery.remove([...sel]); picked = null; showGallery(); } } }, 'Borrar')) : null));
+}
+
+async function openViewerById(id) {
+  const items = await gallery.all();
+  const i = items.findIndex((x) => x.id === id);
+  if (i >= 0) openViewer(items, i);
+}
+
+function openViewer(items, start) {
+  const count = h('span');
+  const slides = h('div.slides', items.map(() => h('div')));
+  const load = async (i) => {
+    const slot = slides.children[i];
+    const it = items[i];
+    if (!slot || slot.firstChild || !it) return;
+    const blob = await gallery.blob(it.id);
+    if (!blob || slot.firstChild) return;
+    const url = blobUrl(it.id, blob);
+    slot.append(it.kind === 'video' ? h('video', { src: url, controls: true, playsinline: true, loop: true }) : h('img', { src: url, alt: it.prompt || '' }));
+  };
+  const at = () => Math.min(items.length - 1, Math.max(0, Math.round(slides.scrollLeft / Math.max(1, slides.clientWidth))));
+  const sync = () => { const i = at(); count.textContent = `${i + 1} / ${items.length}`; load(i); load(i + 1); load(i - 1); };
+  const close = () => box.remove();
+  const act = (icon, label, fn) => h('button', { onclick: () => fn(items[at()]) }, svg(icon), label);
+  const box = h('div.viewer', { role: 'dialog', 'aria-label': 'Imagen' },
+    h('div.top', icoBtn('close', 'Cerrar', close), count), slides,
+    h('div.acts',
+      act('save', 'Guardar', (it) => saveItems([it])),
+      act('again', 'Variar', (it) => { close(); reuse(it); showCreate(); generate(); }),
+      act('ref', 'Referencia', async (it) => { const b = await gallery.blob(it.id); close(); showCreate(); if (b) setRef(b, !(it.photo ?? it.ref)); }),
+      act('reuse', 'Reusar', (it) => { close(); reuse(it); showCreate(); toast('Prompt y ajustes cargados'); }),
+      act('info', 'Datos', infoSheet),
+      act('trash', 'Borrar', async (it) => { if (confirm('¿Borrar esta imagen de la galería?')) { await gallery.remove([it.id]); close(); if (view === 'gallery') showGallery(); else { results = results.filter((r) => r.id !== it.id); paintStage(); } } })));
+  slides.addEventListener('scroll', () => requestAnimationFrame(sync), { passive: true });
+  document.body.append(box);
+  slides.scrollLeft = start * slides.clientWidth;
+  sync();
+}
+
+function reuse(it) {
+  S.prompt = it.prompt || '';
+  S.negative = it.negative || '';
+  if (styles.some((s) => s.id === it.styleId)) S.styleId = it.styleId;
+  if (it.modelKind === 'wf') { const w = workflows.find((x) => x.name === it.model); if (w) S.wfId = w.id; }
+  else if (it.model) { S.model = { kind: it.modelKind || 'ckpt', name: it.model }; S.wfId = null; }
+  if (it.ratio && it.ratio !== 'orig') S.ratio = it.ratio;
+  else if (it.w && it.h && !ref) S.ratio = ratioOf(it.w, it.h);
+  persist();
+}
+
+function infoSheet(it) {
+  sheet('Datos', (s) => {
+    const pair = (k, v) => (v || v === 0 ? [h('dt', k), h('dd', String(v))] : null);
+    s.body.append(h('dl.info',
+      pair('Prompt', it.prompt), pair('Estilo', it.styleName), pair('Prompt enviado', it.positive), pair('Negativo', it.negative),
+      pair('Modelo', it.model && short(it.model)), pair('Tamaño', it.w && `${it.w} × ${it.h}`), pair('Semilla', it.seed),
+      pair('Pasos', it.steps), pair('CFG', it.cfg), pair('Sampler', it.sampler && `${it.sampler}, ${it.scheduler}`),
+      pair('Referencia', it.ref ? `sí, cambio ${Math.round(it.denoise * 100)}%` : null),
+      pair('Fecha', new Date(it.created).toLocaleString('es-ES'))),
+      h('button.btn', { onclick: () => { S.seedFixed = true; S.seed = it.seed; persist(); toast('Semilla fijada'); } }, 'Fijar esta semilla'),
+      h('button.btn.ghost', { onclick: async () => { try { await navigator.clipboard.writeText(it.positive || it.prompt || ''); toast('Prompt copiado'); } catch { toast('No se pudo copiar'); } } }, 'Copiar prompt'));
+  });
+}
+
+// -------------------------------------------------------------------- ajustes
+function styleSheet(st, done) {
+  const draft = st ? { ...st } : { id: 'e' + Date.now().toString(36), name: '', kind: 'free', tags: '{prompt}, ', nl: '{prompt}. ', neg: '', ideas: [] };
+  sheet(st ? 'Editar estilo' : 'Estilo nuevo', (s) => {
+    const field = (key, ph, area) => h(area ? 'textarea.inp' : 'input.inp', { placeholder: ph, value: draft[key] || '', oninput: (e) => { draft[key] = e.target.value; } });
+    s.body.append(
+      field('name', 'Nombre'),
+      h('p.note', 'Usa {prompt} donde va lo que escribes.'),
+      h('h3', 'Para SDXL, Pony, Illustrious, NoobAI (etiquetas)'), field('tags', '{prompt}, …', true),
+      h('h3', 'Para bigASP, Flux, Z-Image (frases)'), field('nl', 'A photograph of {prompt}. …', true),
+      h('h3', 'Negativo'), field('neg', 'Lo que este estilo debe evitar', true),
+      h('button.btn', { onclick: () => {
+        if (!draft.name.trim()) return toast('Ponle nombre.');
+        styles = st ? styles.map((x) => (x.id === st.id ? draft : x)) : [...styles, draft];
+        store.set('styles', styles); s.close(); done();
+      } }, 'Guardar estilo'),
+      st ? h('button.btn.ghost', { onclick: () => { styles = styles.filter((x) => x.id !== st.id); if (!styles.length) styles = DEFAULT_STYLES; store.set('styles', styles); s.close(); done(); } }, 'Borrar') : null);
+  });
+}
+
+function workflowSheet(done) {
+  sheet('Importar workflow', (s) => {
+    let text = ''; let name = ''; let mode = 'nl';
+    const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: async () => { text = await file.files[0].text(); name = name || file.files[0].name.replace(/\.json$/i, ''); s.redraw2(); } });
+    const draw = () => {
+      s.body.replaceChildren(
+        h('ol.steps', h('li', 'En ComfyUI, abre el workflow y elige ', h('b', 'Archivo, Exportar (API)'), '.'),
+          h('li', 'Tráelo aquí. La app le cambia el prompt, la semilla, el tamaño y la imagen de referencia.'),
+          h('li', 'Si no acierta con el nodo, escribe ', h('b', '{{prompt}}'), ' o ', h('b', '{{image}}'), ' donde toque y exporta otra vez.')),
+        file, h('button.btn.ghost', { onclick: () => file.click() }, text ? 'Archivo cargado' : 'Elegir archivo .json'),
+        h('input.inp', { placeholder: 'Nombre', value: name, oninput: (e) => { name = e.target.value; } }),
+        h('h3', 'Cómo le gusta el prompt a este modelo'),
+        seg(['nl', 'tags'], mode, (v) => { mode = v; draw(); }, (v) => (v === 'nl' ? 'Frases' : 'Etiquetas')),
+        h('button.btn', { onclick: () => {
+          try {
+            const a = analyzeWorkflow(text);
+            workflows.push({ id: 'w' + Date.now().toString(36), name: name.trim() || 'Workflow', mode, wf: a.wf, needsImage: a.needsImage });
+            store.set('workflows', workflows); s.close(); done();
+          } catch (e) { toast(e instanceof SyntaxError ? 'Ese archivo no es un JSON válido.' : e.message, 6000); }
+        } }, 'Importar'));
+    };
+    s.redraw2 = draw;
+    draw();
+  });
+}
+
+
+function connSheet(done) {
+  sheet('Conectar la gráfica', (s) => {
+    let ep = conn.endpoint; let key = conn.key;
+    const out = h('p.note');
+    s.body.append(
+      h('p.note', 'Calima pide una gráfica a RunPod solo mientras genera. Hacen falta dos datos de tu cuenta de RunPod; se guardan únicamente en este dispositivo.'),
+      h('input.inp', { placeholder: 'ID del endpoint', value: ep, autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'ID del endpoint', oninput: (e) => { ep = e.target.value; } }),
+      h('input.inp', { type: 'password', placeholder: 'Clave API de RunPod', value: key, autocomplete: 'off', 'aria-label': 'Clave API de RunPod', oninput: (e) => { key = e.target.value; } }),
+      out,
+      h('button.btn', { onclick: async () => {
+        if (!ep.trim() || !key.trim()) return toast('Faltan los dos datos.');
+        setConn(ep, key);
+        paintPod();
+        out.textContent = 'Probando la conexión…';
+        try {
+          const st = await health();
+          const w = st?.workers || {};
+          out.textContent = `Conectado. Preparando la lista de modelos${(w.idle || 0) + (w.running || 0) ? '' : ' (la gráfica está arrancando, uno o dos minutos)'}…`;
+          await loadCaps(true);
+          const list = models().usable;
+          if (!workflow() && list[0] && !list.some((m) => m.name === S.model?.name)) { S.model = { kind: list[0].kind, name: list[0].name }; persist(); }
+          out.textContent = `Listo: ${list.length} modelos disponibles.`;
+          if (view === 'create') { paintStage(); paintComposer(); }
+          done?.();
+        } catch (e) { out.textContent = explain(e); }
+      } }, 'Guardar y probar'));
+  });
+}
+
+async function showSettings() {
+  view = 'settings';
+  let used = '';
+  try { const e = await navigator.storage.estimate(); used = fmtBytes(e.usage); } catch { /* no disponible */ }
+  const again = () => { if (view === 'settings') showSettings(); };
+  const scroll = h('div.scroll', { style: { flex: 1 } },
+    h('h3', 'Gráfica'),
+    h('button.row', { onclick: () => connSheet(again) }, h('span', 'Conexión con RunPod',
+      h('small', configured() ? `Endpoint ${conn.endpoint}${caps.gpu ? ', última gráfica: ' + caps.gpu : ''}` : 'Sin conectar')), h('em', configured() ? 'Cambiar' : 'Conectar')),
+    configured() ? h('button.row', { onclick: async () => {
+      toast('Preguntando a la gráfica. Si estaba parada, tarda uno o dos minutos.', 6000);
+      try { await loadCaps(true); toast(`${models().usable.length} modelos disponibles`); again(); } catch (e) { toast(explain(e), 6000); }
+    } }, h('span', 'Actualizar la lista de modelos', h('small', caps.ready ? `${models().usable.length} modelos` : 'Aún sin cargar'))) : null,
+    h('p.note', 'La gráfica se enciende sola al generar y se suelta al terminar. Solo pagas los segundos que trabaja.'),
+    h('h3', 'Dónde acaban las imágenes'),
+    isIOS ? h('p.note', 'En iPhone, pulsa Guardar en cada imagen para mandarla a Fotos. Aquí en la galería se quedan siempre.')
+      : row('Descargar al terminar', toggle(S.autosave, (v) => { S.autosave = v; persist(); }), 'Cada imagen baja sola a Descargas de este dispositivo'),
+    row('Guardar como JPG', toggle(S.jpg, (v) => { S.jpg = v; persist(); }), 'Pesa menos y no lleva el prompt dentro del archivo'),
+    h('p.note', 'Las imágenes llegan dentro de la respuesta y se borran de RunPod al momento.'),
+    h('h3', 'Estilos'),
+    styles.map((st) => h('button.row', { onclick: () => styleSheet(st, again) }, h('span', st.name), h('em', 'Editar'))),
+    h('button.row', { onclick: () => styleSheet(null, again) }, h('span', 'Estilo nuevo')),
+    h('button.row', { onclick: () => { if (confirm('¿Volver a los estilos originales? Se pierden los tuyos.')) { styles = DEFAULT_STYLES; store.set('styles', null); again(); } } }, h('span', 'Restaurar los originales')),
+    h('h3', 'Workflows propios'),
+    h('p.note', 'Para modelos que no son un checkpoint normal (Qwen, Kontext, Flux 2, vídeo…).'),
+    workflows.map((w) => h('div.row', h('span', w.name, h('small', w.needsImage ? 'Pide imagen de referencia' : 'Texto a imagen')),
+      h('button.link.warn', { onclick: () => { workflows = workflows.filter((x) => x.id !== w.id); if (S.wfId === w.id) S.wfId = null; store.set('workflows', workflows); persist(); again(); } }, 'Quitar'))),
+    h('button.row', { onclick: () => workflowSheet(again) }, h('span', 'Importar workflow')),
+    h('h3', 'Este dispositivo'),
+    h('div.row', h('span', 'Espacio usado por la galería'), h('em', used || 'sin datos')),
+    h('button.row.danger', { onclick: async () => { if (confirm('¿Borrar toda la galería de este dispositivo?')) { await gallery.clear(); results = []; toast('Galería vacía'); again(); } } }, h('span', 'Borrar la galería')),
+    h('p.note', { style: { marginTop: '26px' } }, `Calima ${VERSION}`));
+  app.replaceChildren(h('header.bar', icoBtn('back', 'Volver', showCreate), h('h1', 'Ajustes')), h('main', scroll));
+}
+
+window.addEventListener('calima:auth', () => toast('RunPod rechaza la clave API. Revísala en Ajustes.', 6000));
+
+// --------------------------------------------------------------------- inicio
+async function boot() {
+  showCreate();
+  if (!configured()) return connSheet();
+  try {
+    await loadCaps();
+    const list = models().usable;
+    if (!workflow() && list[0] && !list.some((m) => m.name === S.model?.name)) { S.model = { kind: list[0].kind, name: list[0].name }; persist(); }
+  } catch (e) { if (!(e instanceof AuthError)) toast(explain(e), 6000); }
+  jobs.connect();
+  if (view === 'create') { paintPod(); paintStage(); paintComposer(); }
+}
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+navigator.storage?.persist?.().catch(() => {});
+boot();

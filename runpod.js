@@ -1,0 +1,404 @@
+// Calima: conexión con RunPod Serverless. La gráfica solo existe mientras hay trabajo:
+// se manda el grafo de ComfyUI al endpoint y las imágenes vuelven dentro de la respuesta.
+import { FAMILIES, guessFamily, isVPred } from './data.js';
+import { sleep, store } from './core.js';
+
+export class AuthError extends Error {}
+
+export const conn = {
+  endpoint: store.get('endpoint', ''),
+  key: store.get('apikey', ''),
+  base: store.get('apibase', 'https://api.runpod.ai/v2'),
+};
+export const configured = () => !!(conn.endpoint && conn.key);
+
+export function setConn(endpoint, key) {
+  conn.endpoint = String(endpoint).trim();
+  conn.key = String(key).trim();
+  store.set('endpoint', conn.endpoint);
+  store.set('apikey', conn.key);
+  store.set('caps', null);
+  caps.ready = false;
+}
+
+/** Llamada al endpoint. Sin body es GET; con body, POST. */
+export async function rp(path, body, timeout = 30000) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeout);
+  let res;
+  try {
+    res = await fetch(`${conn.base}/${conn.endpoint}${path}`, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { Authorization: 'Bearer ' + conn.key, 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: ctl.signal,
+    });
+  } finally { clearTimeout(timer); }
+  if (res.status === 401 || res.status === 403) {
+    window.dispatchEvent(new Event('calima:auth'));
+    throw new AuthError('auth');
+  }
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { /* no es JSON */ }
+  if (!res.ok) {
+    const err = new Error(res.status === 404 ? 'RunPod no encuentra ese endpoint. Revisa el ID.' : (data?.error || data?.detail || `RunPod respondió ${res.status}`));
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+export const health = () => rp('/health');
+
+function detailText(out) {
+  const d = out?.detail || {};
+  const first = d.node_errors && Object.values(d.node_errors)[0];
+  const e = first?.errors?.[0];
+  if (e) {
+    const what = e.extra_info?.input_name ? ` (${e.extra_info.input_name})` : '';
+    if (/not in list/i.test(e.message || '')) return `Falta un archivo en el volumen${what}: ${String(e.details || '').slice(0, 120)}`;
+    return `${first.class_type}${what}: ${e.message}`;
+  }
+  return d.error?.message || d.message || 'La gráfica devolvió un error';
+}
+
+/** Lanza un trabajo y espera el resultado (para cosas cortas, como la lista de modelos). */
+export async function runJob(input, limit = 8 * 60000) {
+  const res = await rp('/run', { input }, 60000);
+  const t0 = Date.now();
+  while (Date.now() - t0 < limit) {
+    await sleep(2000);
+    const st = await rp('/status/' + res.id, undefined, 20000);
+    if (st.status === 'COMPLETED') {
+      if (st.output?.error) throw new Error(detailText(st.output));
+      return st.output || {};
+    }
+    if (['FAILED', 'CANCELLED', 'TIMED_OUT'].includes(st.status)) throw new Error(typeof st.error === 'string' ? st.error.slice(0, 200) : 'El trabajo falló en RunPod');
+  }
+  throw new Error('La gráfica no respondió a tiempo.');
+}
+
+function applyCaps(c) {
+  Object.assign(caps, c, { nodes: new Set(c.nodes || []), ready: true });
+}
+
+/** Lista de modelos del volumen. Se guarda en el dispositivo; force la vuelve a pedir a la gráfica. */
+export async function loadCaps(force = false) {
+  if (!force) {
+    const saved = store.get('caps', null);
+    if (saved) { applyCaps(saved); return caps; }
+  }
+  const out = await runJob({ op: 'caps' });
+  const info = out.info || {};
+  const d = (out.stats?.devices || [])[0] || {};
+  const m = String(d.name || '').match(/(RTX|GTX|A\d{4}|L\d{1,2}S?|H100|A100|V100|T4|Tesla|Radeon)[^:]*/i);
+  const c = {
+    nodes: Object.keys(info),
+    ckpts: options(info, 'CheckpointLoaderSimple', 'ckpt_name'), unets: options(info, 'UNETLoader', 'unet_name'),
+    loras: options(info, 'LoraLoader', 'lora_name'), vaes: options(info, 'VAELoader', 'vae_name'),
+    samplers: options(info, 'KSampler', 'sampler_name'), schedulers: options(info, 'KSampler', 'scheduler'),
+    clips1: options(info, 'DualCLIPLoader', 'clip_name1'), clipsSingle: options(info, 'CLIPLoader', 'clip_name'),
+    gpu: m ? m[0].replace(/NVIDIA|GeForce/gi, '').trim() : '', comfy: out.stats?.system?.comfyui_version || '',
+  };
+  store.set('caps', c);
+  applyCaps(c);
+  return caps;
+}
+
+// --------------------------------------------------------------- capacidades
+
+function options(info, node, input) {
+  const spec = info?.[node]?.input?.required?.[input] ?? info?.[node]?.input?.optional?.[input];
+  if (!spec) return [];
+  if (Array.isArray(spec[0])) return spec[0];
+  if (spec[0] === 'COMBO') return spec[1]?.options || [];
+  return [];
+}
+
+export const caps = {
+  ready: false, nodes: new Set(), ckpts: [], unets: [], loras: [], vaes: [], samplers: [], schedulers: [],
+  clips1: [], clipsSingle: [], gpu: '', vram: null, comfy: '',
+};
+
+const pick = (list, rx) => list.find((n) => rx.test(n)) || null;
+
+/** Codificadores de texto y VAE que necesita un modelo suelto (carpeta diffusion_models). */
+export function encodersFor(family) {
+  const vae = pick(caps.vaes, /(^|[\\/])ae\.(safetensors|sft)$/i) || pick(caps.vaes, /flux.*(vae|ae)|ae\./i);
+  if (family === 'flux') {
+    const t5 = pick(caps.clips1, /t5/i);
+    const l = pick(caps.clips1, /clip[-_]?l/i);
+    return t5 && l && vae ? { t5, clip_l: l, vae } : null;
+  }
+  if (family === 'zimage') {
+    const qwen = pick(caps.clipsSingle, /qwen[-_]?3[-_]?4b/i);
+    return qwen && vae ? { qwen, vae } : null;
+  }
+  return null;
+}
+
+/** Lista de modelos utilizables y de los que necesitan workflow propio. */
+export function listModels(prefs = {}) {
+  const usable = [];
+  const other = [];
+  for (const name of caps.ckpts) {
+    usable.push({ kind: 'ckpt', name, family: prefs[name]?.family || guessFamily(name, 'ckpt') });
+  }
+  for (const name of caps.unets) {
+    const family = guessFamily(name, 'unet');
+    if (family && !/kontext|fill|canny|depth|redux|edit|control/i.test(name) && encodersFor(family)) {
+      usable.push({ kind: 'unet', name, family });
+    } else other.push(name);
+  }
+  return { usable, other };
+}
+
+export const short = (name) => String(name).split(/[\\/]/).pop().replace(/\.(safetensors|ckpt|sft|gguf|pt)$/i, '');
+
+// --------------------------------------------------------------------- grafos
+/** Grafo de ComfyUI (formato API) para texto→imagen o imagen→imagen. */
+export function buildGraph(p) {
+  const g = {};
+  let n = 0;
+  const add = (class_type, inputs) => { g[String(++n)] = { class_type, inputs }; return String(n); };
+  const fam = FAMILIES[p.family] || FAMILIES.sdxl;
+  let model; let clip; let vae;
+
+  if (p.model.kind === 'unet') {
+    model = [add('UNETLoader', { unet_name: p.model.name, weight_dtype: 'default' }), 0];
+    clip = p.family === 'zimage'
+      ? [add('CLIPLoader', { clip_name: p.enc.qwen, type: 'lumina2' }), 0]
+      : [add('DualCLIPLoader', { clip_name1: p.enc.t5, clip_name2: p.enc.clip_l, type: 'flux' }), 0];
+    vae = [add('VAELoader', { vae_name: p.enc.vae }), 0];
+  } else {
+    const ck = add('CheckpointLoaderSimple', { ckpt_name: p.model.name });
+    model = [ck, 0]; clip = [ck, 1]; vae = [ck, 2];
+    if (p.vae) vae = [add('VAELoader', { vae_name: p.vae }), 0];
+  }
+  for (const l of p.loras || []) {
+    const id = add('LoraLoader', { model, clip, lora_name: l.name, strength_model: l.strength, strength_clip: l.strength });
+    model = [id, 0]; clip = [id, 1];
+  }
+  if (isVPred(p.model.name)) model = [add('ModelSamplingDiscrete', { model, sampling: 'v_prediction', zsnr: false }), 0];
+  if (fam.flow === 'sd3') model = [add('ModelSamplingSD3', { model, shift: p.shift ?? fam.shift }), 0];
+  if (fam.flow === 'aura') model = [add('ModelSamplingAuraFlow', { model, shift: p.shift ?? fam.shift }), 0];
+  if (p.clipSkip && p.clipSkip < -1) clip = [add('CLIPSetLastLayer', { clip, stop_at_clip_layer: p.clipSkip }), 0];
+
+  let pos = [add('CLIPTextEncode', { text: p.positive, clip }), 0];
+  const neg = p.noNeg
+    ? [add('ConditioningZeroOut', { conditioning: pos }), 0]
+    : [add('CLIPTextEncode', { text: p.negative || '', clip }), 0];
+  if (p.family === 'flux') pos = [add('FluxGuidance', { conditioning: pos, guidance: p.guidance ?? 3.5 }), 0];
+
+  let latent; let denoise = 1;
+  if (p.ref) {
+    const img = add('LoadImage', { image: p.ref.image });
+    latent = [add('VAEEncode', { pixels: [img, 0], vae }), 0];
+    if (p.batch > 1) latent = [add('RepeatLatentBatch', { samples: latent, amount: p.batch }), 0];
+    denoise = p.ref.denoise;
+  } else {
+    const cls = fam.latent === 'sd3' && caps.nodes.has('EmptySD3LatentImage') ? 'EmptySD3LatentImage' : 'EmptyLatentImage';
+    latent = [add(cls, { width: p.w, height: p.h, batch_size: p.batch }), 0];
+  }
+  const ks = add('KSampler', {
+    model, seed: p.seed, steps: p.steps, cfg: p.cfg, sampler_name: p.sampler, scheduler: p.scheduler,
+    positive: pos, negative: neg, latent_image: latent, denoise,
+  });
+  const dec = add('VAEDecode', { samples: [ks, 0], vae });
+  add('SaveImage', { images: [dec, 0], filename_prefix: p.prefix });
+  return g;
+}
+
+// ----------------------------------------------------------- workflows propios
+const isLink = (v) => Array.isArray(v) && v.length === 2 && (typeof v[0] === 'string' || typeof v[0] === 'number');
+const TEXT_KEYS = ['text', 'prompt', 'value', 'string', 'text_g', 't5xxl'];
+
+function findText(wf, link, depth = 0, seen = new Set()) {
+  if (!isLink(link) || depth > 8) return null;
+  const id = String(link[0]);
+  if (seen.has(id) || !wf[id]) return null;
+  seen.add(id);
+  const inp = wf[id].inputs || {};
+  for (const k of TEXT_KEYS) if (typeof inp[k] === 'string') return { id, key: k };
+  for (const k of [...TEXT_KEYS, 'conditioning', 'positive', 'conditioning_1', 'conditioning_to', 'cond']) {
+    const r = isLink(inp[k]) ? findText(wf, inp[k], depth + 1, seen) : null;
+    if (r) return r;
+  }
+  return null;
+}
+
+function tracePrompt(wf) {
+  let pos = null; let neg = null;
+  for (const node of Object.values(wf)) {
+    const inp = node.inputs || {};
+    if (!pos && isLink(inp.positive)) {
+      pos = findText(wf, inp.positive);
+      neg = isLink(inp.negative) ? findText(wf, inp.negative) : null;
+    }
+  }
+  if (!pos) {
+    for (const node of Object.values(wf)) {
+      if (/Guider/.test(node.class_type) && isLink(node.inputs?.conditioning)) { pos = findText(wf, node.inputs.conditioning); break; }
+    }
+  }
+  if (neg && pos && neg.id === pos.id) neg = null;
+  return { pos, neg };
+}
+
+/** Comprueba un JSON exportado con «Export (API)» y dice qué sabe hacer. */
+export function analyzeWorkflow(json) {
+  const wf = typeof json === 'string' ? JSON.parse(json) : json;
+  if (!wf || typeof wf !== 'object' || Array.isArray(wf)) throw new Error('No es un workflow');
+  if (wf.nodes && wf.links) throw new Error('Ese es el formato del editor. En ComfyUI usa «Exportar (API)».');
+  const nodes = Object.values(wf);
+  if (!nodes.length || !nodes.every((n) => n && n.class_type && n.inputs)) throw new Error('No es un workflow en formato API');
+  const text = JSON.stringify(wf);
+  const { pos } = tracePrompt(wf);
+  const loads = nodes.filter((n) => n.class_type === 'LoadImage').length;
+  if (!text.includes('{{prompt}}') && !pos) throw new Error('No encuentro dónde va el prompt. Escribe {{prompt}} en el nodo de texto y exporta otra vez.');
+  return { wf, needsImage: text.includes('{{image}}') || loads > 0 };
+}
+
+export function prepareWorkflow(source, p) {
+  const wf = JSON.parse(JSON.stringify(source));
+  const raw = JSON.stringify(source);
+  const hasP = raw.includes('{{prompt}}');
+  const hasI = raw.includes('{{image}}');
+  const trace = tracePrompt(wf);
+  let firstLoad = true;
+  for (const node of Object.values(wf)) {
+    const inp = node.inputs;
+    for (const [k, v] of Object.entries(inp)) {
+      if (typeof v === 'string') {
+        let s = v.split('{{prompt}}').join(p.positive).split('{{negative}}').join(p.negative || '');
+        if (p.ref) s = s.split('{{image}}').join(p.ref.image);
+        if (k === 'filename_prefix') s = p.prefix;
+        inp[k] = s;
+      } else if (typeof v === 'number' && (k === 'seed' || k === 'noise_seed')) inp[k] = p.seed;
+    }
+    if (/^Empty.*Latent/.test(node.class_type) && typeof inp.width === 'number' && typeof inp.height === 'number' && !p.ref) {
+      inp.width = p.w; inp.height = p.h;
+      if (typeof inp.batch_size === 'number') inp.batch_size = p.batch;
+    }
+    if (node.class_type === 'LoadImage' && p.ref && !hasI && firstLoad) { inp.image = p.ref.image; firstLoad = false; }
+  }
+  if (!hasP && trace.pos) wf[trace.pos.id].inputs[trace.pos.key] = p.positive;
+  if (!raw.includes('{{negative}}') && trace.neg && p.safetyNeg) {
+    const t = wf[trace.neg.id].inputs;
+    t[trace.neg.key] = [t[trace.neg.key], p.safetyNeg].filter(Boolean).join(', ');
+  }
+  return wf;
+}
+
+// -------------------------------------------------------------------- trabajos
+function b64ToBlob(data, mime) {
+  const bin = atob(data);
+  const u = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  return new Blob([u], { type: mime || 'image/png' });
+}
+
+function blobToB64(blob) {
+  return new Promise((res, rej) => {
+    const fr = new FileReader();
+    fr.onload = () => res(String(fr.result).split(',')[1] || '');
+    fr.onerror = () => rej(fr.error);
+    fr.readAsDataURL(blob);
+  });
+}
+
+/**
+ * Cola de trabajos en RunPod. Avisa por callbacks:
+ *  onUpdate(job)  estado      onFiles(job, [{file, blob}])  imágenes      onText(job, texto)
+ *  onError(job, mensaje)      onFail(job, mensaje|null)     onChange()
+ */
+export class Jobs {
+  constructor(hooks, saved = []) {
+    this.hooks = hooks;
+    this.jobs = new Map(saved.map((j) => [j.pid, { ...j, state: 'queued', busy: false, misses: 0 }]));
+    this.polling = false;
+    this.timer = setInterval(() => this.poll(), 2000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) this.poll(); });
+  }
+
+  list() { return [...this.jobs.values()].map(({ pid, meta, created }) => ({ pid, meta, created })); }
+
+  connect() { this.poll(); }
+
+  /** Encola un grafo. ref = { name, data } es la imagen de referencia, que viaja dentro del trabajo. */
+  async submit(graph, meta, ref) {
+    const input = { op: 'prompt', workflow: graph };
+    if (ref?.data) input.images = [{ name: ref.name, data: ref.data }];
+    const res = await rp('/run', { input }, 60000);
+    if (!res?.id) throw new Error('RunPod no aceptó el trabajo.');
+    const job = { pid: res.id, meta, created: Date.now(), state: 'queued', busy: false, misses: 0 };
+    this.jobs.set(job.pid, job);
+    this.hooks.onChange?.();
+    this.hooks.onUpdate?.(job);
+    return job;
+  }
+
+  async cancel(job) {
+    try { await rp('/cancel/' + job.pid, {}, 15000); } catch { /* se quita igual */ }
+    this.fail(job, null);
+  }
+
+  async poll() {
+    if (this.polling || !this.jobs.size) return;
+    this.polling = true;
+    try {
+      for (const job of [...this.jobs.values()]) {
+        if (job.busy) continue;
+        let st;
+        try { st = await rp('/status/' + job.pid, undefined, 20000); } catch (e) {
+          if (e.status === 404 && ++job.misses >= 3) this.fail(job, 'RunPod ya no tiene este trabajo. Lánzalo otra vez.');
+          continue;
+        }
+        if (st.status === 'COMPLETED') { await this.finish(job, st.output || {}); continue; }
+        if (['FAILED', 'CANCELLED', 'TIMED_OUT'].includes(st.status)) {
+          this.fail(job, st.status === 'CANCELLED' ? null : (typeof st.error === 'string' && st.error ? st.error.slice(0, 200) : 'El trabajo falló en RunPod.'));
+          continue;
+        }
+        if (st.status === 'IN_PROGRESS' && job.state !== 'running') { job.state = 'running'; job.started = Date.now(); }
+        this.hooks.onUpdate?.(job);
+      }
+    } finally { this.polling = false; }
+  }
+
+  async finish(job, out) {
+    job.busy = true;
+    if (out.error) return this.fail(job, detailText(out));
+    const got = (out.images || []).map((i) => ({ file: { filename: i.filename, subfolder: '', type: 'output' }, blob: b64ToBlob(i.data, i.mime) }));
+    const texts = out.text || [];
+    try {
+      if (texts.length) await this.hooks.onText?.(job, texts.join('\n'));
+      if (got.length || !texts.length) await this.hooks.onFiles?.(job, got);
+    } catch (e) { console.error(e); }
+    this.jobs.delete(job.pid);
+    job.state = 'done';
+    this.hooks.onChange?.();
+    this.hooks.onUpdate?.(job);
+  }
+
+  fail(job, message) {
+    if (!this.jobs.has(job.pid)) return;
+    this.jobs.delete(job.pid);
+    job.state = message ? 'error' : 'cancelled';
+    this.hooks.onChange?.();
+    if (message) this.hooks.onError?.(job, message);
+    this.hooks.onFail?.(job, message);
+    this.hooks.onUpdate?.(job);
+  }
+}
+
+/** Prepara la referencia para viajar dentro del trabajo. Devuelve { image, file }. */
+export async function uploadRef(blob, name) {
+  return { image: name, file: { name, data: await blobToB64(blob) } };
+}
+
+export function explain(err) {
+  if (err instanceof AuthError) return 'RunPod rechaza la clave API. Revísala en Ajustes.';
+  if (err?.name === 'AbortError' || err instanceof TypeError) return 'No hay conexión con RunPod.';
+  return err?.message || 'No se pudo lanzar';
+}
