@@ -197,6 +197,65 @@ def run_prompt(inp):
             except OSError:
                 pass
 
+# ------------------------------------------------------------------ LoRAs
+def _lora_info(path):
+    """Lee la cabecera del .safetensors: para qué modelo es, con qué se entrenó y sus palabras clave."""
+    out = {"arch": "", "base": "", "title": "", "about": "", "tags": []}
+    try:
+        with open(path, "rb") as fh:
+            n = int.from_bytes(fh.read(8), "little")
+            if not 0 < n < 60_000_000:
+                return out
+            head = json.loads(fh.read(n))
+    except Exception:
+        return out
+    meta = head.get("__metadata__") or {}
+    keys = " ".join(list(head.keys())[:4000])
+    low = " ".join(str(meta.get(k, "")) for k in ("modelspec.architecture", "ss_base_model_version", "ss_sd_model_name", "modelspec.title")).lower()
+    name = os.path.basename(path).lower()
+    if "wan" in low or "diffusion_model.blocks." in keys or re.search(r"wan[\d._-]|lightx2v", name):
+        out["arch"] = "wan"
+    elif "flux" in low or "double_blocks" in keys:
+        out["arch"] = "flux"
+    elif "xl" in low or "lora_te2" in keys or "text_encoder_2" in keys:
+        out["arch"] = "sdxl"
+    elif "sd_v1" in low or "stable-diffusion-v1" in low or "lora_te_text_model" in keys:
+        out["arch"] = "sd15"
+    hint = low + " " + name
+    for base, rx in (("pony", r"pony|pdxl"), ("noob", r"noob|nai-?xl"), ("illustrious", r"illustrious|ilxl|\bil\b"), ("bigasp", r"big.?asp")):
+        if re.search(rx, hint):
+            out["base"] = base
+            break
+    out["title"] = str(meta.get("modelspec.title") or "")[:80]
+    out["about"] = str(meta.get("modelspec.description") or "").strip()[:200]
+    try:
+        freq = {}
+        for ds in json.loads(meta.get("ss_tag_frequency") or "{}").values():
+            for tag, c in ds.items():
+                freq[tag] = freq.get(tag, 0) + int(c)
+        out["tags"] = [t.strip() for t, _ in sorted(freq.items(), key=lambda kv: -kv[1])[:6]]
+    except Exception:
+        pass
+    side = os.path.splitext(path)[0] + ".txt"      # nota escrita a mano al instalarlo: manda sobre lo demás
+    if os.path.isfile(side):
+        try:
+            out["about"] = open(side, encoding="utf-8").read().strip()[:300]
+        except Exception:
+            pass
+    return out
+
+
+def lora_list():
+    root = os.path.join(COMFY, "models", "loras")
+    out = {}
+    for folder, _, files in os.walk(root, followlinks=True):
+        for f in files:
+            if f.lower().endswith(".safetensors"):
+                full = os.path.join(folder, f)
+                out[os.path.relpath(full, root)] = _lora_info(full)
+    return out
+
+
 # ------------------------------------------------------------------ proyectos de vídeo
 def _pdir(pid, create=True):
     pid = re.sub(r"[^a-z0-9_-]", "", str(pid).lower())[:40]
@@ -312,7 +371,11 @@ def handler(job):
                     info.update(rq("/object_info/" + name))
                 except Exception:
                     pass
-            return {"info": info, "stats": rq("/system_stats")}
+            try:
+                loras = lora_list()
+            except Exception:
+                loras = {}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
