@@ -107,7 +107,7 @@ function prepare(text, st, m, o) {
     graph: buildGraph({
       positive: made.positive, negative: made.negative, w: o.w, h: o.h, batch: 1, seed: o.seed, prefix: o.prefix, ref: null,
       model: m, family: m.family, enc: m.kind === 'unet' ? encodersFor(m.family) : null,
-      loras: S.loras.filter((l) => caps.loras.includes(l.name)), noNeg: ignoresNegative(m.family, m.name),
+      loras: S.loras.filter((l) => caps.loras.includes(l.name) && loraFit(l.name, m)), noNeg: ignoresNegative(m.family, m.name),
       steps: mp.steps, cfg: mp.cfg, sampler: mp.sampler, scheduler: mp.scheduler, shift: mp.shift, guidance: mp.guidance, clipSkip: mp.clipSkip,
     }),
   };
@@ -191,7 +191,7 @@ async function generate(over = {}) {
     else {
       graph = buildGraph({
         ...p, model: m, family, enc: m.kind === 'unet' ? encodersFor(family) : null,
-        loras: S.loras.filter((l) => caps.loras.includes(l.name)), noNeg: ignoresNegative(family, m.name),
+        loras: S.loras.filter((l) => caps.loras.includes(l.name) && loraFit(l.name, m)), noNeg: ignoresNegative(family, m.name),
         steps: mp.steps, cfg: mp.cfg, sampler: mp.sampler, scheduler: mp.scheduler, shift: mp.shift, guidance: mp.guidance,
         clipSkip: mp.clipSkip,
       });
@@ -278,12 +278,40 @@ function modelSheet(after) {
   });
 }
 
+const ARCH = { sdxl: 'sdxl', pony: 'sdxl', illustrious: 'sdxl', noob: 'sdxl', bigasp: 'sdxl', sd15: 'sd15', flux: 'flux' };
+const BASE_TXT = { pony: 'Pony', noob: 'NoobAI', illustrious: 'Illustrious', bigasp: 'bigASP', '': 'SDXL en general' };
+const loraMeta = (name) => (caps.loraInfo || {})[name] || (caps.loraInfo || {})[name.replace(/\\/g, '/')] || { arch: /wan[\d._-]|lightx2v/i.test(name) ? 'wan' : '', base: '', tags: [] };
+/** 2 = hecho para este modelo, 1 = misma arquitectura pero otra base o sin identificar, 0 = no vale. */
+function loraFit(name, m) {
+  const info = loraMeta(name);
+  const arch = ARCH[m.family] || m.family;
+  if (info.arch === 'wan' || (info.arch && info.arch !== arch)) return 0;
+  if (!info.arch) return 1;
+  if (arch !== 'sdxl') return 2;
+  const fam = m.family === 'noob' ? 'illustrious' : m.family;
+  const base = info.base === 'noob' ? 'illustrious' : info.base;
+  if (!base) return fam === 'sdxl' || fam === 'bigasp' ? 2 : 1;
+  return base === fam ? 2 : 0;
+}
+function loraLine(name) {
+  const i = loraMeta(name);
+  const what = i.about || i.title || '';
+  const forWhat = i.arch === 'sdxl' ? `Para ${BASE_TXT[i.base] || 'SDXL'}` : i.arch ? `Para ${i.arch.toUpperCase()}` : 'Base sin identificar';
+  return [forWhat, what, i.tags?.length ? `Palabras clave: ${i.tags.slice(0, 5).join(', ')}` : ''].filter(Boolean).join('. ') + '.';
+}
+
 function loraSheet(after) {
   sheet('Añadir LoRA', (s) => {
-    if (!caps.loras.length) s.body.append(h('p.note', 'No hay LoRAs en models/loras.'));
-    for (const name of caps.loras) {
-      s.body.append(h('button.row', { onclick: () => { if (!S.loras.some((l) => l.name === name)) S.loras.push({ name, strength: 0.8 }); persist(); s.close(); after(); } }, h('span', short(name))));
-    }
+    const m = model();
+    const all = caps.loras.filter((n) => loraMeta(n).arch !== 'wan');
+    const good = m ? all.filter((n) => loraFit(n, m) === 2) : [];
+    const maybe = m ? all.filter((n) => loraFit(n, m) === 1) : [];
+    const add = (name) => h('button.row', { onclick: () => { if (!S.loras.some((l) => l.name === name)) S.loras.push({ name, strength: 0.8 }); persist(); s.close(); after(); } },
+      h('span', short(name), h('small', loraLine(name))), h('em', 'Añadir'));
+    s.body.append(h('p.note', m ? `Solo salen los que valen para ${short(m.name)}. Un LoRA le enseña al modelo un estilo, un personaje o un detalle concreto.` : 'Elige antes un modelo.'));
+    if (m && !good.length && !maybe.length) s.body.append(h('p.note', all.length ? `Hay ${all.length} LoRA en el volumen, pero ninguno es para este modelo.` : 'Todavía no hay ningún LoRA de imagen en el volumen. Pásale a Claude el enlace del que quieras y lo instala.'));
+    good.forEach((n) => s.body.append(add(n)));
+    if (maybe.length) { s.body.append(h('h3', 'Puede que sirvan'), h('p.note', 'Son de la misma familia técnica, pero no consta para qué modelo se entrenaron.')); maybe.forEach((n) => s.body.append(add(n))); }
   });
 }
 
@@ -323,12 +351,12 @@ function tuneSheet() {
         ] : null,
         h('h3', 'LoRA'),
         S.loras.map((l, i) => h('div', null,
-          h('div.row', h('span', short(l.name)), h('button.link.warn', { onclick: () => { S.loras.splice(i, 1); persist(); s.redraw(); } }, 'Quitar')),
+          h('div.row', h('span', short(l.name), h('small', loraFit(l.name, m) ? loraLine(l.name) : 'No vale para este modelo: no se aplica.')), h('button.link.warn', { onclick: () => { S.loras.splice(i, 1); persist(); s.redraw(); } }, 'Quitar')),
           h('div.range', 'Fuerza', h('input', { type: 'range', min: 0, max: 1.5, step: 0.05, value: l.strength, oninput: (e) => { l.strength = Number(e.target.value); e.target.nextSibling.textContent = l.strength.toFixed(2); persist(); } }), h('output', l.strength.toFixed(2))))),
         S.loras.length < 4 ? h('button.row', { onclick: () => loraSheet(s.redraw) }, h('span', 'Añadir LoRA')) : null,
         h('h3', 'Prompt'),
         row('Etiquetas de calidad', toggle(S.quality, (v) => { S.quality = v; persist(); }), fam.qpos ? `Añade «${fam.qpos}» por ti` : 'Este modelo no las usa'),
-        neg ? h('textarea.inp', { placeholder: 'Negativo extra (lo que no quieres ver)', value: S.negative, oninput: (e) => { S.negative = e.target.value; persist(); } })
+        neg ? h('textarea.inp', { placeholder: 'Lo que no quieres ver, en inglés. Ejemplo: extra fingers, watermark', value: S.negative, oninput: (e) => { S.negative = e.target.value; persist(); } })
           : h('p.note', 'Este modelo no usa prompt negativo.'),
       );
     }

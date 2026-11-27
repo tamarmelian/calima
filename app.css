@@ -199,3 +199,8 @@ dl.info dd { margin: 2px 0 0; overflow-wrap: anywhere; user-select: text; -webki
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+
+/* Los desplegables largos no empujan la hoja fuera de la pantalla */
+.row select { max-width: 56%; min-width: 0; text-overflow: ellipsis; }
+.row > span { overflow-wrap: anywhere; }
+.sheet .body { overflow-x: hidden; }
