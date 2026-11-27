@@ -298,7 +298,7 @@ function tuneSheet() {
       const fam = FAMILIES[m.family];
       const neg = !ignoresNegative(m.family, m.name);
       s.body.append(
-        m.kind === 'ckpt' ? row('Tipo de modelo', select(FAMILY_ORDER, m.family, (v) => { prefs[m.name] = { family: v }; store.set('models', prefs); s.redraw(); paintComposer(); }, (f) => FAMILIES[f].label),
+        m.kind === 'ckpt' && !(modelInfo(m.name) && guessFamily(m.name) === m.family) ? row(modelInfo(m.name) ? 'Tipo técnico (no es el modelo)' : 'Tipo técnico del modelo', select(FAMILY_ORDER, m.family, (v) => { prefs[m.name] = { family: v }; store.set('models', prefs); s.redraw(); paintComposer(); }, (f) => FAMILIES[f].label),
           guessFamily(m.name) === m.family ? 'Detectado solo. No hace falta tocarlo.' : `Cambiado a mano. Este modelo es ${FAMILIES[guessFamily(m.name)]?.label || 'otro tipo'}: así dará peores resultados.`) : null,
         m.kind === 'ckpt' && guessFamily(m.name) !== m.family ? h('button.btn', { onclick: () => { prefs[m.name] = {}; store.set('models', prefs); s.redraw(); paintComposer(); toast('Modelo puesto como recomienda su autor.'); } }, 'Arreglar: volver al tipo correcto') : null,
         row('Pasos', number(p.steps, 1, (v) => setParam('steps', Math.max(1, Math.round(v))))),
