@@ -14,6 +14,7 @@ Proyectos de vídeo (carpeta calima_proyectos del volumen; se borran con "rm"):
           {"op": "get", "pid", "name", "offset", "length"}    baja un trozo (el vídeo montado)
           {"op": "ls", "pid"}   {"op": "rm", "pid", "name"?}
           {"op": "montar", "pid", "shots": [...], "audio"?, "start"?, "duration"?, "out"?}
+          {"op": "letra", "pid", "name", "lang"?}             saca la letra del audio (Whisper) con tiempos
 """
 import base64
 import io
@@ -357,7 +358,41 @@ def op_montar(inp):
     return {"name": os.path.basename(out), "size": os.path.getsize(out), "clips": len(clips), "seconds": round(time.time() - t0, 1)}
 
 
-OPS = {"put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar}
+def op_letra(inp):
+    """Transcribe la canción con Whisper. Devuelve el texto y las frases con su segundo de inicio y fin."""
+    t0 = time.time()
+    path = _pfile(inp["pid"], inp["name"])
+    if not os.path.isfile(path):
+        return {"error": "missing", "detail": {"message": "La canción no está subida"}}
+    try:
+        rq("/free", {"unload_models": True, "free_memory": True})   # deja sitio en la gráfica
+    except Exception:
+        pass
+    import torch
+    from transformers import pipeline
+    local = os.path.join(os.path.dirname(PROJ.rstrip("/")), "calima_modelos", "whisper-large-v3-turbo")
+    cuda = torch.cuda.is_available()
+    asr = pipeline("automatic-speech-recognition", model=local if os.path.isfile(os.path.join(local, "config.json")) else "openai/whisper-large-v3-turbo",
+                   torch_dtype=torch.float16 if cuda else torch.float32, device="cuda:0" if cuda else "cpu")
+    try:
+        kw = {"task": "transcribe"}
+        if inp.get("lang"):
+            kw["language"] = str(inp["lang"])
+        res = asr(path, chunk_length_s=30, batch_size=8 if cuda else 1, return_timestamps=True, generate_kwargs=kw)
+    finally:
+        del asr
+        if cuda:
+            torch.cuda.empty_cache()
+    segs = []
+    for c in res.get("chunks") or []:
+        a, b = (c.get("timestamp") or (None, None))
+        text = str(c.get("text") or "").strip()
+        if text:
+            segs.append({"start": round(float(a or 0), 2), "end": round(float(b if b is not None else (a or 0) + 4), 2), "text": text})
+    return {"text": str(res.get("text") or "").strip(), "segments": segs, "seconds": round(time.time() - t0, 1)}
+
+
+OPS = {"put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra}
 
 
 def handler(job):
