@@ -287,6 +287,15 @@ function loraSheet(after) {
   });
 }
 
+const SAMPLER_TXT = {
+  dpmpp_2m_sde: 'DPM++ 2M SDE: el recomendado para foto', dpmpp_2m: 'DPM++ 2M: equilibrado', euler_ancestral: 'Euler A: el recomendado para anime',
+  euler: 'Euler: rápido y limpio', dpmpp_sde: 'DPM++ SDE: más detalle, más lento', dpmpp_3m_sde: 'DPM++ 3M SDE: detalle fino',
+};
+const SCHED_TXT = { karras: 'Karras: el recomendado', normal: 'Normal', simple: 'Simple', beta: 'Beta: para bigASP', sgm_uniform: 'SGM uniforme', exponential: 'Exponencial' };
+/** Solo las opciones que tienen explicación (más la que esté puesta), en vez de las cuarenta de ComfyUI. */
+const shortList = (all, txt, current) => [...Object.keys(txt).filter((k) => all.includes(k)), ...(current && !txt[current] ? [current] : [])];
+const touched = (m) => Object.keys(prefs[m.name] || {}).some((k) => k !== 'family');
+
 function tuneSheet() {
   sheet('Ajustes de la imagen', (s) => {
     const wf = workflow();
@@ -301,14 +310,17 @@ function tuneSheet() {
         m.kind === 'ckpt' && !(modelInfo(m.name) && guessFamily(m.name) === m.family) ? row(modelInfo(m.name) ? 'Tipo técnico (no es el modelo)' : 'Tipo técnico del modelo', select(FAMILY_ORDER, m.family, (v) => { prefs[m.name] = { family: v }; store.set('models', prefs); s.redraw(); paintComposer(); }, (f) => FAMILIES[f].label),
           guessFamily(m.name) === m.family ? 'Detectado solo. No hace falta tocarlo.' : `Cambiado a mano. Este modelo es ${FAMILIES[guessFamily(m.name)]?.label || 'otro tipo'}: así dará peores resultados.`) : null,
         m.kind === 'ckpt' && guessFamily(m.name) !== m.family ? h('button.btn', { onclick: () => { prefs[m.name] = {}; store.set('models', prefs); s.redraw(); paintComposer(); toast('Modelo puesto como recomienda su autor.'); } }, 'Arreglar: volver al tipo correcto') : null,
-        row('Pasos', number(p.steps, 1, (v) => setParam('steps', Math.max(1, Math.round(v))))),
-        row(m.family === 'flux' ? 'Guía' : 'CFG', m.family === 'flux'
-          ? number(p.guidance, 0.1, (v) => setParam('guidance', v)) : number(p.cfg, 0.5, (v) => setParam('cfg', v))),
-        fam.flow ? row('Shift', number(p.shift, 0.5, (v) => setParam('shift', v)), m.family === 'bigasp' ? 'Con scheduler beta, déjalo en 1' : null) : null,
-        row('Sampler', select(caps.samplers, p.sampler, (v) => setParam('sampler', v))),
-        row('Scheduler', select(caps.schedulers, p.scheduler, (v) => setParam('scheduler', v))),
-        h('button.row', { onclick: () => { const fam2 = prefs[m.name]?.family; prefs[m.name] = fam2 ? { family: fam2 } : {}; store.set('models', prefs); s.redraw(); } },
-          h('span', 'Volver a los valores recomendados', h('small', 'Pasos, CFG, sampler y scheduler como vienen de fábrica'))),
+        h('p.note', touched(m) ? 'Has cambiado los ajustes técnicos de este modelo. Si las imágenes salen raras, vuelve a los recomendados.' : 'Los ajustes técnicos ya están puestos como recomienda el autor del modelo. No hace falta tocar nada.'),
+        touched(m) ? h('button.btn', { onclick: () => { const fam2 = prefs[m.name]?.family; prefs[m.name] = fam2 ? { family: fam2 } : {}; store.set('models', prefs); s.redraw(); toast('Ajustes recomendados puestos.'); } }, 'Volver a los valores recomendados') : null,
+        h('button.row', { onclick: () => { S.advanced = !S.advanced; persist(); s.redraw(); } }, h('span', 'Ajustes técnicos', h('small', 'Pasos, fuerza del prompt y método de dibujo. Solo para afinar.')), h('em', S.advanced ? 'Ocultar' : 'Mostrar')),
+        S.advanced ? [
+          row('Pasos', number(p.steps, 1, (v) => setParam('steps', Math.max(1, Math.round(v)))), 'Más pasos, más detalle y más tiempo. Entre 25 y 35 va bien.'),
+          row(m.family === 'flux' ? 'Guía' : 'Fuerza del prompt (CFG)', m.family === 'flux'
+            ? number(p.guidance, 0.1, (v) => setParam('guidance', v)) : number(p.cfg, 0.5, (v) => setParam('cfg', v)), 'Cuánto obedece al texto. Muy alto quema la imagen.'),
+          fam.flow ? row('Shift', number(p.shift, 0.5, (v) => setParam('shift', v)), m.family === 'bigasp' ? 'Con scheduler beta, déjalo en 1' : null) : null,
+          row('Método de dibujo (sampler)', select(shortList(caps.samplers, SAMPLER_TXT, p.sampler), p.sampler, (v) => setParam('sampler', v), (v) => SAMPLER_TXT[v] || v)),
+          row('Ritmo de los pasos (scheduler)', select(shortList(caps.schedulers, SCHED_TXT, p.scheduler), p.scheduler, (v) => setParam('scheduler', v), (v) => SCHED_TXT[v] || v)),
+        ] : null,
         h('h3', 'LoRA'),
         S.loras.map((l, i) => h('div', null,
           h('div.row', h('span', short(l.name)), h('button.link.warn', { onclick: () => { S.loras.splice(i, 1); persist(); s.redraw(); } }, 'Quitar')),
