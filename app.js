@@ -5,10 +5,12 @@ import {
 } from './data.js';
 import { $, h, sleep, toast, store, gallery, stamp, fmtBytes, isIOS, makeThumb, fitImage, toJpeg, saveFiles, loadBitmap } from './core.js';
 import { initComic } from './comic.js';
+import { initVideo } from './video.js';
 import { caps, loadCaps, listModels, encodersFor, short, buildGraph, analyzeWorkflow, prepareWorkflow, Jobs, uploadRef, explain, AuthError, conn, configured, setConn, health } from './runpod.js';
 
 const app = $('#app');
 const ICON = {
+  film: '<path d="M4 5h16v14H4zM8 5v14M16 5v14M4 9h4M4 15h4M16 9h4M16 15h4"/>',
   book: '<path d="M4 5a2 2 0 0 1 2-2h6v18H6a2 2 0 0 1-2-2zM12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6M8 8h1M8 12h1M15 8h2M15 12h2"/>',
   grid: '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/>',
@@ -110,6 +112,13 @@ function prepare(text, st, m, o) {
     }),
   };
 }
+
+const video = initVideo({
+  app, prepare, model, icoBtn, sheet: (t, b) => sheet(t, b),
+  limits: (text, hasRef) => checkLimits({ positive: text, negative: '', hasRef }),
+  view: () => view, setView: (v) => { view = v; }, showCreate: () => showCreate(),
+  autosave: (items) => { if (S.autosave && !isIOS) saveItems(items).catch(() => {}); },
+});
 
 const comic = initComic({
   app, jobs, prepare, model, styles: () => styles, icoBtn,
@@ -244,19 +253,27 @@ function modelSheet(after) {
     const { usable, other } = models();
     const pick = (fn) => () => { fn(); persist(); s.close(); paintComposer(); after?.(); };
     if (!usable.length && !workflows.length) s.body.append(h('p.note', 'No veo modelos en el pod. Súbelos a models/checkpoints y vuelve a abrir esta lista.'));
-    for (const m of usable) {
+    const adult = (m) => (modelInfo(m.name)?.adult ? 0 : 1);
+    if (usable.some((m) => modelInfo(m.name)?.adult)) s.body.append(h('p.note', 'Los que llevan la marca NSFW son los que sirven para contenido adulto. Para ese contenido, usa además el estilo Glamour (adultos) o Libre.'));
+    for (const m of [...usable].sort((x, y) => adult(x) - adult(y))) {
       const on = !S.wfId && model()?.name === m.name;
+      const info = modelInfo(m.name);
       s.body.append(h('button.row', { onclick: pick(() => { S.model = { kind: m.kind, name: m.name }; S.wfId = null; S.count = null; }) },
-        h('span', { style: on ? { color: 'var(--calima)' } : null }, short(m.name), modelInfo(m.name) ? h('small', { style: { color: 'var(--polvo)' } }, h('b', { style: { color: 'var(--cal)', fontWeight: 500 } }, modelInfo(m.name).best), '. ', modelInfo(m.name).note) : null), h('em', FAMILIES[m.family].label)));
+        h('span', { style: on ? { color: 'var(--calima)' } : null }, short(m.name),
+          info?.adult ? h('b', { style: { marginLeft: '8px', padding: '2px 7px', borderRadius: '999px', background: 'var(--calima)', color: '#1b1612', fontSize: '11px', fontWeight: 600, letterSpacing: '.02em' } }, 'NSFW') : null,
+          info ? h('small', { style: { color: 'var(--polvo)' } }, h('b', { style: { color: 'var(--cal)', fontWeight: 500 } }, info.best), '. ', info.note) : null), h('em', on ? 'En uso' : 'Elegir')));
     }
     if (workflows.length) s.body.append(h('h3', 'Workflows propios'));
     for (const w of workflows) {
       s.body.append(h('button.row', { onclick: pick(() => { S.wfId = w.id; }) },
         h('span', { style: S.wfId === w.id ? { color: 'var(--calima)' } : null }, w.name), h('em', w.needsImage ? 'con referencia' : 'workflow')));
     }
-    if (other.length) {
+    const video = other.filter((n) => /wan[\d._-]|dancer|animate/i.test(n));
+    const rest = other.filter((n) => !video.includes(n));
+    if (video.length) s.body.append(h('h3', 'Vídeo'), h('p.note', 'Los modelos de vídeo se usan solos desde el apartado Videoclip.'));
+    if (rest.length) {
       s.body.append(h('h3', 'Necesitan workflow propio'),
-        h('p.note', other.map(short).join(', ') + '. Impórtales su workflow desde Ajustes.'));
+        h('p.note', rest.map(short).join(', ') + '. Impórtales su workflow desde Ajustes.'));
     }
   });
 }
@@ -274,14 +291,16 @@ function tuneSheet() {
   sheet('Ajustes de la imagen', (s) => {
     const wf = workflow();
     const m = model();
-    s.body.append(h('button.row', { onclick: () => modelSheet(s.redraw) }, h('span', 'Modelo'), h('em', wf ? wf.name : (m ? short(m.name) : 'ninguno'))));
+    const info = !wf && m ? modelInfo(m.name) : null;
+    s.body.append(h('button.row', { onclick: () => modelSheet(s.redraw) }, h('span', 'Modelo', h('small', info ? `${info.adult ? 'NSFW. ' : ''}${info.best}. Toca para cambiarlo.` : 'Toca para cambiarlo')), h('em', wf ? wf.name : (m ? short(m.name) : 'ninguno'))));
     if (!wf && m) {
       const p = params(m);
       const fam = FAMILIES[m.family];
       const neg = !ignoresNegative(m.family, m.name);
       s.body.append(
         m.kind === 'ckpt' ? row('Tipo de modelo', select(FAMILY_ORDER, m.family, (v) => { prefs[m.name] = { family: v }; store.set('models', prefs); s.redraw(); paintComposer(); }, (f) => FAMILIES[f].label),
-          guessFamily(m.name) === m.family ? 'Detectado por el nombre' : 'Cambiado a mano') : null,
+          guessFamily(m.name) === m.family ? 'Detectado solo. No hace falta tocarlo.' : `Cambiado a mano. Este modelo es ${FAMILIES[guessFamily(m.name)]?.label || 'otro tipo'}: así dará peores resultados.`) : null,
+        m.kind === 'ckpt' && guessFamily(m.name) !== m.family ? h('button.btn', { onclick: () => { prefs[m.name] = {}; store.set('models', prefs); s.redraw(); paintComposer(); toast('Modelo puesto como recomienda su autor.'); } }, 'Arreglar: volver al tipo correcto') : null,
         row('Pasos', number(p.steps, 1, (v) => setParam('steps', Math.max(1, Math.round(v))))),
         row(m.family === 'flux' ? 'Guía' : 'CFG', m.family === 'flux'
           ? number(p.guidance, 0.1, (v) => setParam('guidance', v)) : number(p.cfg, 0.5, (v) => setParam('cfg', v))),
@@ -289,7 +308,7 @@ function tuneSheet() {
         row('Sampler', select(caps.samplers, p.sampler, (v) => setParam('sampler', v))),
         row('Scheduler', select(caps.schedulers, p.scheduler, (v) => setParam('scheduler', v))),
         h('button.row', { onclick: () => { const fam2 = prefs[m.name]?.family; prefs[m.name] = fam2 ? { family: fam2 } : {}; store.set('models', prefs); s.redraw(); } },
-          h('span', 'Volver a los valores recomendados')),
+          h('span', 'Volver a los valores recomendados', h('small', 'Pasos, CFG, sampler y scheduler como vienen de fábrica'))),
         h('h3', 'LoRA'),
         S.loras.map((l, i) => h('div', null,
           h('div.row', h('span', short(l.name)), h('button.link.warn', { onclick: () => { S.loras.splice(i, 1); persist(); s.redraw(); } }, 'Quitar')),
@@ -421,7 +440,7 @@ function paintComposer() {
     h('div.tools',
       h('button.tool', { onclick: formatSheet }, h('b', S.ratio === 'orig' ? 'Original' : S.ratio), count > 1 ? `×${count}` : null),
       ref ? null : h('button.tool', { onclick: pickRef }, 'Referencia'),
-      h('button.tool', { onclick: tuneSheet }, wf ? wf.name : (m ? FAMILIES[m.family].label : 'Modelo')),
+      h('button.tool', { onclick: tuneSheet, 'aria-label': 'Modelo y ajustes' }, wf ? wf.name : (m ? `${short(m.name).replace(/[_-]?v?\d[\w.]*$/i, '').slice(0, 18)}${modelInfo(m.name)?.adult ? ' · NSFW' : ''}` : 'Elegir modelo')),
       h('button.go', { onclick: () => generate() }, 'Generar')),
   );
   const chip = $('.chip.on', box);
@@ -433,7 +452,7 @@ function showCreate() {
   view = 'create';
   app.replaceChildren(
     h('header.bar', h('span.mark', 'calima'), h('span.pod', h('i'), ''),
-      icoBtn('book', 'Cómic', () => comic.show()), icoBtn('grid', 'Galería', showGallery), icoBtn('gear', 'Ajustes', showSettings)),
+      icoBtn('film', 'Videoclip', () => video.show()), icoBtn('book', 'Cómic', () => comic.show()), icoBtn('grid', 'Galería', showGallery), icoBtn('gear', 'Ajustes', showSettings)),
     h('main', h('div.stage'), h('div.under'), h('div.composer')),
   );
   paintPod(); paintStage(); paintComposer();

@@ -1,0 +1,421 @@
+// Calima: apartado Vídeo. Un videoclip se hace por planos de unos 5 segundos: cada plano es un trabajo
+// (imagen fija + animación con Wan 2.2) que deja su clip en una carpeta del volumen. Al final la gráfica
+// une los planos con la canción y el resultado baja a trozos a este dispositivo.
+import { $, h, toast, store, gallery, makeThumb, toJpeg, fitImage } from './core.js';
+import { sizeFor } from './data.js';
+import { caps, short, runJob, uploadRef, explain } from './runpod.js';
+import { llmGraph, parseJson } from './comic.js';
+
+const FPS = 16;
+const FRAMES = 81;                 // 5 s largos por plano
+const SHOT = FRAMES / FPS;
+const CHUNK = 3_000_000;
+const SIZES = { '16:9': [832, 480], '9:16': [480, 832], '1:1': [624, 624] };
+const KINDS = [
+  { id: 'historia', name: 'Historia', hint: 'un cortometraje que cuenta lo que dice la canción' },
+  { id: 'actuacion', name: 'Actuación', hint: 'el artista interpretando la canción en distintos sitios' },
+  { id: 'mixto', name: 'Mixto', hint: 'alterna actuación del artista con escenas de la historia' },
+  { id: 'visual', name: 'Visual', hint: 'imágenes y ambientes, sin trama' },
+];
+const LOOKS = ['Cine', 'Neón', 'Plastilina', 'Pop', 'Anime', 'Foto realista', 'Blanco y negro', 'Años 80'];
+const LOOK_EN = {
+  Cine: 'cinematic film still, anamorphic lens, dramatic lighting, shallow depth of field, film grain',
+  'Neón': 'neon noir, glowing neon signs, wet streets, magenta and cyan light, night',
+  Plastilina: 'claymation, stop motion, plasticine figures, handmade miniature set, soft studio light',
+  Pop: 'bold pop art colors, glossy fashion editorial, flat colored backdrops, playful',
+  Anime: 'anime style, cel shading, detailed background art, expressive',
+  'Foto realista': 'photorealistic, natural light, 35mm photo, true to life skin and textures',
+  'Blanco y negro': 'black and white, high contrast, classic film photography',
+  'Años 80': '1980s aesthetic, VHS look, retro fashion, synthwave colors',
+};
+const NEG = 'static, frozen, blurry, low quality, distorted face, extra limbs, deformed hands, text, subtitles, watermark, jpeg artifacts';
+
+const pad = (n) => String(n).padStart(3, '0');
+const clipName = (i) => `p${pad(i + 1)}.mp4`;
+const fmtTime = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
+const pick = (list, rx) => list.find((n) => rx.test(n));
+function b64Blob(data, mime) {
+  const bin = atob(data);
+  const u = new Uint8Array(bin.length);
+  for (let k = 0; k < bin.length; k++) u[k] = bin.charCodeAt(k);
+  return new Blob([u], { type: mime });
+}
+
+/** Archivos de Wan 2.2 que hay en el volumen, o null si falta alguno. */
+export function wanFiles() {
+  const f = {
+    high: pick(caps.unets, /wan2\.2_i2v_high_noise_14B/i), low: pick(caps.unets, /wan2\.2_i2v_low_noise_14B/i),
+    loraHigh: pick(caps.loras, /wan2\.2_i2v_lightx2v.*high/i), loraLow: pick(caps.loras, /wan2\.2_i2v_lightx2v.*low/i),
+    te: pick(caps.clipsSingle, /umt5_xxl/i), vae: pick(caps.vaes, /wan_2\.1_vae/i),
+  };
+  return Object.values(f).every(Boolean) ? f : null;
+}
+
+/** Añade a un grafo la animación de una imagen: src es la salida de imagen ([nodo, 0]). */
+export function addWan(g, src, { files, positive, w, hh, seed, prefix }) {
+  Object.assign(g, {
+    w_fit: { class_type: 'ImageScale', inputs: { image: src, upscale_method: 'lanczos', width: w, height: hh, crop: 'center' } },
+    w_hi: { class_type: 'UNETLoader', inputs: { unet_name: files.high, weight_dtype: 'default' } },
+    w_lo: { class_type: 'UNETLoader', inputs: { unet_name: files.low, weight_dtype: 'default' } },
+    w_hil: { class_type: 'LoraLoaderModelOnly', inputs: { model: ['w_hi', 0], lora_name: files.loraHigh, strength_model: 1 } },
+    w_lol: { class_type: 'LoraLoaderModelOnly', inputs: { model: ['w_lo', 0], lora_name: files.loraLow, strength_model: 1 } },
+    w_his: { class_type: 'ModelSamplingSD3', inputs: { model: ['w_hil', 0], shift: 5 } },
+    w_los: { class_type: 'ModelSamplingSD3', inputs: { model: ['w_lol', 0], shift: 5 } },
+    w_te: { class_type: 'CLIPLoader', inputs: { clip_name: files.te, type: 'wan' } },
+    w_pos: { class_type: 'CLIPTextEncode', inputs: { clip: ['w_te', 0], text: positive } },
+    w_neg: { class_type: 'CLIPTextEncode', inputs: { clip: ['w_te', 0], text: NEG } },
+    w_vae: { class_type: 'VAELoader', inputs: { vae_name: files.vae } },
+    w_i2v: { class_type: 'WanImageToVideo', inputs: { positive: ['w_pos', 0], negative: ['w_neg', 0], vae: ['w_vae', 0], width: w, height: hh, length: FRAMES, batch_size: 1, start_image: ['w_fit', 0] } },
+    w_k1: { class_type: 'KSamplerAdvanced', inputs: { model: ['w_his', 0], add_noise: 'enable', noise_seed: seed, steps: 4, cfg: 1, sampler_name: 'euler', scheduler: 'simple', positive: ['w_i2v', 0], negative: ['w_i2v', 1], latent_image: ['w_i2v', 2], start_at_step: 0, end_at_step: 2, return_with_leftover_noise: 'enable' } },
+    w_k2: { class_type: 'KSamplerAdvanced', inputs: { model: ['w_los', 0], add_noise: 'disable', noise_seed: seed, steps: 4, cfg: 1, sampler_name: 'euler', scheduler: 'simple', positive: ['w_i2v', 0], negative: ['w_i2v', 1], latent_image: ['w_k1', 0], start_at_step: 2, end_at_step: 10000, return_with_leftover_noise: 'disable' } },
+    w_dec: { class_type: 'VAEDecode', inputs: { samples: ['w_k2', 0], vae: ['w_vae', 0] } },
+    w_vid: { class_type: 'CreateVideo', inputs: { images: ['w_dec', 0], fps: FPS } },
+    w_save: { class_type: 'SaveVideo', inputs: { video: ['w_vid', 0], filename_prefix: prefix, format: 'mp4', codec: 'h264' } },
+  });
+  return g;
+}
+
+function directorPrompt({ D, from, count, total, lyrics }) {
+  const kind = KINDS.find((k) => k.id === D.kind) || KINDS[0];
+  const cast = D.chars.filter((c) => c.look.trim()).map((c) => `- ${c.name || 'Character'}: ${c.look.trim()}`).join('\n');
+  return `You are a music video director. Plan shots ${from + 1} to ${from + count} of a ${total}-shot music video. Every shot lasts 5 seconds.
+
+Song: ${D.idea.trim() || 'no description given'}
+Video type: ${kind.name} (${kind.hint})
+Visual style: ${D.look}
+${cast ? `Characters (use these exact descriptions when they appear):\n${cast}\n` : ''}${lyrics ? `Lyrics sung during these shots:\n${lyrics}\n` : ''}${D.director.trim() ? `Director notes from the artist: ${D.director.trim()}\n` : ''}
+Rules:
+- Write everything in English, whatever the language of the song.
+- "image": one detailed still frame: who is there with their full look, action, place, light, camera framing. No names, no text on screen.
+- "motion": what moves during the 5 seconds and one camera move (slow push in, pan left, orbit, handheld, static...).
+- Vary framing between shots: wide, medium, close-up, detail. Keep places and characters consistent along the video.
+- All characters are adults.
+
+Answer with JSON only:
+{"shots":[{"image":"...","motion":"..."}]}
+with exactly ${count} shots.`;
+}
+
+export function initVideo(ctx) {
+  const blank = () => ({
+    id: 'v' + Date.now().toString(36), idea: '', lyrics: '', director: '', kind: 'historia', look: 'Cine', ratio: '16:9',
+    span: 'full', custom: 60, start: 0, song: null, chars: [], shots: [], final: null,
+  });
+  let D = Object.assign(blank(), store.get('video', {}));
+  const save = () => store.set('video', D);
+  let audio = null;            // File de la canción (solo en memoria: hay que volver a elegirla tras recargar)
+  let busy = '';
+  let running = 0;
+  let stopAll = false;
+  const thumbs = new Map();    // índice de plano -> URL de la imagen fija
+  const owns = new Map();      // índice de plano -> imagen propia lista para viajar (solo en memoria)
+
+  const duration = () => {
+    const song = D.song?.duration || 0;
+    if (D.span === '30') return song ? Math.min(30, Math.max(5, song - D.start)) : 30;
+    if (D.span === 'custom') return Math.max(5, Math.min(Number(D.custom) || 30, song ? song - D.start : 600));
+    return song ? Math.max(5, song - D.start) : 30;
+  };
+  const shotCount = () => Math.min(120, Math.ceil(duration() / SHOT));
+  const llmName = () => caps.clipsSingle.find((n) => /qwen3\.?5.*(4b|9b)/i.test(n)) || caps.clipsSingle.find((n) => /qwen3\.?5|gemma4/i.test(n));
+  const doneCount = () => D.shots.filter((s) => s.state === 'done').length;
+
+  async function ask(prompt, max, image) {
+    const llm = llmName();
+    if (!llm) throw new Error('Falta el modelo de texto en el volumen (qwen3.5 en models/text_encoders).');
+    const input = { op: 'prompt', workflow: llmGraph({ llm, prompt, image: image?.image, maxLength: max, seed: Math.floor(Math.random() * 2 ** 31) }) };
+    if (image) input.images = [image.file];
+    const out = await runJob(input, 10 * 60000);
+    return (out.text || []).join('\n');
+  }
+
+  function pickSong(file) {
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const a = new Audio();
+    a.preload = 'metadata';
+    a.onloadedmetadata = () => {
+      audio = file;
+      D.song = { name: file.name, size: file.size, duration: Math.round(a.duration * 10) / 10, uploaded: false };
+      D.start = 0; D.final = null;
+      URL.revokeObjectURL(url); save(); paint();
+    };
+    a.onerror = () => { URL.revokeObjectURL(url); toast('No pude leer ese audio. Prueba con MP3, M4A o WAV.', 5000); };
+    a.src = url;
+  }
+
+  async function describe(file) {
+    busy = 'Mirando al personaje…'; paint();
+    try {
+      const up = await uploadRef(await toJpeg(file), `pj-${Date.now().toString(36)}.jpg`);
+      const look = (await ask('Describe this character for an image generator in one English sentence: gender, apparent age (adult), hair, face, body build, clothes, colors. Only the description.', 220, up)).replace(/\s+/g, ' ').trim();
+      D.chars.push({ name: `Personaje ${D.chars.length + 1}`, look, upload: true });
+      save();
+    } catch (e) { toast(e.message || explain(e), 6000); }
+    busy = ''; paint();
+  }
+
+  async function plan() {
+    if (!D.idea.trim() && !D.lyrics.trim()) return toast('Cuenta de qué va la canción o pega la letra.');
+    const total = shotCount();
+    const lines = D.lyrics.split('\n').map((l) => l.trim()).filter(Boolean);
+    const groups = [];
+    for (let from = 0; from < total; from += 6) groups.push({ from, count: Math.min(6, total - from) });
+    busy = `Escribiendo el guion: 0 de ${total} planos`; paint();
+    try {
+      const shots = new Array(total).fill(null);
+      let made = 0;
+      for (const g of groups) {   // de uno en uno: el modelo de texto vive en una sola gráfica
+        const a = Math.floor((g.from / total) * lines.length); const b = Math.ceil(((g.from + g.count) / total) * lines.length);
+        const prompt = directorPrompt({ D, from: g.from, count: g.count, total, lyrics: lines.slice(a, b).join('\n') });
+        let res;
+        try { res = parseJson(await ask(prompt, 1500)); } catch { res = parseJson(await ask(prompt, 1500)); }
+        (res.shots || []).slice(0, g.count).forEach((s, k) => {
+          shots[g.from + k] = { image: String(s.image || ''), motion: String(s.motion || ''), state: 'new', seed: Math.floor(Math.random() * 2 ** 40) };
+        });
+        made += g.count;
+        busy = `Escribiendo el guion: ${Math.min(made, total)} de ${total} planos`; paint();
+      }
+      for (let i = 0; i < total; i++) if (!shots[i]?.image) shots[i] = { ...(shots[i - 1] || shots.find(Boolean) || { image: D.idea, motion: 'slow push in' }), state: 'new', seed: Math.floor(Math.random() * 2 ** 40) };
+      D.shots = shots; D.final = null; D.id = 'v' + Date.now().toString(36); thumbs.clear(); owns.clear(); if (D.song) D.song.uploaded = false; save();
+    } catch (e) { toast(e instanceof SyntaxError || /JSON/.test(e.message || '') ? 'El modelo de texto se lio con el guion. Dale otra vez.' : (e.message || explain(e)), 6000); }
+    busy = ''; paint();
+  }
+
+  /** Grafo completo de un plano: imagen fija (o la que subió el usuario) y su animación. */
+  function shotJob(i) {
+    const s = D.shots[i];
+    const files = wanFiles();
+    if (!files) return { stop: 'Faltan los modelos de vídeo (Wan 2.2) en el volumen.' };
+    const [w, hh] = SIZES[D.ratio] || SIZES['16:9'];
+    const look = LOOK_EN[D.look] || '';
+    const prefix = `calima/${D.id}-${pad(i + 1)}-${Date.now().toString(36)}`;
+    const motion = [s.motion, look].filter(Boolean).join('. ');
+    const input = { op: 'prompt', timeout: 1500, save: { pid: D.id, name: clipName(i) } };
+    if (s.own && owns.has(i)) {
+      const stop = ctx.limits(motion, true);
+      if (stop) return { stop };
+      input.workflow = addWan({ w_in: { class_type: 'LoadImage', inputs: { image: '' } } }, ['w_in', 0], { files, positive: motion, w, hh, seed: s.seed, prefix });
+      input.workflow.w_in.inputs.image = owns.get(i).image;
+      input.images = [owns.get(i).file];
+      return { input };
+    }
+    const m = ctx.model();
+    if (!m) return { stop: 'Elige un modelo de imagen en la pantalla de crear.' };
+    const st = { id: 'video', name: D.look, kind: 'art', tags: `{prompt}, ${look}`, nl: `{prompt}. ${look}.`, neg: 'text, watermark, logo, split screen, collage' };
+    const [iw, ih] = sizeFor(D.ratio, m.family);
+    const made = ctx.prepare(s.image, st, m, { w: iw, h: ih, seed: s.seed, hasRef: D.chars.some((c) => c.upload), prefix: prefix + '-img' });
+    if (made.stop) return { stop: made.stop };
+    const stop = ctx.limits(motion, D.chars.some((c) => c.upload));
+    if (stop) return { stop };
+    const g = made.graph;
+    const saveImg = Object.values(g).find((n) => n.class_type === 'SaveImage');
+    if (!saveImg) return { stop: 'Ese modelo de imagen no sirve para el vídeo. Elige otro.' };
+    input.workflow = addWan(g, saveImg.inputs.images, { files, positive: `${s.image}. ${motion}`, w, hh, seed: s.seed, prefix });
+    return { input };
+  }
+
+  async function runShot(i) {
+    const s = D.shots[i];
+    const job = shotJob(i);
+    if (job.stop) { s.state = 'blocked'; s.note = job.stop; save(); paint(); return; }
+    s.state = 'running'; s.note = ''; save(); paint();
+    try {
+      const out = await runJob(job.input, 40 * 60000);
+      const img = (out.images || []).find((x) => /^image\//.test(x.mime));
+      if (img) {
+        const t = await makeThumb(b64Blob(img.data, img.mime), 320);
+        if (t.thumb) thumbs.set(i, URL.createObjectURL(t.thumb));
+      }
+      if (!out.saved) throw new Error('La gráfica no devolvió el clip.');
+      s.state = 'done'; s.secs = out.seconds;
+    } catch (e) { s.state = 'error'; s.note = e.message || explain(e); }
+    D.final = null; save(); paint();
+  }
+
+  /** Lanza los planos que falten, de dos en dos (lo que da el endpoint). */
+  async function generate(only) {
+    const todo = (only != null ? [only] : D.shots.map((_, i) => i)).filter((i) => only != null || !['done', 'running'].includes(D.shots[i].state));
+    if (!todo.length) return toast('Todos los planos están hechos.');
+    stopAll = false;
+    const next = async () => {
+      while (todo.length && !stopAll) await runShot(todo.shift());
+    };
+    running++; paint();
+    await Promise.all([next(), next()]);
+    running--; paint();
+    if (only == null && !stopAll) toast(`Planos listos: ${doneCount()} de ${D.shots.length}.`, 5000);
+  }
+
+  /** Mira qué clips hay ya en el volumen (por si se cerró la app a medias). */
+  async function sync() {
+    busy = 'Mirando qué planos hay ya hechos…'; paint();
+    try {
+      const have = new Set(((await runJob({ op: 'ls', pid: D.id })).files || []).map((f) => f.name));
+      D.shots.forEach((s, i) => { if (have.has(clipName(i)) && s.state !== 'running') s.state = 'done'; });
+      save();
+    } catch (e) { toast(e.message || explain(e), 6000); }
+    busy = ''; paint();
+  }
+
+  async function putFile(file, name) {
+    for (let off = 0; off < file.size; off += CHUNK) {
+      busy = `Subiendo la canción: ${Math.round((off / file.size) * 100)} %`; paint();
+      const up = await uploadRef(file.slice(off, off + CHUNK), name);
+      await runJob({ op: 'put', pid: D.id, name, offset: off, data: up.file.data });
+    }
+  }
+
+  async function getFile(name, size) {
+    const parts = [];
+    for (let off = 0; off < size;) {
+      busy = `Bajando el vídeo: ${Math.round((off / size) * 100)} %`; paint();
+      const out = await runJob({ op: 'get', pid: D.id, name, offset: off, length: CHUNK });
+      const part = b64Blob(out.data, 'video/mp4');
+      parts.push(part); off += part.size;
+      if (out.eof || !part.size) break;
+    }
+    return new Blob(parts, { type: 'video/mp4' });
+  }
+
+  async function assemble() {
+    const shots = D.shots.map((s, i) => (s.state === 'done' ? clipName(i) : null)).filter(Boolean);
+    if (!shots.length) return toast('Todavía no hay ningún plano hecho.');
+    if (D.song && !audio && !D.song.uploaded) return toast('Vuelve a elegir la canción: al recargar la app se pierde el archivo.', 6000);
+    try {
+      let audioName = null;
+      if (D.song) {
+        audioName = 'cancion' + (/\.\w{2,4}$/.exec(D.song.name)?.[0].toLowerCase() || '.mp3');
+        if (!D.song.uploaded) { await putFile(audio, audioName); D.song.uploaded = true; save(); }
+      }
+      busy = 'Montando el videoclip…'; paint();
+      const out = await runJob({ op: 'montar', pid: D.id, shots, audio: audioName, start: D.start, duration: Math.min(duration(), shots.length * SHOT), out: 'final.mp4' }, 30 * 60000);
+      const blob = await getFile(out.name, out.size);
+      const slug = (D.song?.name || D.idea || 'videoclip').toLowerCase().normalize('NFD').replace(/\.\w{2,4}$/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'videoclip';
+      const item = { id: `video-${D.id}-${Date.now().toString(36)}`, created: Date.now(), name: `${slug}.mp4`, prompt: D.idea, styleName: D.look, mime: 'video/mp4', kind: 'video', thumb: null, pw: 0, ph: 0 };
+      await gallery.put(item, blob);
+      D.final = { id: item.id, size: blob.size, clips: out.clips }; save();
+      ctx.autosave([item]);
+      toast('Videoclip listo en la galería.', 5000);
+    } catch (e) { toast(e.message || explain(e), 7000); }
+    busy = ''; paint();
+  }
+
+  async function wipe() {
+    if (!confirm('¿Borrar los planos y la canción de RunPod? El vídeo que ya bajaste se queda en la galería.')) return;
+    busy = 'Borrando de RunPod…'; paint();
+    try { await runJob({ op: 'rm', pid: D.id }); D.shots.forEach((s) => { if (s.state === 'done') s.state = 'new'; }); if (D.song) D.song.uploaded = false; D.final = null; save(); toast('Borrado de RunPod.'); } catch (e) { toast(e.message || explain(e), 6000); }
+    busy = ''; paint();
+  }
+
+  function shotSheet(i) {
+    const s = D.shots[i];
+    ctx.sheet(`Plano ${i + 1} · ${fmtTime(i * SHOT)}`, (sh) => {
+      const file = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: async () => {
+        if (!file.files[0]) return;
+        const [w, hh] = SIZES[D.ratio] || SIZES['16:9'];
+        const fit = await fitImage(file.files[0], w * 2, hh * 2);
+        owns.set(i, await uploadRef(fit, `plano-${D.id}-${pad(i + 1)}.jpg`));
+        thumbs.set(i, URL.createObjectURL(fit));
+        s.own = true; s.state = 'new'; save(); sh.close(); paint(); toast('Imagen puesta. Dale a generar este plano.');
+      } });
+      const player = h('div');
+      sh.body.append(
+        thumbs.get(i) ? h('img', { src: thumbs.get(i), alt: '', style: { width: '100%', borderRadius: '12px' } }) : null,
+        player,
+        s.state === 'done' ? h('button.btn.ghost', { onclick: async (e) => {
+          e.target.disabled = true; e.target.textContent = 'Trayendo el clip…';
+          try {
+            const size = ((await runJob({ op: 'ls', pid: D.id })).files || []).find((f) => f.name === clipName(i))?.size || 0;
+            const out = await runJob({ op: 'get', pid: D.id, name: clipName(i), offset: 0, length: Math.max(1, size) });
+            const blob = b64Blob(out.data, 'video/mp4');
+            player.replaceChildren(h('video', { src: URL.createObjectURL(blob), controls: true, loop: true, autoplay: true, playsInline: true, style: { width: '100%', borderRadius: '12px' } }));
+            e.target.remove();
+          } catch (err) { e.target.disabled = false; e.target.textContent = 'Ver el clip'; toast(err.message || explain(err), 6000); }
+        } }, 'Ver el clip') : null,
+        s.note ? h('p.note', { style: { color: 'var(--calima)' } }, s.note) : null,
+        s.own ? h('p.note', 'Este plano parte de una imagen tuya: se anima tal cual, sin desnudos ni contenido sexual.') : h('h3', 'Imagen'),
+        s.own ? null : h('textarea.inp', { value: s.image, style: { minHeight: '90px' }, 'aria-label': 'Descripción de la imagen', oninput: (e) => { s.image = e.target.value; save(); } }),
+        h('h3', 'Movimiento'),
+        h('textarea.inp', { value: s.motion, 'aria-label': 'Movimiento', oninput: (e) => { s.motion = e.target.value; save(); } }),
+        file,
+        h('button.btn', { disabled: s.state === 'running', onclick: () => { s.seed = Math.floor(Math.random() * 2 ** 40); sh.close(); generate(i); } }, s.state === 'done' ? 'Generar otra toma' : 'Generar este plano'),
+        h('button.btn.ghost', { onclick: () => file.click() }, s.own ? 'Cambiar mi imagen' : 'Usar una imagen mía'),
+        s.own ? h('button.btn.ghost', { onclick: () => { delete s.own; owns.delete(i); thumbs.delete(i); s.state = 'new'; save(); sh.close(); paint(); } }, 'Volver a la imagen generada') : null);
+    });
+  }
+
+  function paint() {
+    if (ctx.view() !== 'video') return;
+    const body = $('#videoBody');
+    if (!body) return;
+    const working = !!busy || running > 0;
+    const m = ctx.model();
+    const seg = (list, value, set, label = (x) => x) => h('div.seg', list.map((x) => h('button', { class: x === value ? 'on' : '', disabled: working, onclick: () => { set(x); save(); paint(); } }, label(x))));
+    const songIn = h('input', { type: 'file', accept: 'audio/*', hidden: true, onchange: () => pickSong(songIn.files[0]) });
+    const charIn = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: () => { if (charIn.files[0]) describe(charIn.files[0]); } });
+    const n = shotCount();
+    const done = doneCount();
+    const stale = D.shots.length && D.shots.length !== n;
+    const state = { new: 'Pendiente', running: 'Generando…', done: 'Hecho', error: 'Falló', blocked: 'No permitido' };
+    body.replaceChildren(
+      songIn, charIn,
+      h('h3', 'Canción'),
+      h('button.row', { disabled: working, onclick: () => songIn.click() }, h('span', D.song ? D.song.name : 'Subir la canción',
+        h('small', D.song ? `${fmtTime(D.song.duration)}${audio || D.song.uploaded ? '' : ' · hay que volver a elegirla para montar'}` : 'MP3, M4A o WAV. Sin canción sale un vídeo mudo.')), h('em', D.song ? 'Cambiar' : 'Elegir')),
+      h('h3', 'Duración'),
+      seg(['full', '30', 'custom'], D.span, (v) => { D.span = v; }, (v) => ({ full: D.song ? 'Canción entera' : '30 s', 30: '30 s', custom: 'A medida' }[v])),
+      D.span === 'custom' ? h('div.row', h('span', 'Segundos'), h('input', { type: 'number', min: 5, max: 600, value: D.custom, 'aria-label': 'Segundos', oninput: (e) => { D.custom = Number(e.target.value) || 30; save(); }, onchange: paint })) : null,
+      D.song && D.span !== 'full' ? h('div.row', h('span', 'Empieza en el segundo', h('small', 'Para coger el estribillo, por ejemplo')), h('input', { type: 'number', min: 0, max: Math.floor(D.song.duration), value: D.start, 'aria-label': 'Segundo de inicio', oninput: (e) => { D.start = Math.max(0, Number(e.target.value) || 0); save(); }, onchange: paint })) : null,
+      h('p.note', `${fmtTime(duration())} de vídeo: ${n} planos de 5 segundos.`),
+      h('h3', 'De qué va'),
+      h('textarea.inp', { placeholder: 'De qué va la canción y qué quieres ver. Dos o tres frases.', value: D.idea, style: { minHeight: '90px' }, oninput: (e) => { D.idea = e.target.value; save(); } }),
+      h('textarea.inp', { placeholder: 'Letra (opcional). El guion sigue la letra plano a plano.', value: D.lyrics, style: { minHeight: '90px' }, oninput: (e) => { D.lyrics = e.target.value; save(); } }),
+      h('h3', 'Tipo de videoclip'), seg(KINDS.map((k) => k.id), D.kind, (v) => { D.kind = v; }, (v) => KINDS.find((k) => k.id === v).name),
+      h('p.note', KINDS.find((k) => k.id === D.kind).hint.replace(/^./, (c) => c.toUpperCase()) + '.'),
+      h('h3', 'Estilo'),
+      h('div.chips', { style: { margin: '0', padding: '0 0 6px' } }, LOOKS.map((l) => h('button', { class: l === D.look ? 'chip on' : 'chip', disabled: working, onclick: () => { D.look = l; save(); paint(); } }, l))),
+      h('h3', 'Formato'), seg(['16:9', '9:16', '1:1'], D.ratio, (v) => { D.ratio = v; }, (v) => ({ '16:9': 'Horizontal', '9:16': 'Vertical', '1:1': 'Cuadrado' }[v])),
+      h('textarea.inp', { placeholder: 'Notas para el director (opcional): referencias de películas, sitios, qué no quieres ver…', value: D.director, oninput: (e) => { D.director = e.target.value; save(); } }),
+      h('h3', 'Protagonistas'),
+      D.chars.length ? null : h('p.note', 'Opcional. Describe al cantante o a los personajes para que salgan iguales en todos los planos.'),
+      D.chars.map((c, i) => h('div', null,
+        h('div.row', h('input', { type: 'text', value: c.name, placeholder: 'Nombre', 'aria-label': 'Nombre', style: { maxWidth: 'none', flex: 1 }, oninput: (e) => { c.name = e.target.value; save(); } }),
+          h('button.link.warn', { onclick: () => { D.chars.splice(i, 1); save(); paint(); } }, 'Quitar')),
+        h('textarea.inp', { placeholder: 'Aspecto, en inglés: pelo, cara, ropa, colores…', value: c.look, oninput: (e) => { c.look = e.target.value; save(); } }),
+        c.upload ? h('p.note', 'Sacado de una imagen subida: sus planos no llevan desnudos ni contenido sexual.') : null)),
+      h('button.btn.ghost', { disabled: working, onclick: () => { D.chars.push({ name: '', look: '' }); save(); paint(); } }, 'Añadir protagonista'),
+      h('button.btn.ghost', { disabled: working, onclick: () => charIn.click() }, 'Subir imagen de un protagonista'),
+      h('div', { style: { height: '14px' } }),
+      h('p.note', wanFiles() ? (m ? `Las imágenes salen de ${short(m.name)} y se animan con Wan 2.2.` : 'Elige un modelo de imagen en la pantalla de crear.') : 'Faltan los modelos de vídeo en el volumen, o la lista está sin actualizar (Ajustes, Actualizar la lista de modelos).'),
+      busy ? h('p.note', { style: { color: 'var(--calima)' } }, busy) : null,
+      h('button.btn', { disabled: working, onclick: plan }, D.shots.length ? 'Reescribir el guion' : 'Escribir el guion'),
+      stale ? h('p.note', `El guion tiene ${D.shots.length} planos y la duración pide ${n}. Reescríbelo para ajustarlo, o monta con los que hay.`) : null,
+      D.shots.length ? [
+        done === D.shots.length ? null : h('button.btn', { disabled: working || !wanFiles(), style: { background: 'var(--calima)' }, onclick: () => generate() }, done ? `Generar los ${D.shots.length - done} planos que faltan` : `Generar los ${D.shots.length} planos`),
+        running ? h('button.btn.ghost', { onclick: () => { stopAll = true; toast('Paro cuando acaben los planos en marcha.'); } }, 'Parar') : null,
+        h('p.note', `Hechos ${done} de ${D.shots.length}. Cada plano tarda unos minutos de gráfica; deja la app abierta mientras genera.`),
+        h('button.btn', { disabled: working || !done, onclick: assemble }, D.final ? 'Montar otra vez' : 'Montar el videoclip'),
+        D.final ? h('p.note', `Montado con ${D.final.clips} planos. Está en la galería.`) : null,
+        h('h3', 'Planos'),
+        D.shots.map((s, i) => h('button.row', { onclick: () => shotSheet(i) },
+          thumbs.get(i) ? h('img', { src: thumbs.get(i), alt: '', style: { width: '64px', height: '40px', objectFit: 'cover', borderRadius: '6px', marginRight: '10px' } }) : null,
+          h('span', `${i + 1}. ${fmtTime(i * SHOT)}`, h('small', s.own ? 'Imagen tuya' : s.image.slice(0, 90))), h('em', state[s.state] || s.state))),
+        h('button.btn.ghost', { disabled: working, onclick: sync }, 'Comprobar planos ya hechos'),
+        h('button.btn.ghost', { disabled: working, onclick: wipe }, 'Borrar el proyecto de RunPod'),
+        h('button.btn.ghost', { disabled: working, onclick: () => { if (confirm('¿Empezar un videoclip nuevo? Se pierde el guion actual.')) { D = blank(); audio = null; thumbs.clear(); owns.clear(); save(); paint(); } } }, 'Videoclip nuevo'),
+      ] : null,
+    );
+  }
+
+  function show() {
+    ctx.setView('video');
+    D.shots.forEach((s, i) => { if (s.state === 'running' && !running) s.state = 'new'; if (s.own && !owns.has(i)) delete s.own; });
+    ctx.app.replaceChildren(
+      h('header.bar', ctx.icoBtn('back', 'Volver', ctx.showCreate), h('h1', 'Videoclip')),
+      h('main', h('div.scroll', { id: 'videoBody', style: { flex: 1 } })));
+    paint();
+  }
+
+  return { show };
+}

@@ -1,7 +1,7 @@
 // Calima: estilos, familias de modelos, tamaños y límites de contenido.
 // Todo lo de este archivo son datos y funciones puras (sin DOM ni red).
 
-export const VERSION = '2.0.0';
+export const VERSION = '2.1.0';
 
 // ---------------------------------------------------------------- familias
 // mode: 'tags' = etiquetas separadas por comas, 'nl' = frases en lenguaje natural.
@@ -387,7 +387,7 @@ for (const s of DEFAULT_STYLES) Object.assign(s, PRO[s.id] || {});
 
 DEFAULT_STYLES.push(
   {
-    id: 'glamour', name: 'Glamour', kind: 'photo',
+    id: 'glamour', name: 'Glamour (adultos)', kind: 'photo',
     tags: 'boudoir glamour photograph of {prompt}, adult woman, sensual confident pose, soft warm key light through sheer curtains, gentle rim light, 85mm lens, f/1.8, natural skin texture, silk and lace textures, shallow depth of field, intimate luxurious bedroom setting, tasteful editorial color grade',
     nl: 'A boudoir glamour photograph of {prompt}, an adult subject in a sensual, confident pose. Soft warm key light through sheer curtains with a gentle rim light, 85mm lens at f/1.8, natural skin texture, silk and lace textures, shallow depth of field, an intimate luxurious bedroom and a tasteful editorial color grade.',
     neg: 'illustration, painting, drawing, cartoon, anime, 3d render, cgi, plastic skin, airbrushed, harsh flash, cluttered background',
@@ -413,12 +413,12 @@ DEFAULT_STYLES.push(
 // ------------------------------------------------------------ qué modelo usar
 // Para qué va mejor cada checkpoint conocido. Se muestra en la lista de modelos.
 const MODEL_INFO = [
-  [/cyber.?realistic.*pony/, { best: 'Adultos, foto realista', note: 'El más fiable para desnudo y explícito con aspecto de foto. También terror realista.' }],
-  [/big.?asp/, { best: 'Adultos, foto (experimental)', note: 'El más explícito y fotográfico, pero acierta una de cada ocho. Escribe frases, no etiquetas.' }],
-  [/noob/, { best: 'Anime adulto y gore', note: 'El mejor para anime explícito y para sangre o terror en anime. Entiende etiquetas de Danbooru.' }],
-  [/illustrious/, { best: 'Anime, máxima calidad', note: 'El más limpio y detallado para ilustración anime normal. Peor que NoobAI en explícito.' }],
-  [/pony.?diffusion|ponydiffusion|pony.*v6/, { best: 'Todoterreno: anime, cartoon, adultos', note: 'Hace de todo y es la base con más LoRAs. Los otros le ganan cada uno en lo suyo.' }],
-  [/juggernaut/, { best: 'Foto realista general', note: 'Muy bueno para foto normal; flojo en contenido adulto.' }],
+  [/cyber.?realistic.*pony/, { adult: true, best: 'Adultos, foto realista', note: 'El mejor para empezar con contenido adulto: desnudo y explícito con aspecto de foto. También terror realista.' }],
+  [/big.?asp/, { adult: true, best: 'Adultos, foto (experimental)', note: 'El más explícito y fotográfico, pero acierta una de cada ocho. Escribe frases, no etiquetas.' }],
+  [/noob/, { adult: true, best: 'Adultos en anime, y gore', note: 'El mejor para anime explícito y para sangre o terror en anime. Entiende etiquetas de Danbooru.' }],
+  [/illustrious/, { adult: false, best: 'Anime sin contenido adulto', note: 'El más limpio y detallado para ilustración anime normal. Para explícito usa NoobAI.' }],
+  [/pony.?diffusion|ponydiffusion|pony.*v6/, { adult: true, best: 'Adultos en dibujo y cartoon', note: 'Hace de todo y es la base con más LoRAs. Los otros le ganan cada uno en lo suyo.' }],
+  [/juggernaut/, { adult: false, best: 'Foto realista sin contenido adulto', note: 'Muy bueno para foto normal; flojo en contenido adulto.' }],
 ];
 
 export function modelInfo(name) {
