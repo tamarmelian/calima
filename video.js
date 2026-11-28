@@ -238,14 +238,14 @@ Use one to three characters. All characters are adults.`;
     save();
   }
 
-  async function fetchFinal(fin) {
-    const blob = await getFile(fin.name, fin.size);
+  async function fetchFinal(fin, pid) {
+    const blob = await getFile(fin.name, fin.size, pid);
     const slug = (D.song?.name || D.idea || 'videoclip').toLowerCase().normalize('NFD').replace(/\.\w{2,4}$/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'videoclip';
     let t = { thumb: null, w: 0, h: 0 };
     if (fin.poster) { try { t = await makeThumb(b64Blob(fin.poster, 'image/jpeg'), 480); } catch { /* sin miniatura */ } }
     const item = { id: `video-${D.id}-${Date.now().toString(36)}`, created: Date.now(), name: `${slug}.mp4`, prompt: D.idea, styleName: D.look, mime: 'video/mp4', kind: 'video', thumb: t.thumb, pw: t.w, ph: t.h };
     await gallery.put(item, blob);
-    D.final = { id: item.id, size: blob.size, clips: fin.clips }; save();
+    if (!pid) { D.final = { id: item.id, size: blob.size, clips: fin.clips }; save(); }
     ctx.autosave([item]);
     toast('Videoclip listo en la galería.', 6000);
   }
@@ -310,6 +310,23 @@ Use one to three characters. All characters are adults.`;
       D.job = (await rp('/run', { input }, 60000)).id; save();
       follow();
     } catch (e) { piloting = false; busy = ''; paint(); toast(e.message || explain(e), 7000); }
+  }
+
+  /** Videoclips montados que siguen en el volumen: se pueden traer a este dispositivo o borrar. */
+  async function stored() {
+    busy = 'Mirando qué hay en RunPod'; paint();
+    let list = [];
+    try { list = (await runJob({ op: 'proyectos' })).proyectos || []; } catch (e) { toast(e.message || explain(e), 6000); }
+    busy = ''; paint();
+    ctx.sheet('Videoclips en RunPod', (sh) => {
+      if (!list.length) sh.body.append(h('p.note', 'No hay ningún videoclip montado en el volumen.'));
+      for (const p of list) {
+        sh.body.append(h('div', null,
+          h('div.row', h('span', new Date(p.t * 1000).toLocaleString('es-ES', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }), h('small', `${(p.size / 1e6).toFixed(1)} MB${p.clips ? ` · ${p.clips} planos` : ''}${p.idea ? '. ' + p.idea : ''}`))),
+          h('button.btn', { onclick: async () => { sh.close(); try { busy = 'Trayendo el vídeo'; paint(); await fetchFinal({ name: 'final.mp4', size: p.size, clips: p.clips }, p.pid); } catch (e) { toast(e.message || explain(e), 7000); } busy = ''; paint(); } }, 'Traer a la galería'),
+          h('button.btn.ghost', { onclick: async () => { if (!confirm('¿Borrar este videoclip y sus planos de RunPod?')) return; sh.close(); try { await runJob({ op: 'rm', pid: p.pid }); toast('Borrado de RunPod.'); } catch (e) { toast(e.message || explain(e), 6000); } } }, 'Borrar de RunPod')));
+      }
+    });
   }
 
   async function cancel() {
@@ -433,11 +450,11 @@ Use one to three characters. All characters are adults.`;
     }
   }
 
-  async function getFile(name, size) {
+  async function getFile(name, size, pid) {
     const parts = [];
     for (let off = 0; off < size;) {
       busy = `Bajando el vídeo: ${Math.round((off / size) * 100)} %`; paint();
-      const out = await runJob({ op: 'get', pid: D.id, name, offset: off, length: CHUNK });
+      const out = await runJob({ op: 'get', pid: pid || D.id, name, offset: off, length: CHUNK });
       const part = b64Blob(out.data, 'video/mp4');
       parts.push(part); off += part.size;
       if (out.eof || !part.size) break;
@@ -570,6 +587,7 @@ Use one to three characters. All characters are adults.`;
       h('div', { style: { height: '14px' } }),
       h('p.note', wanFiles() ? (m ? `Las imágenes salen de ${short(m.name)} y se animan con Wan 2.2.` : 'Elige un modelo de imagen en la pantalla de crear.') : 'Faltan los modelos de vídeo en el volumen, o la lista está sin actualizar (Ajustes, Actualizar la lista de modelos).'),
       busy ? h('p.note', { style: { color: 'var(--calima)' } }, busy) : null,
+      h('button.btn.ghost', { disabled: working, onclick: stored }, 'Videoclips guardados en RunPod'),
       h('h3', 'Paso a paso'),
       h('p.note', 'Si prefieres revisar el guion antes de gastar gráfica: escríbelo, corrige los planos y genera después.'),
       h('button.btn.ghost', { disabled: working, onclick: plan }, D.shots.length ? 'Reescribir el guion' : 'Escribir solo el guion'),
