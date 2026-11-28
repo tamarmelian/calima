@@ -226,6 +226,48 @@ export function addDancer(g, src, { files, w, hh, seed, prefix, audio, style = '
 }
 
 /** Añade a un grafo la animación de una imagen: src es la salida de imagen ([nodo, 0]). */
+export function ltxFiles() {
+  const f = { unet: pick(caps.unets, /ltx-2\.5.*distilled.*int8/i), te: pick(caps.clipsSingle, /gemma4-12b.*ltx-2\.5/i), vv: pick(caps.vaes, /ltx-2\.5-video-vae-bf16/i), va: pick(caps.vaes, /ltx-2\.5-audio-vae/i) };
+  return Object.values(f).every(Boolean) ? f : null;
+}
+const LTX_SIZES = { '16:9': [1280, 704], '9:16': [704, 1280], '1:1': [960, 960] };
+/** Anima la imagen con LTX-2.5 (22B destilado): dos pasadas, la segunda al doble de tamaño. Genera también sonido. */
+export function addLtx(g, src, { files, positive, w, hh, seed, prefix }) {
+  const N = 121; const F = 24;
+  const n = (c, i) => ({ class_type: c, inputs: i });
+  Object.assign(g, {
+    l_te: n('CLIPLoader', { clip_name: files.te, type: 'ltxv', device: 'default' }),
+    l_pos: n('CLIPTextEncode', { clip: ['l_te', 0], text: positive }),
+    l_neg: n('CLIPTextEncode', { clip: ['l_te', 0], text: 'pc game, console game, video game, cartoon, childish, ugly, ' + NEG }),
+    l_cond: n('LTXVConditioning', { positive: ['l_pos', 0], negative: ['l_neg', 0], frame_rate: F }),
+    l_un: n('UNETLoader', { unet_name: files.unet, weight_dtype: 'default' }),
+    l_vv: n('VAELoader', { vae_name: files.vv }), l_va: n('VAELoader', { vae_name: files.va }),
+    l_fit: n('ImageScale', { image: src, upscale_method: 'lanczos', width: w, height: hh, crop: 'center' }),
+    l_pre: n('LTXVPreprocess', { image: ['l_fit', 0], img_compression: 18 }),
+    l_lat: n('EmptyLTXVLatentVideo', { width: w / 2, height: hh / 2, length: N, batch_size: 1 }),
+    l_i1: n('LTXVImgToVideoInplace', { vae: ['l_vv', 0], image: ['l_pre', 0], latent: ['l_lat', 0], strength: 0.7, bypass: false }),
+    l_la: n('LTXVEmptyLatentAudio', { audio_vae: ['l_va', 0], frames_number: N, frame_rate: F, batch_size: 1 }),
+    l_c1: n('LTXVConcatAVLatent', { video_latent: ['l_i1', 0], audio_latent: ['l_la', 0] }),
+    l_n1: n('RandomNoise', { noise_seed: seed }), l_ks: n('KSamplerSelect', { sampler_name: 'euler_ancestral' }),
+    l_s1: n('ManualSigmas', { sigmas: '1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0' }),
+    l_g: n('LTXVDualCFGGuider', { model: ['l_un', 0], positive: ['l_cond', 0], negative: ['l_cond', 1], video_cfg: 1, audio_cfg: 1 }),
+    l_k1: n('SamplerCustomAdvanced', { noise: ['l_n1', 0], guider: ['l_g', 0], sampler: ['l_ks', 0], sigmas: ['l_s1', 0], latent_image: ['l_c1', 0] }),
+    l_sp1: n('LTXVSeparateAVLatent', { av_latent: ['l_k1', 0] }),
+    l_um: n('LatentUpscaleModelLoader', { model_name: 'ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors' }),
+    l_up: n('LTXVLatentUpsampler', { samples: ['l_sp1', 0], upscale_model: ['l_um', 0], vae: ['l_vv', 0] }),
+    l_i2: n('LTXVImgToVideoInplace', { vae: ['l_vv', 0], image: ['l_pre', 0], latent: ['l_up', 0], strength: 1, bypass: false }),
+    l_c2: n('LTXVConcatAVLatent', { video_latent: ['l_i2', 0], audio_latent: ['l_sp1', 1] }),
+    l_n2: n('RandomNoise', { noise_seed: 42 }), l_s2: n('ManualSigmas', { sigmas: '0.85, 0.7250, 0.4219, 0.0' }),
+    l_k2: n('SamplerCustomAdvanced', { noise: ['l_n2', 0], guider: ['l_g', 0], sampler: ['l_ks', 0], sigmas: ['l_s2', 0], latent_image: ['l_c2', 0] }),
+    l_sp2: n('LTXVSeparateAVLatent', { av_latent: ['l_k2', 0] }),
+    l_dec: n('VAEDecodeTiled', { samples: ['l_sp2', 0], vae: ['l_vv', 0], tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 16 }),
+    l_ad: n('LTXVAudioVAEDecode', { samples: ['l_sp2', 1], audio_vae: ['l_va', 0] }),
+    l_vid: n('CreateVideo', { images: ['l_dec', 0], audio: ['l_ad', 0], fps: F }),
+    l_save: n('SaveVideo', { video: ['l_vid', 0], filename_prefix: prefix, format: 'mp4', codec: 'h264' }),
+  });
+  return g;
+}
+
 export function animateFiles() {
   const f = { unet: pick(caps.unets, /wan_animate_2/i), lora: pick(caps.loras, /lightx2v_I2V_14B_480p_cfg_step_distill/i), te: pick(caps.clipsSingle, /umt5_xxl/i),
     vae: pick(caps.vaes, /Wan2_1_VAE_bf16/i) || pick(caps.vaes, /wan_2\.1_vae/i) };
@@ -616,6 +658,15 @@ Use one to three characters. All characters are adults.`;
     return addS2V(g, src, { files, positive: 'CALIMA_IMG. CALIMA_MOV', w, hh, seed: 1, prefix: 'calima/CALIMA_TAG', audio: 'CALIMA_AUD' });
   }
   /** Plantilla de un plano que baila con la música: imagen de cuerpo entero (del modelo de imagen o de la referencia) y Wan-Dancer. */
+  const conLtx = () => D.motor === 'ltx' && !!ltxFiles();
+  /** Cambia la animación Wan de una plantilla por LTX-2.5, conservando cómo se pinta la imagen fija. */
+  function aLtx(g) {
+    if (!g || !g.w_fit) return g;
+    const src = g.w_fit.inputs.image;
+    Object.keys(g).filter((k) => k.startsWith('w_')).forEach((k) => delete g[k]);
+    const [w, hh] = LTX_SIZES[D.ratio] || LTX_SIZES['16:9'];
+    return addLtx(g, src, { files: ltxFiles(), positive: 'Use the provided start image as the first frame. CALIMA_IMG. CALIMA_MOV', w, hh, seed: 1, prefix: 'calima/CALIMA_TAG' });
+  }
   function plantillaMov(conRef) {
     const files = animateFiles();
     if (!files || !D.mov?.uploaded) return null;
@@ -820,20 +871,20 @@ Use one to three characters. All characters are adults.`;
       op: 'director', pid: D.id, ver: D.ver, audio: D.song ? audioName() : null, start: D.start, duration: duration(),
       idea: D.idea, notes: D.director, kind: D.auto.kind ? '' : D.kind, look: D.auto.look ? '' : D.look, lyrics: D.lyrics, segs: D.segs || [],
       chars: D.chars.filter((c) => c.look.trim()).map((c) => ({ name: c.name, look: c.look, ...(c.ref && c.refUp ? { ref: c.ref } : {}) })), has_ref: D.chars.some((c) => c.upload),
-      plano_ref: plantillaRef(false), plano_voz_ref: D.song && D.lips !== 'no' ? plantillaRef(true) : null,
+      plano_ref: conLtx() ? aLtx(plantillaRef(false)) : plantillaRef(false), plano_voz_ref: D.song && D.lips !== 'no' ? plantillaRef(true) : null,
       plano_baile: D.song && D.dance !== 'no' ? plantillaBaile(false) : null, plano_baile_ref: D.song && D.dance !== 'no' ? plantillaBaile(true) : null, fade: D.fade ? 0.6 : 0,
-      kinds: KINDS, looks: LOOK_EN, llm: llmGraph({ llm: llmName(), prompt: 'x', maxLength: 1200, seed: 1 }), plano: t.workflow,
+      kinds: KINDS, looks: LOOK_EN, llm: llmGraph({ llm: llmName(), prompt: 'x', maxLength: 1200, seed: 1 }), plano: conLtx() ? aLtx(t.workflow) : t.workflow, motor: conLtx() ? 'LTX-2.5' : 'Wan 2.2',
       plano_voz: D.song && D.lips !== 'no' ? plantillaVoz() : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), planos: vocab(PLANOS), camaras: vocab(CAMARAS), places: (D.places || []).filter((x) => x.look.trim() && x.id.trim()), props: (D.props || []).filter((x) => x.look.trim() && x.id.trim()), palette: D.palette || '', ...montaje(), shot: SHOT, revisar: !!D.rev, compas: !!D.beatOn && !!D.song, plano_mov: D.song && D.dance !== 'no' ? plantillaMov(false) : null, plano_mov_ref: D.song && D.dance !== 'no' ? plantillaMov(true) : null, supervisar: D.sup !== false, voces: D.voz !== false, auto_ref: D.autoRef !== false && !!qwenFiles(),
     };
   }
 
   /** Videoclip entero en la gráfica: letra, idea, guion, planos y montaje. */
   async function autopilot(keep) {
-    if ((caps.server || 0) < 14) {      // la gráfica se pone al día sola: no hay que ir a Ajustes
+    if ((caps.server || 0) < 16) {      // la gráfica se pone al día sola: no hay que ir a Ajustes
       busy = 'Poniendo al día la gráfica'; paint();
       try { await loadCaps(true); } catch { /* se avisa abajo */ }
       busy = ''; paint();
-      if ((caps.server || 0) < 14) return toast('La gráfica sigue con una versión antigua. Espera un par de minutos y prueba otra vez.', 7000);
+      if ((caps.server || 0) < 16) return toast('La gráfica sigue con una versión antigua. Espera un par de minutos y prueba otra vez.', 7000);
     }
     if (!llmName()) return toast('Falta el modelo de texto en el volumen.', 6000);
     if (!D.song && !D.idea.trim() && !D.lyrics.trim()) return toast('Sube la canción o cuenta de qué va.');
@@ -1479,6 +1530,8 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       h('button.row', { disabled: working, onclick: () => { D.auto.look = !D.auto.look; save(); paint(); } }, h('span', 'Que lo decida la IA'), h('em', D.auto.look ? 'Sí' : 'No')),
       !D.auto.look && /Anime|Chibi|Manga/.test(D.look) && m && !/noob|illustrious|anim|pony(?!.*realis)/i.test(m.name) ? h('p.note', 'Para los estilos de anime sale mucho mejor con NoobAI o Illustrious: cámbialo en la pantalla de Imagen.') : null,
       D.auto.look ? null : h('div.chips', { style: { margin: '0', padding: '0 0 6px' } }, LOOKS.map((l) => h('button', { class: l === D.look ? 'chip on' : 'chip', disabled: working, onclick: () => { D.look = l; save(); paint(); } }, l))),
+      ltxFiles() ? [h('h3', 'Motor de vídeo'),
+        h('div.row', h('span', 'Planos que no cantan', h('small', D.motor === 'ltx' ? 'LTX-2.5: sale a 720p y con movimiento más rico. Los planos que cantan siguen con el modelo de labios.' : 'Wan 2.2: el de siempre, 480p.')), sel([['', 'Wan 2.2'], ['ltx', 'LTX-2.5 (nuevo)']], D.motor || '', (v) => { D.motor = v; }))] : null,
       h('h3', 'Formato'), seg(['16:9', '9:16', '1:1'], D.ratio, (v) => { D.ratio = v; }, (v) => ({ '16:9': 'Horizontal', '9:16': 'Vertical', '1:1': 'Cuadrado' }[v])),
       h('button.row', { disabled: working, onclick: () => { D.fade = !D.fade; save(); paint(); } }, h('span', 'Fundido al empezar y al acabar'), h('em', D.fade ? 'Sí' : 'No')),
       D.song ? [h('h3', 'Labios y baile'),
