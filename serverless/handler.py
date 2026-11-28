@@ -370,6 +370,20 @@ _EFECTOS = {
 }
 
 
+def _fuente():
+    """Tipografía para la letra en pantalla: vive en el volumen y, si falta, se baja una vez del repositorio."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fuente.ttf")
+    if not os.path.isfile(path) or os.path.getsize(path) < 10000:
+        try:
+            urllib.request.urlretrieve("https://raw.githubusercontent.com/tamarmelian/calima/main/serverless/fuente.ttf", path)
+        except Exception:
+            for alt in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"):
+                if os.path.isfile(alt):
+                    return alt
+            return ""
+    return path
+
+
 def op_montar(inp):
     """Une los planos en orden con la transición elegida, aplica el efecto, escala la calidad y pone la canción."""
     t0 = time.time()
@@ -415,6 +429,43 @@ def op_montar(inp):
     fade = max(0.0, min(3.0, float(inp.get("fade", 0))))
     if fade and dur and dur > fade * 3:
         post.append(f"fade=t=in:st=0:d={fade},fade=t=out:st={dur - fade:.3f}:d={fade}")
+    bucle = float(inp.get("bucle") or 0)
+    if bucle and dur and dur >= 3:               # bucle sin costura: el final se funde con el principio
+        dur = max(3.0, min(8.0, bucle, dur - 0.6))
+        d2 = 0.6
+        post = [p for p in post if not p.startswith("fade=")]
+        grafo.append(base + "trim=duration=%.3f,setpts=PTS-STARTPTS,split[lz1][lz2]" % (dur + d2))
+        grafo.append("[lz1]trim=start=%.3f,setpts=PTS-STARTPTS[lza]" % d2)
+        grafo.append("[lz2]trim=duration=%.3f,setpts=PTS-STARTPTS[lzb]" % d2)
+        grafo.append("[lza][lzb]xfade=transition=fade:duration=%.3f:offset=%.3f[lzo]" % (d2, dur - d2))
+        base = "[lzo]"
+        post.append("scale=720:1280:force_original_aspect_ratio=increase:flags=lanczos,crop=720:1280")
+        hay_audio = False
+        fade = 0
+    letra = [x for x in (inp.get("letra") or []) if str(x.get("t") or "").strip()] if inp.get("letra_pos") else []
+    textos = []
+    if letra:                                   # la letra en pantalla, frase a frase, con sus tiempos
+        fuente = _fuente()
+        ini = max(0.0, float(inp.get("start", 0)))
+        ypos = {"centro": "(h-text_h)/2", "arriba": "h*0.12"}.get(str(inp.get("letra_pos")), "h*0.80-text_h/2")
+        for k, x in enumerate(letra[:400]):
+            t1, t2 = float(x["a"]) - ini, float(x["b"]) - ini
+            if t2 <= 0 or (dur and t1 >= dur) or not fuente:
+                continue
+            palabras, lineas, linea = str(x["t"]).strip().split(), [], ""
+            for w in palabras:                   # dos o tres líneas cortas, que quepan en vertical
+                if len(linea) + len(w) + 1 > 26 and linea:
+                    lineas.append(linea)
+                    linea = w
+                else:
+                    linea = (linea + " " + w).strip()
+            lineas.append(linea)
+            tf = os.path.join(folder, "letra%03d.txt" % k)
+            with open(tf, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lineas[:3]))
+            textos.append(tf)
+            post.append("drawtext=fontfile='%s':textfile='%s':fontsize=h/15:fontcolor=white:borderw=3:bordercolor=black@0.85:shadowcolor=black@0.6:shadowx=2:shadowy=2:"
+                        "line_spacing=8:text_align=C:x=(w-text_w)/2:y=%s:enable='between(t,%.2f,%.2f)'" % (fuente, tf, ypos, max(0.0, t1), t2))
     post.append("format=yuv420p")
     grafo.append(base + ",".join(post) + "[v]")
     cmd += ["-filter_complex", ";".join(grafo), "-map", "[v]"]
@@ -428,10 +479,11 @@ def op_montar(inp):
         cmd += ["-t", str(dur)]
     cmd += ["-c:v", "libx264", "-preset", "medium", "-crf", str(int(inp.get("crf", 18))), "-pix_fmt", "yuv420p", "-movflags", "+faststart", out + ".tmp.mp4"]
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=5400)
-    try:
-        os.remove(lst)
-    except OSError:
-        pass
+    for tf in [lst] + textos:
+        try:
+            os.remove(tf)
+        except OSError:
+            pass
     if res.returncode != 0 or not os.path.isfile(out + ".tmp.mp4"):
         return {"error": "execution", "detail": {"message": ("ffmpeg: " + (res.stderr or "falló")).strip()[-600:]}}
     os.replace(out + ".tmp.mp4", out)
@@ -1005,7 +1057,8 @@ def op_director(inp, avisa=lambda d: None):
     paso("montaje", "Montando el videoclip")
     fin = op_montar({"pid": pid, "shots": hechos, "audio": audio, "start": start, "duration": min(dur, len(hechos) * shot_len),
                      "fade": inp.get("fade", 0.6), "out": "final.mp4", "shot": shot_len, "trans": inp.get("trans"), "efecto": inp.get("efecto"),
-                     "calidad": inp.get("calidad"), "fluido": inp.get("fluido"), "vertical": inp.get("vertical")})
+                     "calidad": inp.get("calidad"), "fluido": inp.get("fluido"), "vertical": inp.get("vertical"),
+                     "bucle": inp.get("bucle"), "letra_pos": inp.get("letra_pos"), "letra": est.get("segs") or []})
     if fin.get("error"):
         return fin
     est["final"] = {"name": fin["name"], "size": fin["size"], "clips": fin["clips"]}
@@ -1294,7 +1347,7 @@ def handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 7}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 8}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
