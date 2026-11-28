@@ -388,7 +388,11 @@ def op_montar(inp):
     """Une los planos en orden con la transición elegida, aplica el efecto, escala la calidad y pone la canción."""
     t0 = time.time()
     folder = _pdir(inp["pid"])
-    clips = [p for p in (_pfile(inp["pid"], n) for n in inp.get("shots") or []) if os.path.isfile(p) and os.path.getsize(p) > 0]
+    # cada plano puede venir como nombre o como {name, ini, dur}: el editor reordena, recorta y repite planos sin regenerar nada
+    pedidos = [x if isinstance(x, dict) else {"name": x} for x in inp.get("shots") or []]
+    pedidos = [x for x in pedidos if x.get("name") and os.path.isfile(_pfile(inp["pid"], x["name"])) and os.path.getsize(_pfile(inp["pid"], x["name"])) > 0]
+    clips = [_pfile(inp["pid"], x["name"]) for x in pedidos]
+    editado = any("ini" in x or "dur" in x for x in pedidos)
     if not clips:
         return {"error": "missing", "detail": {"message": "No hay planos que montar"}}
     out = _pfile(inp["pid"], inp.get("out") or "final.mp4")
@@ -420,6 +424,10 @@ def op_montar(inp):
             if not _TRANS.get(str(inp.get("trans") or "")) and not inp.get("recorta"):      # los planos mejorados duran un pelo menos: se igualan con un fundido mínimo
                 inp = dict(inp, trans="fundido", trans_dur=0.2)
     tramo = float(inp.get("shot", 5.0625))
+    inis = [max(0.0, min(4.5, float(x.get("ini") or 0))) for x in pedidos]
+    durs = [max(0.4, min(tramo - a, float(x.get("dur") or tramo))) for x, a in zip(pedidos, inis)]
+    if editado:
+        inp = dict(inp, recorta=True)
     trans = _TRANS.get(str(inp.get("trans") or ""), None)
     lst = os.path.join(folder, "lista.txt")
     cmd = [_ffmpeg(), "-y", "-loglevel", "error"]
@@ -428,16 +436,16 @@ def op_montar(inp):
         d = max(0.2, min(1.0, float(inp.get("trans_dur", 0.45))))
         for i, p in enumerate(clips):
             cmd += ["-i", p]
-            grafo.append("[%d:v]fps=%d,setsar=1,format=yuv420p,settb=AVTB,tpad=stop_mode=clone:stop_duration=%.3f,trim=duration=%.4f,setpts=PTS-STARTPTS[c%d]" % (i, fps_out, d + 1, tramo + d, i))
+            grafo.append("[%d:v]fps=%d,setsar=1,format=yuv420p,settb=AVTB,tpad=stop_mode=clone:stop_duration=%.3f,trim=start=%.4f:duration=%.4f,setpts=PTS-STARTPTS[c%d]" % (i, fps_out, d + 1, inis[i], durs[i] + d, i))
         prev = "c0"
         for i in range(1, len(clips)):
-            grafo.append("[%s][c%d]xfade=transition=%s:duration=%.3f:offset=%.4f[x%d]" % (prev, i, trans[(i - 1) % len(trans)], d, i * tramo, i))
+            grafo.append("[%s][c%d]xfade=transition=%s:duration=%.3f:offset=%.4f[x%d]" % (prev, i, trans[(i - 1) % len(trans)], d, sum(durs[:i]), i))
             prev = "x%d" % i
         base, n_in = "[%s]" % prev, len(clips)
     elif inp.get("recorta") and len(clips) <= 170:       # corte seco, pero cada plano recortado a su duración exacta (cortes al compás)
         for i, p in enumerate(clips):
             cmd += ["-i", p]
-            grafo.append("[%d:v]fps=%d,setsar=1,format=yuv420p,settb=AVTB,tpad=stop_mode=clone:stop_duration=1,trim=duration=%.4f,setpts=PTS-STARTPTS[c%d]" % (i, fps_out, tramo, i))
+            grafo.append("[%d:v]fps=%d,setsar=1,format=yuv420p,settb=AVTB,tpad=stop_mode=clone:stop_duration=1,trim=start=%.4f:duration=%.4f,setpts=PTS-STARTPTS[c%d]" % (i, fps_out, inis[i], durs[i], i))
         grafo.append("".join("[c%d]" % i for i in range(len(clips))) + "concat=n=%d:v=1:a=0[cc]" % len(clips))
         base, n_in = "[cc]", len(clips)
     else:
@@ -523,6 +531,19 @@ def op_montar(inp):
             textos.append(tf)
             post.append("drawtext=fontfile='%s':textfile='%s':fontsize=h/15:fontcolor=white:borderw=3:bordercolor=black@0.85:shadowcolor=black@0.6:shadowx=2:shadowy=2:"
                         "line_spacing=8:text_align=C:x=(w-text_w)/2:y=%s:enable='between(t,%.2f,%.2f)'" % (fuente, tf, ypos, max(0.0, t1), t2))
+    for k, x in enumerate((inp.get("titulos") or [])[:40]):       # rótulos del editor: texto libre con su entrada y su salida
+        fuente = _fuente()
+        txt = str(x.get("t") or "").strip()[:120]
+        if not fuente or not txt:
+            continue
+        tf = os.path.join(folder, "titulo%02d.txt" % k)
+        with open(tf, "w", encoding="utf-8") as fh:
+            fh.write(txt)
+        textos.append(tf)
+        ypos_t = {"centro": "(h-text_h)/2", "arriba": "h*0.10"}.get(str(x.get("pos")), "h*0.84-text_h/2")
+        a_t = max(0.0, float(x.get("a") or 0))
+        post.append("drawtext=fontfile='%s':textfile='%s':fontsize='min(h/11\\,w/%.2f)':fontcolor=white:borderw=4:bordercolor=black@0.9:shadowcolor=black@0.6:shadowx=2:shadowy=2:"
+                    "x=(w-text_w)/2:y=%s:enable='between(t,%.2f,%.2f)'" % (fuente, tf, max(6, len(txt)) * 0.74, ypos_t, a_t, max(a_t + 0.5, float(x.get("b") or a_t + 3))))
     post.append("format=yuv420p")
     grafo.append(base + ",".join(post) + "[v]")
     cmd += ["-filter_complex", ";".join(grafo), "-map", "[v]"]
@@ -1289,6 +1310,7 @@ def op_director(inp, avisa=lambda d: None):
             shot_len, start = float(est["compas"]["shot"]), float(est["compas"]["start"])
     else:
         est.pop("compas", None)
+    est["inicio"] = start
     total = max(1, min(160, int(-(-dur // shot_len))))
 
     def paso(fase, msg):
@@ -1956,7 +1978,7 @@ def handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 14, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 15, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
