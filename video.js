@@ -98,6 +98,39 @@ export function wanFiles() {
   return Object.values(f).every(Boolean) ? f : null;
 }
 
+/** Botón de dictado: graba tu voz, la pasa a texto en tu gráfica (Whisper) y lo escribe en el cuadro. El audio no pasa por nadie más. */
+export function micBtn(getTarget, label = 'Dictar') {
+  let rec = null; let chunks = []; let timer = null;
+  const btn = h('button.btn.ghost', { type: 'button', onclick: async () => {
+    if (rec) { rec.stop(); return; }
+    if ((caps.server || 0) < 7) return toast('La gráfica tiene una versión antigua. Ve a Ajustes, Actualizar la lista de modelos, y prueba otra vez.', 7000);
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { return toast('No tengo permiso para usar el micrófono. Dáselo a esta página en el navegador.', 7000); }
+    chunks = [];
+    rec = new MediaRecorder(stream);
+    rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    rec.onstop = async () => {
+      clearTimeout(timer);
+      stream.getTracks().forEach((t) => t.stop());
+      const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
+      rec = null;
+      btn.textContent = 'Pasando a texto…'; btn.disabled = true;
+      try {
+        const data = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1] || ''); fr.onerror = rej; fr.readAsDataURL(blob); });
+        const out = await runJob({ op: 'dictar', data, ext: /mp4|m4a|aac/.test(blob.type) ? 'mp4' : /ogg/.test(blob.type) ? 'ogg' : 'webm', lang: 'es' }, 6 * 60000);
+        const el = getTarget();
+        if (out.text && el) { el.value = [el.value.trim(), out.text].filter(Boolean).join(' '); el.dispatchEvent(new Event('input', { bubbles: true })); }
+        else if (!out.text) toast('No he entendido nada. Habla más cerca del micro.', 5000);
+      } catch (e) { toast(e.message || explain(e), 7000); }
+      btn.textContent = label; btn.disabled = false;
+    };
+    rec.start();
+    btn.textContent = 'Parar y escribir';
+    timer = setTimeout(() => { if (rec) rec.stop(); }, 90000);
+  } }, label);
+  return btn;
+}
+
 /** Archivos del modelo que mueve los labios con el audio (Wan 2.2 S2V). */
 export function s2vFiles() {
   const f = {
@@ -499,6 +532,37 @@ User: ${texto.trim()}`;
       save(); busy = ''; paint();
       toast((typeof r.reply === 'string' && r.reply.trim() ? r.reply.trim() : 'Hecho.') + (tocados ? ` ${tocados === 1 ? 'Un plano queda' : tocados + ' planos quedan'} pendiente${tocados === 1 ? '' : 's'} de volver a generar.` : ''), 9000);
     } catch (e) { busy = ''; paint(); toast(e instanceof SyntaxError || /JSON/.test(e.message || '') ? 'La IA no se aclaró. Dilo de otra forma, más corto.' : (e.message || explain(e)), 7000); }
+  }
+
+  /** El director te entrevista: piensa las preguntas que le faltan, contestas escribiendo o de viva voz y con eso prepara el proyecto. */
+  async function entrevista() {
+    if (!llmName()) return toast('Falta el modelo de texto en el volumen.', 6000);
+    busy = 'El director está pensando qué preguntarte…'; paint();
+    let qs = [];
+    try {
+      const prompt = `You are the creative director of Calima, a private video studio. Before shooting you interview the artist. Ask the 5 questions whose answers will most improve THIS video: who appears and what they look like, the place and mood, the story or hook, lip sync and dancing, camera style, where it will be published (which decides format and length). Skip what is already decided.
+
+Already known: ${JSON.stringify({ idea: D.idea, notes: D.director, kind: D.auto.kind ? 'undecided' : D.kind, look: D.auto.look ? 'undecided' : D.look, format: D.ratio, characters: D.chars.map((c) => c.look), song: D.song ? D.song.name : 'none', lyrics: (D.lyrics || '').slice(0, 600) })}
+
+Write the questions in informal Spanish from the Canary Islands (ustedes, never vosotros), short and concrete, each with one example answer in brackets.
+Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
+      let r;
+      try { r = parseJson(await ask(prompt, 600)); } catch { r = parseJson(await ask(prompt, 600)); }
+      qs = (Array.isArray(r.questions) ? r.questions : []).map(String).filter((q) => q.trim()).slice(0, 6);
+    } catch (e) { busy = ''; paint(); return toast(e instanceof SyntaxError || /JSON/.test(e.message || '') ? 'El director se lio. Dale otra vez.' : (e.message || explain(e)), 7000); }
+    busy = ''; paint();
+    if (!qs.length) return toast('El director no tiene preguntas: ya puedes rodar.');
+    ctx.sheet('El director pregunta', (sh) => {
+      const areas = qs.map(() => h('textarea.inp', { placeholder: 'Contesta aquí o usa el micro', style: { minHeight: '64px' } }));
+      sh.body.append(
+        h('p.note', 'Contesta lo que quieras, escribiendo o hablando. Lo que dejes en blanco lo decide la IA. La voz se pasa a texto en tu gráfica, no sale de ahí.'),
+        qs.map((q, i) => [h('h3', q), areas[i], micBtn(() => areas[i], 'Contestar hablando')]),
+        h('button.btn', { style: { background: 'var(--calima)', marginTop: '12px' }, onclick: async () => {
+          const texto = qs.map((q, i) => (areas[i].value.trim() ? `Pregunta: ${q}\nRespuesta: ${areas[i].value.trim()}` : '')).filter(Boolean).join('\n');
+          sh.close();
+          if (texto) await asistente('Entrevista con el director. Ajusta el proyecto con mis respuestas y guarda en "notes" todo lo que sirva para dirigir:\n' + texto);
+        } }, 'Preparar el proyecto con esto'));
+    });
   }
 
   /** Todos los proyectos de vídeo: abrir para seguir o cambiar, bajar el vídeo o borrarlo. */
@@ -929,7 +993,8 @@ User: ${texto.trim()}`;
       songIn, charIn,
       h('input.inp', { type: 'text', placeholder: 'Nombre del proyecto', value: D.nombre || '', 'aria-label': 'Nombre del proyecto', oninput: (e) => { D.nombre = e.target.value; save(); } }),
       h('textarea.inp', { id: 'orden', placeholder: 'Dile a la IA qué quieres y ella lo ajusta: «un short vertical de 15 segundos, estilo neón, con baile», «anuncio de mi single con travelling y planos cortos», «el plano 3 en primer plano con cámara en mano»…', style: { minHeight: '84px' } }),
-      h('button.btn', { disabled: working, onclick: () => asistente($('#orden')?.value || '') }, 'Que lo prepare la IA'),
+      h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } }, h('button.btn', { disabled: working, style: { flex: 2 }, onclick: () => asistente($('#orden')?.value || '') }, 'Que lo prepare la IA'), micBtn(() => $('#orden'))),
+      h('button.btn.ghost', { disabled: working, onclick: entrevista }, 'Que el director me pregunte antes de rodar'),
       h('h3', 'Canción'),
       h('button.row', { disabled: working, onclick: () => songIn.click() }, h('span', D.song ? D.song.name : 'Subir la canción',
         h('small', D.song ? `${fmtTime(D.song.duration)}${audio || D.song.uploaded ? '' : ' · hay que volver a elegirla para montar'}` : 'MP3, M4A o WAV. Sin canción sale un vídeo mudo.')), h('em', D.song ? 'Cambiar' : 'Elegir')),
