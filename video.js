@@ -242,6 +242,7 @@ export function initVideo(ctx) {
   let prog = null;            // avance que va contando la gráfica
   const thumbs = new Map();    // índice de plano -> URL de la imagen fija
   const owns = new Map();      // índice de plano -> imagen propia lista para viajar (solo en memoria)
+  const refs = new Map();      // nombre de archivo -> { blob, url } de la imagen de referencia de un personaje (solo en memoria hasta subirla)
 
   const duration = () => {
     const song = D.song?.duration || 0;
@@ -280,12 +281,72 @@ export function initVideo(ctx) {
   async function describe(file) {
     busy = 'Mirando al personaje…'; paint();
     try {
-      const up = await uploadRef(await toJpeg(file), `pj-${Date.now().toString(36)}.jpg`);
+      const jpg = await toJpeg(file);
+      const up = await uploadRef(jpg, `pj-${Date.now().toString(36)}.jpg`);
+      const refName = `ref-${Date.now().toString(36)}.jpg`;
+      refs.set(refName, { blob: jpg, url: URL.createObjectURL(jpg) });
       const look = (await ask('Describe this character for an image generator in one English sentence: gender, apparent age (adult), hair, face, body build, clothes, colors. Only the description.', 220, up)).replace(/\s+/g, ' ').trim();
-      D.chars.push({ name: `Personaje ${D.chars.length + 1}`, look, upload: true });
+      D.chars.push({ name: `Personaje${D.chars.length + 1}`, look, upload: true, ref: refName, refUp: false });
       save();
     } catch (e) { toast(e.message || explain(e), 6000); }
     busy = ''; paint();
+  }
+
+  /** Crea con el modelo de imagen un retrato de referencia del personaje a partir de su descripción. */
+  async function crearRef(c) {
+    const m = ctx.model();
+    if (!m) return toast('Elige un modelo de imagen en la pantalla de crear.');
+    if (!c.look.trim()) return toast('Escribe antes el aspecto del personaje.');
+    busy = 'Creando la imagen de referencia…'; paint();
+    try {
+      const st = { id: 'ref', name: 'Referencia', kind: 'art', tags: '{prompt}, character reference, upper body portrait, front view, looking at viewer, neutral expression, plain grey studio background, soft even light', nl: 'Character reference portrait of {prompt}. Upper body, front view, looking at the camera, neutral expression, plain grey studio background, soft even light.', neg: 'text, watermark, multiple people, cropped head, busy background' };
+      const [iw, ih] = sizeFor('1:1', m.family);
+      const made = ctx.prepare(c.look.trim(), st, m, { w: iw, h: ih, seed: Math.floor(Math.random() * 2 ** 40), hasRef: false, prefix: 'calima/ref-' + Date.now().toString(36) });
+      if (made.stop) throw new Error(made.stop.message || made.stop);
+      const out = await runJob({ op: 'prompt', workflow: made.graph }, 15 * 60000);
+      const img = (out.images || []).find((x) => /^image\//.test(x.mime));
+      if (!img) throw new Error('La gráfica no devolvió la imagen.');
+      const blob = await toJpeg(b64Blob(img.data, img.mime));
+      if (c.ref) refs.delete(c.ref);
+      c.ref = `ref-${Date.now().toString(36)}.jpg`; c.refUp = false; delete c.upload;
+      refs.set(c.ref, { blob, url: URL.createObjectURL(blob) });
+      save();
+    } catch (e) { toast(e.message || explain(e), 7000); }
+    busy = ''; paint();
+  }
+  /** Modelos para rehacer cada plano a partir de la imagen de referencia (Qwen Image Edit). */
+  const qwenFiles = () => {
+    const f = { unet: pick(caps.unets, /qwen_image_edit_2511/i) || pick(caps.unets, /qwen_image_edit/i), lora: pick(caps.loras, /Qwen-Image-Edit-2511-Lightning-4steps/i),
+      te: pick(caps.clipsSingle, /qwen_2\.5_vl_7b/i), vae: pick(caps.vaes, /qwen_image_vae/i) };
+    return Object.values(f).every(Boolean) ? f : null;
+  };
+  /** Plantilla de plano con personajes de referencia: la imagen fija la pinta Qwen Edit copiando cara y ropa, y luego se anima igual. */
+  function plantillaRef(canta) {
+    const q = qwenFiles();
+    const anim = canta ? s2vFiles() : wanFiles();
+    if (!q || !anim || !D.chars.some((c) => c.ref)) return null;
+    const [w, hh] = SIZES[D.ratio] || SIZES['16:9'];
+    const [qw, qh] = { '16:9': [1248, 704], '9:16': [704, 1248], '1:1': [928, 928] }[D.ratio] || [1248, 704];
+    const guia = 'Create a new picture of the same person shown in the reference image, with exactly the same face, hair, body and clothes. If there are two reference images, each one is a different person and both keep their own identity. New scene: CALIMA_IMG. CALIMA_LOOK';
+    const g = {
+      q_un: { class_type: 'UNETLoader', inputs: { unet_name: q.unet, weight_dtype: 'default' } },
+      q_lo: { class_type: 'LoraLoaderModelOnly', inputs: { model: ['q_un', 0], lora_name: q.lora, strength_model: 1 } },
+      q_ms: { class_type: 'ModelSamplingAuraFlow', inputs: { model: ['q_lo', 0], shift: 3.1 } },
+      q_cn: { class_type: 'CFGNorm', inputs: { model: ['q_ms', 0], strength: 1 } },
+      q_te: { class_type: 'CLIPLoader', inputs: { clip_name: q.te, type: 'qwen_image' } },
+      q_vae: { class_type: 'VAELoader', inputs: { vae_name: q.vae } },
+      q_in1: { class_type: 'LoadImage', inputs: { image: 'CALIMA_REF1' } },
+      q_in2: { class_type: 'LoadImage', inputs: { image: 'CALIMA_REF2' } },
+      q_pos: { class_type: 'TextEncodeQwenImageEditPlus', inputs: { clip: ['q_te', 0], vae: ['q_vae', 0], image1: ['q_in1', 0], image2: ['q_in2', 0], prompt: guia } },
+      q_neg: { class_type: 'TextEncodeQwenImageEditPlus', inputs: { clip: ['q_te', 0], vae: ['q_vae', 0], image1: ['q_in1', 0], image2: ['q_in2', 0], prompt: '' } },
+      q_posm: { class_type: 'FluxKontextMultiReferenceLatentMethod', inputs: { conditioning: ['q_pos', 0], reference_latents_method: 'index_timestep_zero' } },
+      q_negm: { class_type: 'FluxKontextMultiReferenceLatentMethod', inputs: { conditioning: ['q_neg', 0], reference_latents_method: 'index_timestep_zero' } },
+      q_lat: { class_type: 'EmptySD3LatentImage', inputs: { width: qw, height: qh, batch_size: 1 } },
+      q_k: { class_type: 'KSampler', inputs: { model: ['q_cn', 0], seed: 1, steps: 4, cfg: 1, sampler_name: 'euler', scheduler: 'simple', positive: ['q_posm', 0], negative: ['q_negm', 0], latent_image: ['q_lat', 0], denoise: 1 } },
+      q_dec: { class_type: 'VAEDecode', inputs: { samples: ['q_k', 0], vae: ['q_vae', 0] } },
+    };
+    return canta ? addS2V(g, ['q_dec', 0], { files: anim, positive: 'CALIMA_IMG. CALIMA_MOV', w, hh, seed: 1, prefix: 'calima/CALIMA_TAG', audio: 'CALIMA_AUD' })
+      : addWan(g, ['q_dec', 0], { files: anim, positive: 'CALIMA_IMG. CALIMA_MOV', w, hh, seed: 1, prefix: 'calima/CALIMA_TAG' });
   }
 
   const audioName = () => 'cancion' + (/\.\w{2,4}$/.exec(D.song?.name || '')?.[0].toLowerCase() || '.mp3');
@@ -443,7 +504,8 @@ Use one to three characters. All characters are adults.`;
     return {
       op: 'director', pid: D.id, ver: D.ver, audio: D.song ? audioName() : null, start: D.start, duration: duration(), shot: SHOT,
       idea: D.idea, notes: D.director, kind: D.auto.kind ? '' : D.kind, look: D.auto.look ? '' : D.look, lyrics: D.lyrics, segs: D.segs || [],
-      chars: D.chars.filter((c) => c.look.trim()), has_ref: D.chars.some((c) => c.upload), fade: D.fade ? 0.6 : 0,
+      chars: D.chars.filter((c) => c.look.trim()).map((c) => ({ name: c.name, look: c.look, ...(c.ref && c.refUp ? { ref: c.ref } : {}) })), has_ref: D.chars.some((c) => c.upload),
+      plano_ref: plantillaRef(false), plano_voz_ref: D.song && D.lips !== 'no' ? plantillaRef(true) : null, fade: D.fade ? 0.6 : 0,
       kinds: KINDS, looks: LOOK_EN, llm: llmGraph({ llm: llmName(), prompt: 'x', maxLength: 1200, seed: 1 }), plano: t.workflow,
       plano_voz: D.song && D.lips !== 'no' ? plantillaVoz() : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), planos: vocab(PLANOS), camaras: vocab(CAMARAS), places: (D.places || []).filter((x) => x.look.trim() && x.id.trim()), props: (D.props || []).filter((x) => x.look.trim() && x.id.trim()), palette: D.palette || '', ...montaje(),
     };
@@ -460,8 +522,12 @@ Use one to three characters. All characters are adults.`;
       const input = lastInput();
       piloting = true; prog = { msg: 'Preparando', hechos: 0, total: shotCount() }; paint();
       if (D.song) await ensureSong();
+      for (const c of D.chars) {      // las imágenes de referencia viajan al proyecto antes de rodar
+        if (c.ref && !c.refUp && refs.has(c.ref)) { await putFile(refs.get(c.ref).blob, c.ref, D.id, 'la referencia'); c.refUp = true; save(); }
+      }
+      const input2 = lastInput();
       busy = '';
-      D.job = (await rp('/run', { input }, 60000)).id; save();
+      D.job = (await rp('/run', { input: input2 }, 60000)).id; save();
       follow();
     } catch (e) { piloting = false; busy = ''; paint(); toast(e.message || explain(e), 7000); }
   }
@@ -1044,8 +1110,11 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         h('div.row', h('input', { type: 'text', value: c.name, placeholder: 'Nombre', 'aria-label': 'Nombre', style: { maxWidth: 'none', flex: 1 }, oninput: (e) => { c.name = e.target.value; save(); } }),
           h('button.link.warn', { onclick: () => { D.chars.splice(i, 1); save(); paint(); } }, 'Quitar')),
         h('textarea.inp', { placeholder: 'Aspecto, en inglés: pelo, cara, ropa, colores…', value: c.look, oninput: (e) => { c.look = e.target.value; save(); } }),
+        c.ref && refs.get(c.ref) ? h('img', { src: refs.get(c.ref).url, alt: '', style: { width: '96px', height: '96px', objectFit: 'cover', borderRadius: '12px', margin: '6px 0' } }) : null,
+        c.ref ? h('p.note', qwenFiles() ? (c.refUp || refs.has(c.ref) ? 'Con imagen de referencia: en cada plano se copian su cara y su ropa de esta imagen.' : 'La referencia se perdió al recargar: vuelve a crearla o súbela otra vez.') : 'Tiene imagen de referencia, pero falta el modelo que la usa o la lista de modelos está sin actualizar (Ajustes).') : null,
+        c.upload ? null : h('button.btn.ghost', { disabled: working, onclick: () => crearRef(c) }, c.ref ? 'Crear otra imagen de referencia' : 'Crear imagen de referencia con la IA'),
         c.upload ? h('p.note', 'Sacado de una imagen subida: sus planos no llevan desnudos ni contenido sexual.') : null)),
-      h('button.btn.ghost', { disabled: working, onclick: () => { D.chars.push({ name: '', look: '' }); save(); paint(); } }, 'Añadir protagonista'),
+      h('button.btn.ghost', { disabled: working, onclick: () => { D.chars.push({ name: `Personaje${D.chars.length + 1}`, look: '' }); save(); paint(); } }, 'Añadir protagonista'),
       h('button.btn.ghost', { disabled: working, onclick: () => charIn.click() }, 'Subir imagen de un protagonista'),
       h('h3', 'Ficha de consistencia'),
       h('p.note', 'Lugares, objetos y paleta del vídeo. Se pegan palabra por palabra en cada plano para que todo salga igual. Si lo dejas vacío, lo escribe la IA al empezar y luego puedes corregirlo aquí.'),
