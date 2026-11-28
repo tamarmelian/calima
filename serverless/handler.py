@@ -417,7 +417,7 @@ def op_montar(inp):
         if mejores:
             clips, fps_out = mejores, int(ia.get("fps") or 32)
             inp = dict(inp, fluido=False, calidad=0)
-            if not _TRANS.get(str(inp.get("trans") or "")):      # los planos mejorados duran un pelo menos: se igualan con un fundido mínimo
+            if not _TRANS.get(str(inp.get("trans") or "")) and not inp.get("recorta"):      # los planos mejorados duran un pelo menos: se igualan con un fundido mínimo
                 inp = dict(inp, trans="fundido", trans_dur=0.2)
     tramo = float(inp.get("shot", 5.0625))
     trans = _TRANS.get(str(inp.get("trans") or ""), None)
@@ -434,6 +434,12 @@ def op_montar(inp):
             grafo.append("[%s][c%d]xfade=transition=%s:duration=%.3f:offset=%.4f[x%d]" % (prev, i, trans[(i - 1) % len(trans)], d, i * tramo, i))
             prev = "x%d" % i
         base, n_in = "[%s]" % prev, len(clips)
+    elif inp.get("recorta") and len(clips) <= 170:       # corte seco, pero cada plano recortado a su duración exacta (cortes al compás)
+        for i, p in enumerate(clips):
+            cmd += ["-i", p]
+            grafo.append("[%d:v]fps=%d,setsar=1,format=yuv420p,settb=AVTB,tpad=stop_mode=clone:stop_duration=1,trim=duration=%.4f,setpts=PTS-STARTPTS[c%d]" % (i, fps_out, tramo, i))
+        grafo.append("".join("[c%d]" % i for i in range(len(clips))) + "concat=n=%d:v=1:a=0[cc]" % len(clips))
+        base, n_in = "[cc]", len(clips)
     else:
         with open(lst, "w") as fh:
             fh.write("".join(f"file '{p}'\n" for p in clips))
@@ -874,6 +880,143 @@ def _con_aspecto(text, chars):
     return text
 
 
+_GPU = []
+
+
+def _gpu_nombre():
+    if not _GPU:
+        try:
+            _GPU.append(subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True, timeout=10).stdout.strip().split("\n")[0][:60])
+        except Exception:
+            _GPU.append("")
+    return _GPU[0]
+
+
+def _gasto(est, t0):
+    """Apunta en el proyecto los segundos de gráfica gastados y en cuál, para enseñar el coste real."""
+    g = est.setdefault("gasto", {})
+    nombre = _gpu_nombre() or "?"
+    g[nombre] = round(float(g.get(nombre, 0)) + (time.time() - t0), 1)
+
+
+def _compas(path, start=0.0, tope=5.0625, largo=300.0):
+    """Busca el tempo de la canción y dónde cae el primer golpe. Devuelve None si no lo ve claro."""
+    try:
+        import numpy as np
+        sr = 11025
+        raw = subprocess.run([_ffmpeg(), "-loglevel", "error", "-ss", str(max(0.0, start)), "-t", str(max(20.0, min(300.0, largo))), "-i", path, "-ac", "1", "-ar", str(sr), "-f", "s16le", "-"],
+                             capture_output=True, timeout=180).stdout
+        x = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+        win, hop = 1024, 256
+        if len(x) < sr * 8:
+            return None
+        n = 1 + (len(x) - win) // hop
+        ventana = np.hanning(win).astype(np.float32)
+        mag = np.empty((n, win // 2 + 1), dtype=np.float32)
+        for a0 in range(0, n, 2000):                                         # por tandas, para no llenar la memoria
+            idx = np.arange(win)[None, :] + hop * np.arange(a0, min(n, a0 + 2000))[:, None]
+            mag[a0:a0 + idx.shape[0]] = np.abs(np.fft.rfft(x[idx] * ventana[None, :], axis=1))
+        mag = np.log1p(40 * mag)
+        dif = np.maximum(0, mag[1:] - mag[:-1])
+
+        def curva(d):
+            f = d.sum(axis=1)
+            f = np.maximum(0, f - np.convolve(f, np.ones(43) / 43, mode="same"))     # quito la media local (1 s)
+            return f
+        flux, grave = curva(dif), curva(dif[:, :20])                           # todo el sonido, y solo el bombo y el bajo (< 200 Hz)
+        if flux.std() < 1e-6:
+            return None
+        fps = sr / hop
+        trozo = flux[:int(fps * 90)]
+        ac = np.correlate(trozo, trozo, mode="full")[len(trozo) - 1:]
+        lo, hi = int(fps * 60 / 185), int(fps * 60 / 68)
+        lags = np.arange(lo, hi + 1)
+        bpms = 60 * fps / lags
+        peso = np.exp(-0.5 * (np.log2(bpms / 115.0) / 0.9) ** 2)               # entre dos tempos dobles, el más natural
+        punt = ac[lo:hi + 1] * peso
+        lag0 = float(lags[int(np.argmax(punt))])
+        claro = float(ac[int(round(lag0))] / (ac[0] + 1e-9))
+        if claro < 0.08:
+            return None
+        guia = grave if grave.std() > 1e-6 and grave.max() > 0 else flux
+        mejor, lag, fase = -1.0, lag0, 0.0
+        for cand in np.linspace(lag0 * 0.955, lag0 * 1.045, 361):             # afino el tempo y la fase con toda la canción: que no se vaya el compás al final
+            veces = int((len(guia) - cand - 1) / cand)
+            if veces < 4:
+                continue
+            base = cand * np.arange(veces)
+            for f in np.linspace(0, cand, 40, endpoint=False):
+                v = float(guia[np.round(f + base).astype(int)].mean())
+                if v > mejor:
+                    mejor, lag, fase = v, float(cand), float(f)
+        beat = lag / fps
+        golpes = int(tope / beat)
+        if golpes > 2:
+            golpes -= golpes % 2                                             # cada plano dura un número par de golpes
+        if golpes < 2:
+            return None
+        primero = (fase + 1) / fps + win / 2.0 / sr + 0.015                     # el golpe cae hacia el centro de la ventana de análisis
+        primero = primero % beat
+        return {"bpm": round(60.0 / beat, 2), "beat": round(float(beat), 5), "golpes": int(golpes), "shot": round(float(golpes * beat), 4),
+                "start": round(float(start + primero), 3), "claro": round(claro, 3)}
+    except Exception:
+        return None
+
+
+def _hoja(pid, nombres, salida="hoja.jpg"):
+    """Hoja de contactos: un fotograma de cada plano, numerado, para revisar antes de montar."""
+    carpeta = _pdir(pid)
+    tmp = []
+    fuente = _fuente()
+    for k, n in enumerate(nombres[:160]):
+        dst = os.path.join(carpeta, "hoja%03d.jpg" % k)
+        num = re.search(r"p(\d+)-", n)
+        vf = "scale=320:320:force_original_aspect_ratio=decrease,pad=320:320:(ow-iw)/2:(oh-ih)/2:color=0x15101c"
+        if fuente:
+            vf += ",drawtext=fontfile='%s':text='%s':fontsize=30:fontcolor=white:borderw=3:bordercolor=black:x=10:y=8" % (fuente, int(num.group(1)) if num else k + 1)
+        subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-ss", "2.4", "-i", _pfile(pid, n), "-frames:v", "1", "-vf", vf, "-q:v", "4", dst], capture_output=True, timeout=60)
+        if os.path.isfile(dst):
+            tmp.append(dst)
+    if not tmp:
+        return ""
+    cols = 3 if len(tmp) <= 12 else 4 if len(tmp) <= 40 else 6
+    filas = -(-len(tmp) // cols)
+    lst = os.path.join(carpeta, "hoja.txt")
+    with open(lst, "w") as fh:
+        fh.write("".join("file '%s'\nduration 1\n" % t for t in tmp))
+    out = _pfile(pid, salida)
+    subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", lst, "-vf", "tile=%dx%d:color=0x15101c" % (cols, filas), "-frames:v", "1", "-q:v", "5", out],
+                   capture_output=True, timeout=120)
+    for t in tmp + [lst]:
+        try:
+            os.remove(t)
+        except OSError:
+            pass
+    try:
+        with open(out, "rb") as fh:
+            return base64.b64encode(fh.read()).decode("ascii")
+    except OSError:
+        return ""
+
+
+def op_portada(inp):
+    """Portada cuadrada de 3000 px sacada de un plano del videoclip (para las tiendas de música)."""
+    pid = inp["pid"]
+    est = _estado_read(pid)
+    ver = int(est.get("ver") or 1)
+    hechos = [i for i, x in enumerate(est.get("shots") or []) if x.get("state") == "done"]
+    if not hechos:
+        return {"error": "missing", "detail": {"message": "No hay planos hechos de los que sacar la portada"}}
+    i = int(inp["plano"]) - 1 if inp.get("plano") else next((k for k in hechos if (est["shots"][k].get("act") or "none") == "none"), hechos[0])
+    src = _pfile(pid, "p%03d-%d.mp4" % (i + 1, ver))
+    out = _pfile(pid, "portada.jpg")
+    res = subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-ss", "2.5", "-i", src, "-frames:v", "1",
+                          "-vf", "crop='min(iw,ih)':'min(iw,ih)',scale=3000:3000:flags=lanczos,unsharp=7:7:0.8:7:7:0.0", "-q:v", "2", out], capture_output=True, text=True, timeout=120)
+    if res.returncode != 0 or not os.path.isfile(out):
+        return {"error": "execution", "detail": {"message": ("ffmpeg: " + (res.stderr or "falló"))[-300:]}}
+    return {"name": "portada.jpg", "size": os.path.getsize(out), "plano": i + 1}
+
+
 def op_director(inp, avisa=lambda d: None):
     """Hace un videoclip entero en la gráfica: letra, concepto, guion, planos y montaje.
 
@@ -885,7 +1028,6 @@ def op_director(inp, avisa=lambda d: None):
     shot_len = float(inp.get("shot", 5.0625))
     start = max(0.0, float(inp.get("start", 0)))
     dur = float(inp["duration"])
-    total = max(1, min(160, int(-(-dur // shot_len))))
     ver = int(inp.get("ver", 1))
 
     def name(i):
@@ -894,6 +1036,15 @@ def op_director(inp, avisa=lambda d: None):
     est = _estado_read(pid)
     if est.get("ver") != ver:
         est = {"ver": ver, "shots": []}
+    if inp.get("compas") and inp.get("audio"):       # cortes al compás: cada plano dura un número par de golpes y empieza en uno
+        if "compas" not in est:
+            est["compas"] = _compas(_pfile(pid, inp["audio"]), start, shot_len, dur) or {}
+            _estado_write(pid, est)
+        if est["compas"].get("shot"):
+            shot_len, start = float(est["compas"]["shot"]), float(est["compas"]["start"])
+    else:
+        est.pop("compas", None)
+    total = max(1, min(160, int(-(-dur // shot_len))))
 
     def paso(fase, msg):
         est["fase"], est["msg"] = fase, msg
@@ -1011,6 +1162,7 @@ def op_director(inp, avisa=lambda d: None):
         if s.get("state") == "blocked":
             continue
         if time.time() - t0 > budget:
+            _gasto(est, t0)
             paso("pausa", "Sigo en otra tanda")
             return {"continuar": True, "estado": est, "seconds": round(time.time() - t0, 1)}
         sexual = explicito(s["image"])
@@ -1099,12 +1251,20 @@ def op_director(inp, avisa=lambda d: None):
         paso("error", "No salió ningún plano")
         nota = next((s.get("note") for s in est["shots"] if s.get("note")), "")
         return {"error": "execution", "detail": {"message": "No salió ningún plano. " + str(nota)}}
+    if inp.get("revisar"):                           # se para aquí: el artista mira los planos, repite los que no le gusten y monta él
+        _gasto(est, t0)
+        hoja = _hoja(pid, hechos)
+        paso("revision", "Planos listos para revisar")
+        return {"estado": est, "revisar": {"hoja": hoja, "planos": len(hechos)}, "seconds": round(time.time() - t0, 1)}
     paso("montaje", "Mejorando la calidad con IA y montando" if inp.get("ia") else "Montando el videoclip")
     fin = op_montar({"pid": pid, "shots": hechos, "audio": audio, "start": start, "duration": min(dur, len(hechos) * shot_len),
                      "fade": inp.get("fade", 0.6), "out": "final.mp4", "shot": shot_len, "trans": inp.get("trans"), "efecto": inp.get("efecto"),
                      "calidad": inp.get("calidad"), "fluido": inp.get("fluido"), "vertical": inp.get("vertical"),
-                     "bucle": inp.get("bucle"), "letra_pos": inp.get("letra_pos"), "letra": est.get("segs") or [], "ia": inp.get("ia")})
+                     "bucle": inp.get("bucle"), "letra_pos": inp.get("letra_pos"), "letra": est.get("segs") or [], "ia": inp.get("ia"),
+                     "recorta": bool(est.get("compas", {}).get("shot"))})
+    _gasto(est, t0)
     if fin.get("error"):
+        _estado_write(pid, est)
         return fin
     est["final"] = {"name": fin["name"], "size": fin["size"], "clips": fin["clips"]}
     paso("listo", "Videoclip montado")
@@ -1374,7 +1534,7 @@ def op_modelos(inp):
     return {"files": sorted(out, key=lambda x: x["path"])}
 
 
-OPS = {"dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra}
+OPS = {"portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra}
 
 
 def handler(job):
@@ -1392,7 +1552,7 @@ def handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 9}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 10}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
