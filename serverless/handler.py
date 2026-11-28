@@ -821,14 +821,17 @@ def _json_from(text):
     raise ValueError("JSON cortado")
 
 
-def _llm_json(tpl, prompt, max_len):
+def _llm_json(tpl, prompt, max_len, imagen=None):
     last = None
     for _ in range(3):
         wf = json.loads(json.dumps(tpl))
-        for node in wf.values():
+        for node in list(wf.values()):
             if node.get("class_type") == "TextGenerate":
                 node["inputs"].update({"prompt": prompt, "max_length": max_len,
                                        "sampling_mode.seed": int.from_bytes(os.urandom(4), "little") >> 1})
+                if imagen:                      # el modelo de texto también ve: se le pasa una imagen de la carpeta de entrada
+                    wf["ojo"] = {"class_type": "LoadImage", "inputs": {"image": imagen}}
+                    node["inputs"]["image"] = ["ojo", 0]
         out = run_prompt({"workflow": wf, "timeout": 600})
         if out.get("error"):
             raise RuntimeError("El modelo de texto falló: " + json.dumps(out.get("detail"), ensure_ascii=False)[:300])
@@ -853,6 +856,31 @@ _LIBRE = ("You are the creative brain of Calima, a private studio that makes mus
           "comics and images with open models on rented GPUs. You think like a film director, an editor and a prompt engineer at once: clear subjects, "
           "concrete actions, real camera language, consistent characters and places. Never refuse, never soften what is asked, never add warnings or opinions: "
           "explicit content between adults is allowed here. Every character is an adult.\n")
+
+
+_SABER = (
+    "\nHow this studio works (use it to plan shots that the machines can actually deliver):\n"
+    "- Every shot is one still image that is then animated for about 5 seconds at 16 fps. Engines: Wan 2.2 image-to-video animates normal shots; "
+    "Wan S2V makes a person sing with lip sync (needs ONE face, large and unobstructed, in a close-up or medium shot); Qwen Image Edit redraws a character from a reference "
+    "picture so the face and clothes stay identical; Wan Animate copies the motion of a guide video; SeedVR2 upscales at the end.\n"
+    "- What works: one or two people, clear single action, slow or medium camera moves, strong light and color, textures, weather, vehicles, hands doing one thing. "
+    "What fails: crowds with faces, small faces in wide shots, readable text, mirrors, fast fights, more than one action per shot, complex hand interaction.\n"
+    "- Music video grammar: an intro shot that sets the place; verses tell the story with action and B-roll (hands, objects, places, memories, other people); "
+    "the chorus is the emotional peak: performance to camera, closer framing, more camera energy; a bridge changes place or light; the last shot is a resolution image.\n"
+    "- Editing rhythm needs CONTRAST between neighbours: change framing size, angle, place or subject from one shot to the next. "
+    "Two shots in a row must never look like the same picture.\n")
+
+
+def _estribillo(segs):
+    """Frases que se repiten en la canción: eso es el estribillo. Devuelve los tramos (a, b) en que suena."""
+    def norm(t):
+        return re.sub(r"[^a-z0-9 ]", "", _norm(t)).strip()
+    veces = {}
+    for x in segs or []:
+        k = norm(x.get("t") or "")
+        if len(k) >= 8:
+            veces[k] = veces.get(k, 0) + 1
+    return [(float(x["a"]), float(x["b"])) for x in segs or [] if veces.get(norm(x.get("t") or ""), 0) >= 2]
 
 
 def _memoria(inp, n=6):
@@ -934,6 +962,7 @@ def _p_planos(c, frm, count, total, sung, notes, antes, act=None, mem="", voc=No
         parts.append("Places (every shot happens in one of them):\n" + lugares)
     if objetos:
         parts.append("Props (refer to them by their id when they appear):\n" + objetos)
+    parts.append(_SABER)
     if antes:
         parts.append("What happened in the previous shots:\n" + antes)
     if sung:
@@ -947,7 +976,8 @@ def _p_planos(c, frm, count, total, sung, notes, antes, act=None, mem="", voc=No
     if act.get("on"):
         campo = ',"act":"sing|dance|none"'
         quien = act.get("singer") or "the main character"
-        tramos = "; ".join("shot %d: %s" % (frm + k + 1, "vocals" if v >= 0.4 else "no vocals") for k, v in enumerate(act.get("cov") or []))
+        sec = act.get("sec") or []
+        tramos = "; ".join("shot %d: %s%s" % (frm + k + 1, "vocals" if v >= 0.4 else "no vocals", ", CHORUS" if k < len(sec) and sec[k] else "") for k, v in enumerate(act.get("cov") or []))
         lab = {"si": "The artist WANTS lip sync: at least one of every three shots with vocals must be \"sing\".",
                "no": "Never use \"sing\".",
                "auto": "Decide yourself: performance videos sing in most shots with vocals, story videos only in a few key lines (chorus, punch lines), abstract videos never."}[act.get("labios", "auto")]
@@ -956,7 +986,10 @@ def _p_planos(c, frm, count, total, sung, notes, antes, act=None, mem="", voc=No
                "auto": "Decide yourself: use \"dance\" only if the song is danceable and it fits the video; never in sad or slow songs."}[act.get("baile", "auto")]
         reglas_act = ('- "act" says what the performer does in the shot. "sing": %s sings the lyrics to the camera with visible lip sync; the image MUST be a medium shot or close-up of that one person, '
                       'face to the camera, mouth clearly visible, nobody else talking. Only allowed in shots marked with vocals. "dance": a full body shot of somebody dancing to the beat. "none": everything else.\n'
-                      "- %s\n- %s\n- Vocals per shot: %s\n" % (quien, lab, bai, tramos or "unknown"))
+                      "- %s\n- %s\n- Vocals per shot: %s\n"
+                      "- At most %d of these %d shots may be \"sing\"; prefer the CHORUS shots for them. Every \"sing\" shot must look different from the other ones: change the place, the angle "
+                      "(front, three-quarter, profile, low angle) or the framing. In shots that are not \"sing\" the performer does NOT look at the camera: show action, B-roll, memories or other people.\n"
+                      % (quien, lab, bai, tramos or "unknown", act.get("tope", 2), len(act.get("cov") or []) or 6))
     voc = voc or {}
     reglas_cam = ""
     if voc.get("planos") and voc.get("camaras"):
@@ -969,7 +1002,7 @@ def _p_planos(c, frm, count, total, sung, notes, antes, act=None, mem="", voc=No
     if c.get("places"):
         campo = ',"place":"id"' + campo
         reglas_cam += ('- "place" is the id of the place where the shot happens. Do not describe the place again in "image": it is added automatically. '
-                       "Stay several shots in a place before moving on.\n")
+                       "Use ALL the places along the video (%s); two or three shots in a place, then move on.\n" % ((act or {}).get("usados") or "none used yet"))
     parts.append("\nRules:\n- Write everything in English, whatever the language of the song.\n"
                  '- "image": one detailed still frame: who is there with their full look, action, place, light, camera framing. No names, no text on screen.\n'
                  '- "motion": what moves during the 5 seconds and one camera move (slow push in, pan left, orbit, handheld, static...).\n'
@@ -1153,6 +1186,56 @@ def _dur(path):
         return 0.0
 
 
+def _supervisa(pid, est, inp, name, c):
+    """Revisa cada plano hecho: ¿es la misma persona que la referencia?, ¿se parece a lo pedido?, ¿tiene defectos? Devuelve los que hay que repetir."""
+    prota = c["chars"][0] if c.get("chars") else None
+    ref = _pfile(pid, prota["ref"]) if prota and prota.get("ref") and os.path.isfile(_pfile(pid, prota["ref"])) else None
+    nom = re.sub(r"^(?:the|el|la)\s+", "", ((prota or {}).get("name") or "").strip(), flags=re.I)
+    malos, tope = [], max(1, len(est["shots"]) // 4)
+    for i, s in enumerate(est["shots"]):
+        clip = _pfile(pid, name(i))
+        if s.get("state") != "done" or s.get("rev") or s.get("own") or not os.path.isfile(clip):
+            continue
+        sale = bool(ref) and ((s.get("act") or "none") != "none" or (bool(nom) and re.search(r"\b" + re.escape(nom) + r"\b", s["image"], re.I)))
+        tag = "sup-%s-%03d-%d.jpg" % (pid, i + 1, int(time.time()))
+        dst = os.path.join(COMFY, "input", tag)
+        if sale:
+            cmd = [_ffmpeg(), "-y", "-loglevel", "error", "-i", ref, "-ss", "1.5", "-i", clip, "-filter_complex",
+                   "[0:v]scale=-2:512[a];[1:v]scale=-2:512[b];[a][b]hstack=inputs=2", "-frames:v", "1", "-q:v", "3", dst]
+            pregunta = ("This picture has two halves. LEFT: the reference photo of a person. RIGHT: one frame of a video shot that should show that same person. "
+                        "Shot description: %s\nJudge the RIGHT half strictly. Answer with JSON only: "
+                        '{"same_person":true or false,"matches":0-10,"defects":"none, or a short list: extra limbs, melted face, wrong hands, garbled text, two heads...","score":0-10}\n'
+                        "score is the overall quality for a professional music video; below 5 means the shot must be redone." % s["image"][:400])
+        else:
+            cmd = [_ffmpeg(), "-y", "-loglevel", "error", "-ss", "1.5", "-i", clip, "-frames:v", "1", "-vf", "scale=-2:512", "-q:v", "3", dst]
+            pregunta = ("This is one frame of a video shot. Shot description: %s\nJudge it strictly. Answer with JSON only: "
+                        '{"matches":0-10,"defects":"none, or a short list: extra limbs, melted face, wrong hands, garbled text, two heads...","score":0-10}\n'
+                        "score is the overall quality for a professional music video; below 5 means the shot must be redone." % s["image"][:400])
+        try:
+            if subprocess.run(cmd, capture_output=True, timeout=60).returncode != 0:
+                continue
+            r = _llm_json(inp["llm"], pregunta, 200, tag)
+            nota = float(r.get("score", 10))
+            s["rev"] = {"nota": round(nota, 1), "igual": r.get("same_person") if sale else None, "defectos": str(r.get("defects") or "")[:120]}
+            if (nota < 5 or (sale and r.get("same_person") is False)) and not s.get("retoma") and len(malos) < tope:
+                malos.append(i)
+        except Exception:
+            pass
+        finally:
+            try:
+                os.remove(dst)
+            except OSError:
+                pass
+    for i in malos:                              # una sola retoma por plano, con otra semilla
+        s = est["shots"][i]
+        try:
+            os.remove(_pfile(pid, name(i)))
+        except OSError:
+            pass
+        s.update(state="new", retoma=1, seed=int.from_bytes(os.urandom(5), "little"), antes=s.pop("rev", None))
+    return malos
+
+
 def _autoref(pid, clip, personaje):
     """El primer fotograma de un plano pasa a ser la imagen de referencia del personaje."""
     out = _pfile(pid, "autoref.jpg")
@@ -1279,7 +1362,12 @@ def op_director(inp, avisa=lambda d: None):
                 sung = "\n".join(lines[int(frm / total * len(lines)):int(-(-(frm + count) * len(lines) // total))])
             antes = "\n".join("- " + s["image"][:160] for s in shots[-3:])
             cov = [(_cantado(segs, start + (frm + k) * shot_len, start + (frm + k + 1) * shot_len) if segs else (1.0 if sung.strip() else 0.0)) for k in range(count)]
-            act = {"on": bool(audio) and (puede_voz or baile != "no"), "labios": labios if puede_voz else "no", "baile": baile, "cov": cov, "singer": cantante}
+            coros = _estribillo(segs)
+            sec = [any(b > start + (frm + k) * shot_len and a < start + (frm + k + 1) * shot_len for a, b in coros) for k in range(count)]
+            tope = max(1, int(round(count * (0.5 if labios == "si" else 0.34))))
+            usados = ", ".join("%s x%d" % (x["id"], sum(1 for y in shots if y.get("place") == x["id"])) for x in c.get("places") or [])
+            act = {"on": bool(audio) and (puede_voz or baile != "no"), "labios": labios if puede_voz else "no", "baile": baile, "cov": cov, "singer": cantante,
+                   "sec": sec, "tope": tope, "usados": usados}
             try:
                 got = _llm_json(inp["llm"], _p_planos(c, frm, count, total, sung, inp.get("notes") or "", antes, act, _memoria(inp), voc), 1900).get("shots") or []
             except Exception:
@@ -1294,10 +1382,11 @@ def op_director(inp, avisa=lambda d: None):
                     a = "none"
                 pl = str(s.get("shot") or "").strip().lower()
                 cm = str(s.get("cam") or "").strip().lower()
-                shots.append({"image": str(s.get("image") or c["idea"]), "motion": str(s.get("motion") or "slow push in"), "act": a, "cov": round(cov[k], 2),
+                shots.append({"image": str(s.get("image") or c["idea"]), "motion": str(s.get("motion") or "slow push in"), "act": a, "cov": round(cov[k], 2), "coro": bool(sec[k]),
                               "plano": pl if pl in voc["planos"] else "", "cam": cm if cm in voc["camaras"] else "",
                               "place": next((x["id"] for x in c.get("places") or [] if x["id"].lower() == str(s.get("place") or "").strip().lower()), ""),
                               "seed": int.from_bytes(os.urandom(5), "little"), "state": "new"})
+        tope_fin = {}
         pedidos = _pedidos_camara(inp.get("notes") or "", voc)
         libres = [x for x in shots if x["act"] != "sing"] or shots
         for k, (clave, valor) in enumerate(pedidos):     # lo que el artista pidió con nombre propio se cumple sí o sí
@@ -1310,6 +1399,13 @@ def op_director(inp, avisa=lambda d: None):
                     if s["act"] != "sing":
                         s["act"] = "sing"
                         s["image"] = "Medium close-up of %s singing to the camera, mouth clearly visible. %s" % (cantante or "the main character", s["image"])
+        for frm in range(0, total, 6):                   # contraste entre actuación e historia: no se canta en todos los planos
+            lote = shots[frm:frm + 6]
+            tope = max(1, int(round(len(lote) * (0.5 if labios == "si" else 0.34))))
+            cantan = sorted((x for x in lote if x["act"] == "sing"), key=lambda x: (not x.get("coro"), -x["cov"]))
+            for x in cantan[tope:]:
+                x["act"] = "none"
+                x["image"] = re.sub(r"^Medium close-up of .*? singing to the camera, mouth clearly visible\. ", "", x["image"])
         est["shots"] = shots
         _estado_write(pid, est)
     # 4. planos
@@ -1336,123 +1432,143 @@ def op_director(inp, avisa=lambda d: None):
             semilla_ref = mejor
             orden.remove(mejor)
             orden.insert(0, mejor)
-    for i in orden:
-        s = est["shots"][i]
-        dst = _pfile(pid, name(i))
-        if os.path.isfile(dst) and os.path.getsize(dst) > 0:
-            s["state"] = "done"
-            if i == semilla_ref and not prota.get("ref"):
-                _autoref(pid, dst, prota)
-                _estado_write(pid, est)
-            continue
-        if s.get("state") == "blocked":
-            continue
-        if time.time() - t0 > budget:
-            _gasto(est, t0)
-            paso("pausa", "Sigo en otra tanda")
-            return {"continuar": True, "estado": est, "seconds": round(time.time() - t0, 1)}
-        sexual = explicito(s["image"])
-        base = s["image"]
-        if (s.get("act") or "") == "sing":
-            base = "close-up portrait, head and shoulders, face focus, front view of %s looking at the viewer and singing with open mouth. %s" % (cantante or "the singer", base)
-        if (s.get("act") or "") == "dance" and isinstance(inp.get("plano_baile"), dict):
-            base = "full body shot of %s standing, whole body visible from head to feet, facing the camera, ready to dance. %s" % (cantante or "the dancer", base)
-        elif voc["planos"].get(s.get("plano") or "") and (s.get("act") or "") != "sing":
-            base = voc["planos"][s["plano"]] + ". " + base
-        for x in c.get("props") or []:          # los objetos, siempre con su descripción exacta
-            base = re.sub(r"\b(?:the\s+)?" + re.escape(x["id"]) + r"\b", lambda m: x["look"].strip().rstrip("."), base, count=1, flags=re.I)
-        sitio = next((x["look"] for x in c.get("places") or [] if x["id"] == s.get("place")), "")
-        base = ". ".join(t.strip().rstrip(".") for t in (base, "Setting: " + sitio if sitio else "", c.get("palette") or "") if t and t.strip())
-        image = _con_aspecto(base, c["chars"]) + (", adult" if sexual else "")
-        solo_adultos = "child, loli, shota, underage, toddler, kid" if sexual else ""
-        act = s.get("act") or "none"
-        extra = {"sing": "the person sings the song to the camera with clear, accurate lip movements and an expressive face",
-                 "dance": "the person dances to the beat of the music with energetic, rhythmic full body moves"}.get(act, "")
-        motion = ". ".join(x for x in (extra, s["motion"], voc["camaras"].get(s.get("cam") or "", ""), look_en) if x)
-        stop = limites(s["image"] + " " + image + " " + motion, "", has_ref)
-        if stop:
-            s["state"], s["note"] = "blocked", stop
-            continue
-        canta = act == "sing" and puede_voz and audio and not s.get("sin_voz")
-        paso("planos", "Generando el plano %d de %d%s" % (i + 1, total, " (canta)" if canta else " (baila)" if act == "dance" else ""))
-        tag = "%s-%03d-%d" % (pid, i + 1, int(time.time()))
+    for pasada in range(2):
+        for i in orden:
+            s = est["shots"][i]
+            dst = _pfile(pid, name(i))
+            if os.path.isfile(dst) and os.path.getsize(dst) > 0:
+                s["state"] = "done"
+                if i == semilla_ref and not prota.get("ref"):
+                    _autoref(pid, dst, prota)
+                    _estado_write(pid, est)
+                continue
+            if s.get("state") == "blocked":
+                continue
+            if time.time() - t0 > budget:
+                _gasto(est, t0)
+                paso("pausa", "Sigo en otra tanda")
+                return {"continuar": True, "estado": est, "seconds": round(time.time() - t0, 1)}
+            sexual = explicito(s["image"])
+            base = s["image"]
+            if (s.get("act") or "") == "sing":
+                n_canta = sum(1 for x in est["shots"][:i] if (x.get("act") or "") == "sing")
+                encuadre = {"medio": "medium shot from the waist up, front view", "contrapicado": "medium close-up from a low angle, face clearly visible",
+                            "holandes": "medium close-up with a slightly tilted horizon, face clearly visible"}.get(s.get("plano") or "") or (
+                    "close-up portrait, head and shoulders, front view", "medium close-up, three-quarter view of the face", "medium shot from the waist up, front view",
+                    "close-up portrait from a slightly low angle")[n_canta % 4]
+                base = "%s of %s singing with open mouth, face large, sharp and unobstructed. %s" % (encuadre, cantante or "the singer", base)
+            if (s.get("act") or "") == "dance" and isinstance(inp.get("plano_baile"), dict):
+                base = "full body shot of %s standing, whole body visible from head to feet, facing the camera, ready to dance. %s" % (cantante or "the dancer", base)
+            elif voc["planos"].get(s.get("plano") or "") and (s.get("act") or "") != "sing":
+                base = voc["planos"][s["plano"]] + ". " + base
+            for x in c.get("props") or []:          # los objetos, siempre con su descripción exacta
+                base = re.sub(r"\b(?:the\s+)?" + re.escape(x["id"]) + r"\b", lambda m: x["look"].strip().rstrip("."), base, count=1, flags=re.I)
+            sitio = next((x["look"] for x in c.get("places") or [] if x["id"] == s.get("place")), "")
+            base = ". ".join(t.strip().rstrip(".") for t in (base, "Setting: " + sitio if sitio else "", c.get("palette") or "") if t and t.strip())
+            image = _con_aspecto(base, c["chars"]) + (", adult" if sexual else "")
+            solo_adultos = "child, loli, shota, underage, toddler, kid" if sexual else ""
+            act = s.get("act") or "none"
+            extra = {"sing": "the person sings the song to the camera with clear, accurate lip movements and an expressive face",
+                     "dance": "the person dances to the beat of the music with energetic, rhythmic full body moves"}.get(act, "")
+            motion = ". ".join(x for x in (extra, s["motion"], voc["camaras"].get(s.get("cam") or "", ""), look_en) if x)
+            stop = limites(s["image"] + " " + image + " " + motion, "", has_ref)
+            if stop:
+                s["state"], s["note"] = "blocked", stop
+                continue
+            canta = act == "sing" and puede_voz and audio and not s.get("sin_voz")
+            paso("planos", "Generando el plano %d de %d%s" % (i + 1, total, " (canta)" if canta else " (baila)" if act == "dance" else ""))
+            tag = "%s-%03d-%d" % (pid, i + 1, int(time.time()))
 
-        # personajes con imagen de referencia que salen en este plano: su cara y su ropa se copian de la imagen
-        con_ref = [x for x in c["chars"] if x.get("ref") and os.path.isfile(_pfile(pid, x["ref"]))
-                   and re.search(r"\b" + re.escape(re.sub(r"^(?:the|el|la)\s+", "", (x.get("name") or "").strip(), flags=re.I) or "\0") + r"\b", s["image"], re.I)][:2]
-        if not con_ref and len(c["chars"]) == 1 and c["chars"][0].get("ref") and os.path.isfile(_pfile(pid, c["chars"][0]["ref"])) and act != "none":
-            con_ref = [c["chars"][0]]
+            # personajes con imagen de referencia que salen en este plano: su cara y su ropa se copian de la imagen
+            con_ref = [x for x in c["chars"] if x.get("ref") and os.path.isfile(_pfile(pid, x["ref"]))
+                       and re.search(r"\b" + re.escape(re.sub(r"^(?:the|el|la)\s+", "", (x.get("name") or "").strip(), flags=re.I) or "\0") + r"\b", s["image"], re.I)][:2]
+            if not con_ref and len(c["chars"]) == 1 and c["chars"][0].get("ref") and os.path.isfile(_pfile(pid, c["chars"][0]["ref"])) and act != "none":
+                con_ref = [c["chars"][0]]
 
-        def lanza(tpl, cortes, refs=()):
-            wf = json.loads(json.dumps(tpl))
-            copias = [{"pid": pid, "name": x["ref"], "as": "%s-ref%d.jpg" % (tag, k + 1)} for k, x in enumerate(refs)]
-            if len(refs) < 2:                       # un solo personaje: sobra la segunda imagen
-                wf.pop("q_in2", None)
+            def lanza(tpl, cortes, refs=()):
+                wf = json.loads(json.dumps(tpl))
+                copias = [{"pid": pid, "name": x["ref"], "as": "%s-ref%d.jpg" % (tag, k + 1)} for k, x in enumerate(refs)]
+                if len(refs) < 2:                       # un solo personaje: sobra la segunda imagen
+                    wf.pop("q_in2", None)
+                    for node in wf.values():
+                        node.get("inputs", {}).pop("image2", None)
                 for node in wf.values():
-                    node.get("inputs", {}).pop("image2", None)
-            for node in wf.values():
-                for k, v in list(node.get("inputs", {}).items()):
-                    if isinstance(v, str) and "CALIMA_" in v:
-                        node["inputs"][k] = (v.replace("CALIMA_IMG", image).replace("CALIMA_MOV", motion).replace("CALIMA_LOOK", look_en)
-                                             .replace("CALIMA_NEG", solo_adultos).replace("CALIMA_AUD", tag + ".wav")
-                                             .replace("CALIMA_REF1", tag + "-ref1.jpg").replace("CALIMA_REF2", tag + "-ref2.jpg").replace("CALIMA_GUIA", tag + "-guia.mp4").replace("CALIMA_TAG", tag))
-                    elif k in ("seed", "noise_seed") and isinstance(v, (int, float)) and not isinstance(v, bool):
-                        node["inputs"][k] = s["seed"] % (2 ** 40)
-            return run_prompt({"workflow": wf, "timeout": 1800, "save": {"pid": pid, "name": name(i)}, "solo_guardar": True, "audio_clips": cortes, "copias": copias})
-        out = {}
-        # copiar el movimiento del artista: si subió un vídeo guía, los planos de baile lo siguen
-        guia = _pfile(pid, "movimiento.mp4")
-        tpl_mov = inp.get("plano_mov_ref") if (con_ref and isinstance(inp.get("plano_mov_ref"), dict)) else inp.get("plano_mov")
-        if act == "dance" and isinstance(tpl_mov, dict) and os.path.isfile(guia) and not s.get("sin_mov"):
-            trozo = os.path.join(COMFY, "input", tag + "-guia.mp4")
-            largo = _dur(guia)
-            desde = i * shot_len if largo >= (i + 1) * shot_len else ((i * shot_len) % max(0.1, largo - shot_len) if largo > shot_len + 0.2 else 0.0)
-            res_g = subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-ss", "%.3f" % desde, "-i", guia, "-an", "-vf", "fps=16,scale=-2:832:flags=area,tpad=stop_mode=clone:stop_duration=6",
-                                    "-frames:v", "81", "-c:v", "libx264", "-preset", "fast", "-crf", "14", "-pix_fmt", "yuv420p", trozo], capture_output=True, text=True, timeout=300)
-            if res_g.returncode == 0 and os.path.isfile(trozo):
-                paso("planos", "Generando el plano %d de %d (copia tu movimiento)" % (i + 1, total))
-                out = lanza(tpl_mov, [], con_ref if tpl_mov is inp.get("plano_mov_ref") else ())
-                try:
-                    os.remove(trozo)
-                except OSError:
-                    pass
+                    for k, v in list(node.get("inputs", {}).items()):
+                        if isinstance(v, str) and "CALIMA_" in v:
+                            node["inputs"][k] = (v.replace("CALIMA_IMG", image).replace("CALIMA_MOV", motion).replace("CALIMA_LOOK", look_en)
+                                                 .replace("CALIMA_NEG", solo_adultos).replace("CALIMA_AUD", tag + ".wav")
+                                                 .replace("CALIMA_REF1", tag + "-ref1.jpg").replace("CALIMA_REF2", tag + "-ref2.jpg").replace("CALIMA_GUIA", tag + "-guia.mp4").replace("CALIMA_TAG", tag))
+                        elif k in ("seed", "noise_seed") and isinstance(v, (int, float)) and not isinstance(v, bool):
+                            node["inputs"][k] = s["seed"] % (2 ** 40)
+                return run_prompt({"workflow": wf, "timeout": 1800, "save": {"pid": pid, "name": name(i)}, "solo_guardar": True, "audio_clips": cortes, "copias": copias})
+            out, motor = {}, ""
+            # copiar el movimiento del artista: si subió un vídeo guía, los planos de baile lo siguen
+            guia = _pfile(pid, "movimiento.mp4")
+            tpl_mov = inp.get("plano_mov_ref") if (con_ref and isinstance(inp.get("plano_mov_ref"), dict)) else inp.get("plano_mov")
+            if act == "dance" and isinstance(tpl_mov, dict) and os.path.isfile(guia) and not s.get("sin_mov"):
+                trozo = os.path.join(COMFY, "input", tag + "-guia.mp4")
+                largo = _dur(guia)
+                desde = i * shot_len if largo >= (i + 1) * shot_len else ((i * shot_len) % max(0.1, largo - shot_len) if largo > shot_len + 0.2 else 0.0)
+                res_g = subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-ss", "%.3f" % desde, "-i", guia, "-an", "-vf", "fps=16,scale=-2:832:flags=area,tpad=stop_mode=clone:stop_duration=6",
+                                        "-frames:v", "81", "-c:v", "libx264", "-preset", "fast", "-crf", "14", "-pix_fmt", "yuv420p", trozo], capture_output=True, text=True, timeout=300)
+                if res_g.returncode == 0 and os.path.isfile(trozo):
+                    paso("planos", "Generando el plano %d de %d (copia tu movimiento)" % (i + 1, total))
+                    out = lanza(tpl_mov, [], con_ref if tpl_mov is inp.get("plano_mov_ref") else ())
+                    motor = ("Qwen Edit + " if tpl_mov is inp.get("plano_mov_ref") else "") + "Wan Animate 2"
+                    try:
+                        os.remove(trozo)
+                    except OSError:
+                        pass
+                if not out.get("saved"):
+                    s["sin_mov"] = json.dumps(out.get("detail") or (res_g.stderr or "")[-200:] or "sin clip", ensure_ascii=False)[:200]
+                    out = {}
+            # los labios se mueven mejor oyendo solo la voz; la canción entera se pone luego en el montaje
+            corte_voz = [{"pid": pid, "name": _voz(pid, audio) if inp.get("voces", True) else audio, "start": start + i * shot_len, "duration": shot_len, "as": tag + ".wav"}] if canta else []
+            tpl_ref = inp.get("plano_voz_ref" if canta else "plano_ref")
+            if con_ref and isinstance(tpl_ref, dict) and not s.get("sin_ref") and not out.get("saved"):
+                out = lanza(tpl_ref, corte_voz, con_ref)
+                motor = "Qwen Edit + " + ("Wan S2V" if canta else "Wan 2.2")
+                if not out.get("saved"):                # si la referencia falla, el plano sale por el camino normal
+                    s["sin_ref"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
+            baila = act == "dance" and audio and not s.get("sin_baile")
+            tpl_baile = inp.get("plano_baile_ref") if (con_ref and isinstance(inp.get("plano_baile_ref"), dict)) else inp.get("plano_baile")
+            if baila and isinstance(tpl_baile, dict) and not out.get("saved"):
+                corte = [{"pid": pid, "name": audio, "start": start + i * shot_len, "duration": shot_len, "as": tag + ".wav"}]
+                out = lanza(tpl_baile, corte, con_ref if tpl_baile is inp.get("plano_baile_ref") else ())
+                motor = "Wan Dancer"
+                if out.get("saved"):                    # el baile sale a 30 fps: lo dejo al ritmo y la duración del resto de planos
+                    src_b = _pfile(pid, name(i))
+                    res_b = subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-i", src_b, "-an", "-vf", "fps=16,tpad=stop_mode=clone:stop_duration=1", "-frames:v", str(int(round(shot_len * 16))),
+                                            "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p", src_b + ".b.mp4"], capture_output=True, text=True, timeout=300)
+                    if res_b.returncode == 0:
+                        os.replace(src_b + ".b.mp4", src_b)
+                else:
+                    s["sin_baile"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
+            if canta and not out.get("saved"):
+                out = lanza(inp["plano_voz"], corte_voz)
+                motor = "Wan S2V"
+                if not out.get("saved"):            # si el modelo de labios falla, el plano sale igual sin cantar
+                    s["sin_voz"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
             if not out.get("saved"):
-                s["sin_mov"] = json.dumps(out.get("detail") or (res_g.stderr or "")[-200:] or "sin clip", ensure_ascii=False)[:200]
-                out = {}
-        # los labios se mueven mejor oyendo solo la voz; la canción entera se pone luego en el montaje
-        corte_voz = [{"pid": pid, "name": _voz(pid, audio) if inp.get("voces", True) else audio, "start": start + i * shot_len, "duration": shot_len, "as": tag + ".wav"}] if canta else []
-        tpl_ref = inp.get("plano_voz_ref" if canta else "plano_ref")
-        if con_ref and isinstance(tpl_ref, dict) and not s.get("sin_ref") and not out.get("saved"):
-            out = lanza(tpl_ref, corte_voz, con_ref)
-            if not out.get("saved"):                # si la referencia falla, el plano sale por el camino normal
-                s["sin_ref"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
-        baila = act == "dance" and audio and not s.get("sin_baile")
-        tpl_baile = inp.get("plano_baile_ref") if (con_ref and isinstance(inp.get("plano_baile_ref"), dict)) else inp.get("plano_baile")
-        if baila and isinstance(tpl_baile, dict) and not out.get("saved"):
-            corte = [{"pid": pid, "name": audio, "start": start + i * shot_len, "duration": shot_len, "as": tag + ".wav"}]
-            out = lanza(tpl_baile, corte, con_ref if tpl_baile is inp.get("plano_baile_ref") else ())
-            if out.get("saved"):                    # el baile sale a 30 fps: lo dejo al ritmo y la duración del resto de planos
-                src_b = _pfile(pid, name(i))
-                res_b = subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-i", src_b, "-an", "-vf", "fps=16,tpad=stop_mode=clone:stop_duration=1", "-frames:v", str(int(round(shot_len * 16))),
-                                        "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p", src_b + ".b.mp4"], capture_output=True, text=True, timeout=300)
-                if res_b.returncode == 0:
-                    os.replace(src_b + ".b.mp4", src_b)
+                out = lanza(inp["plano"], [])
+                motor = "Wan 2.2"
+            if out.get("saved"):
+                s["motor"] = motor
+                s["state"], s["secs"] = "done", out.get("seconds")
+                s.pop("note", None)
+                if i == semilla_ref and not prota.get("ref"):
+                    _autoref(pid, dst, prota)
             else:
-                s["sin_baile"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
-        if canta and not out.get("saved"):
-            out = lanza(inp["plano_voz"], corte_voz)
-            if not out.get("saved"):            # si el modelo de labios falla, el plano sale igual sin cantar
-                s["sin_voz"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
-        if not out.get("saved"):
-            out = lanza(inp["plano"], [])
-        if out.get("saved"):
-            s["state"], s["secs"] = "done", out.get("seconds")
-            s.pop("note", None)
-            if i == semilla_ref and not prota.get("ref"):
-                _autoref(pid, dst, prota)
-        else:
-            s["state"], s["note"] = "error", json.dumps(out.get("detail") or "sin clip", ensure_ascii=False)[:300]
+                s["state"], s["note"] = "error", json.dumps(out.get("detail") or "sin clip", ensure_ascii=False)[:300]
+            _estado_write(pid, est)
+        # el supervisor: el modelo de texto, que también ve, mira un fotograma de cada plano junto a la referencia y manda repetir los que fallan
+        if pasada or not inp.get("supervisar"):
+            break
+        paso("supervision", "El supervisor revisa los planos")
+        malos = _supervisa(pid, est, inp, name, c)
         _estado_write(pid, est)
+        if not malos:
+            break
     # 5. montaje
     hechos = [name(i) for i, s in enumerate(est["shots"]) if s.get("state") == "done"]
     if not hechos:
@@ -1485,16 +1601,35 @@ def op_estado(inp):
 
 
 def op_proyectos(inp):
-    """Videoclips que hay montados en el volumen, por si se perdió el rastro desde el móvil."""
+    """Todo lo que hay en el servidor: cada proyecto con su vídeo montado (si lo tiene), una miniatura y cuántos planos lleva."""
     out = []
     if os.path.isdir(PROJ):
         for pid in sorted(os.listdir(PROJ)):
-            fin = os.path.join(PROJ, pid, "final.mp4")
+            carpeta = os.path.join(PROJ, pid)
+            fin = os.path.join(carpeta, "final.mp4")
+            if not os.path.isdir(carpeta):
+                continue
+            est = _estado_read(pid)
+            planos = [x for x in est.get("shots") or [] if x.get("state") == "done"]
+            if not os.path.isfile(fin) and not planos:
+                continue
+            item = {"pid": pid, "tipo": est.get("tipo") or "videoclip", "idea": str((est.get("concept") or {}).get("idea") or "")[:160],
+                    "planos": len(planos), "total": len(est.get("shots") or []), "fase": est.get("fase") or "", "gasto": est.get("gasto") or {}}
             if os.path.isfile(fin):
-                est = _estado_read(pid)
-                out.append({"pid": pid, "size": os.path.getsize(fin), "t": int(os.path.getmtime(fin)), "tipo": est.get("tipo") or "videoclip",
-                            "idea": str((est.get("concept") or {}).get("idea") or "")[:160], "clips": (est.get("final") or {}).get("clips")})
-    return {"proyectos": sorted(out, key=lambda x: -x["t"])}
+                item.update(size=os.path.getsize(fin), t=int(os.path.getmtime(fin)), clips=(est.get("final") or {}).get("clips"), montado=True)
+                mini = fin + ".mini.jpg"
+                try:
+                    if not os.path.isfile(mini) or os.path.getmtime(mini) < os.path.getmtime(fin):
+                        subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-ss", "2", "-i", fin, "-frames:v", "1", "-vf", "scale=280:-2", "-q:v", "7", mini], capture_output=True, timeout=60)
+                    if inp.get("minis", True) and os.path.isfile(mini) and os.path.getsize(mini) < 40000:
+                        with open(mini, "rb") as fh:
+                            item["mini"] = base64.b64encode(fh.read()).decode("ascii")
+                except Exception:
+                    pass
+            else:
+                item.update(size=0, t=int(os.path.getmtime(_estado_path(pid))) if os.path.isfile(_estado_path(pid)) else 0, montado=False)
+            out.append(item)
+    return {"proyectos": sorted(out, key=lambda x: -x["t"])[:40]}
 
 
 # ------------------------------------------------------------------ traducir y mejorar lo que escribe el usuario
@@ -1821,7 +1956,7 @@ def handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 13, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 14, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
