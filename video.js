@@ -16,7 +16,20 @@ const KINDS = [
   { id: 'actuacion', name: 'Actuación', hint: 'el artista interpretando la canción en distintos sitios' },
   { id: 'mixto', name: 'Mixto', hint: 'alterna actuación del artista con escenas de la historia' },
   { id: 'visual', name: 'Visual', hint: 'imágenes y ambientes, sin trama' },
+  { id: 'anuncio', name: 'Anuncio', hint: 'un anuncio: gancho en el primer plano, el producto o el artista como protagonista y cierre con llamada a la acción', en: 'a commercial: a hook in the first shot, the product or artist as the hero, benefits shown visually and never explained with text, a strong clean final shot that leaves room for the call to action' },
+  { id: 'short', name: 'Short', hint: 'un short para redes: engancha en los dos primeros segundos, cortes rápidos y una sola idea', en: 'a short for social media: a scroll-stopping first two seconds, fast cuts, one clear idea, bold close framings that read on a phone, a last image that loops back to the first' },
+  { id: 'promo', name: 'Promo', hint: 'un adelanto de lanzamiento: ambiente, el artista, tensión que sube y un plano final para el título', en: 'a teaser for a release: mood pieces, glimpses of the artist, rising tension, and a final hero shot with empty space for the title' },
 ];
+// Lenguaje de cámara: lo elige el director (o tú en cada plano) y se traduce a lo que entiende el modelo de vídeo.
+const PLANOS = [['', 'Como diga el guion', ''], ['general', 'Plano general', 'wide establishing shot'], ['entero', 'Plano entero', 'full body shot'], ['medio', 'Plano medio', 'medium shot from the waist up'],
+  ['primer', 'Primer plano', 'close-up of the face'], ['detalle', 'Plano detalle', 'extreme close-up detail shot'], ['hombro', 'Sobre el hombro', 'over-the-shoulder shot'],
+  ['contrapicado', 'Contrapicado', 'low angle shot looking up at the subject'], ['picado', 'Picado', 'high angle shot looking down at the subject'], ['aereo', 'Aéreo', 'aerial view from high above'],
+  ['subjetivo', 'Subjetivo', 'first person point of view shot'], ['holandes', 'Holandés', 'dutch angle with tilted horizon']];
+const CAMARAS = [['', 'Como diga el guion', ''], ['fija', 'Cámara fija', 'static locked-off camera'], ['acercar', 'Acercarse', 'slow dolly push in towards the subject'], ['alejar', 'Alejarse', 'slow dolly pull back revealing the scene'],
+  ['pan_izq', 'Panorámica a la izquierda', 'the camera pans left'], ['pan_der', 'Panorámica a la derecha', 'the camera pans right'], ['tilt_arriba', 'Subir la mirada', 'the camera tilts up'], ['tilt_abajo', 'Bajar la mirada', 'the camera tilts down'],
+  ['orbita', 'Órbita', 'the camera orbits around the subject'], ['travelling', 'Travelling', 'tracking shot following the subject'], ['mano', 'Cámara en mano', 'handheld camera with natural shake'],
+  ['grua', 'Grúa', 'crane shot rising up'], ['dron', 'Dron', 'drone flying forward over the scene'], ['barrido', 'Barrido', 'fast whip pan'], ['vertigo', 'Vértigo', 'dolly zoom with the background stretching'], ['zoom', 'Zoom rápido', 'fast crash zoom in']];
+const vocab = (list) => Object.fromEntries(list.filter((x) => x[0]).map((x) => [x[0], x[2]]));
 const LOOKS = ['Cine', 'Neón', 'Plastilina', 'Pop', 'Anime', 'Foto realista', 'Blanco y negro', 'Años 80', 'Animación 3D', 'Cómic', 'Acuarela', 'Cyberpunk', 'Terror gótico', 'Western', 'Documental', 'Onírico', 'Urbano', 'Tropical'];
 const LOOK_EN = {
   Cine: 'cinematic film still, anamorphic lens, dramatic lighting, shallow depth of field, film grain',
@@ -317,7 +330,7 @@ Use one to three characters. All characters are adults.`;
     if (est.segs?.length) D.segs = est.segs;
     const c = est.concept;
     if (c) { if (c.idea) D.idea = c.idea; if (KINDS.some((k) => k.id === c.kind)) D.kind = c.kind; if (LOOKS.includes(c.look)) D.look = c.look; if (c.chars?.length && !D.chars.length) D.chars = c.chars.map((x) => ({ name: x.name || '', look: x.look || '' })); }
-    if (est.shots?.length) D.shots = est.shots.map((x, i) => ({ image: x.image, motion: x.motion, seed: x.seed, act: x.act || 'none', state: x.state === 'done' ? 'done' : x.state === 'blocked' ? 'blocked' : x.state === 'error' ? 'error' : 'new', note: x.note || '', own: D.shots[i]?.own }));
+    if (est.shots?.length) D.shots = est.shots.map((x, i) => ({ image: x.image, motion: x.motion, seed: x.seed, act: x.act || 'none', plano: x.plano || '', cam: x.cam || '', state: x.state === 'done' ? 'done' : x.state === 'blocked' ? 'blocked' : x.state === 'error' ? 'error' : 'new', note: x.note || '', own: D.shots[i]?.own }));
     save();
   }
 
@@ -377,7 +390,7 @@ Use one to three characters. All characters are adults.`;
       idea: D.idea, notes: D.director, kind: D.auto.kind ? '' : D.kind, look: D.auto.look ? '' : D.look, lyrics: D.lyrics, segs: D.segs || [],
       chars: D.chars.filter((c) => c.look.trim()), has_ref: D.chars.some((c) => c.upload), fade: D.fade ? 0.6 : 0,
       kinds: KINDS, looks: LOOK_EN, llm: llmGraph({ llm: llmName(), prompt: 'x', maxLength: 1200, seed: 1 }), plano: t.workflow,
-      plano_voz: D.song && D.lips !== 'no' ? plantillaVoz() : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), ...montaje(),
+      plano_voz: D.song && D.lips !== 'no' ? plantillaVoz() : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), planos: vocab(PLANOS), camaras: vocab(CAMARAS), ...montaje(),
     };
   }
 
@@ -396,6 +409,74 @@ Use one to three characters. All characters are adults.`;
       D.job = (await rp('/run', { input }, 60000)).id; save();
       follow();
     } catch (e) { piloting = false; busy = ''; paint(); toast(e.message || explain(e), 7000); }
+  }
+
+  /** Asistente: escribes en español lo que quieres y la IA lo convierte en ajustes del proyecto (o cambia planos ya escritos). */
+  async function asistente(texto) {
+    if (!texto.trim()) return toast('Escribe qué quieres: «un short vertical de 15 segundos estilo neón con baile», «pon el plano 3 en primer plano con travelling»…');
+    if (!llmName()) return toast('Falta el modelo de texto en el volumen.', 6000);
+    const ids = (l) => l.filter((x) => x[0]).map((x) => `${x[0]} (${x[1]})`).join(', ');
+    const estado = { nombre: D.nombre || '', idea: D.idea, kind: D.auto.kind ? 'auto' : D.kind, look: D.auto.look ? 'auto' : D.look, ratio: D.ratio, span: D.span, custom: D.custom, start: D.start,
+      lips: D.lips, dance: D.dance, trans: D.trans, fx: D.fx, q: D.q, smooth: D.smooth, song: D.song ? `${D.song.name}, ${Math.round(D.song.duration)} s` : 'none',
+      shots: D.shots.slice(0, 40).map((x, i) => ({ n: i + 1, state: x.state, plano: x.plano || '', cam: x.cam || '', act: x.act || 'none', image: (x.image || '').slice(0, 80) })) };
+    const prompt = `You are the control brain of Calima, a private video studio app. The user tells you in Spanish what they want; you turn it into project settings and shot changes. You understand film language in Spanish and English (plano general, primer plano, contrapicado, travelling, plano secuencia, dron, cámara en mano, barrido...).
+
+Current project:
+${JSON.stringify(estado)}
+
+Allowed values:
+- kind: auto, ${KINDS.map((k) => `${k.id} (${k.name})`).join(', ')}
+- look: auto, ${LOOKS.join(', ')}
+- ratio: 16:9 (horizontal), 9:16 (vertical, shorts, reels, tiktok), 1:1
+- span: full (whole song), 30, custom (then "custom" = seconds); "start" = second of the song where it begins
+- lips, dance: auto, si, no
+- trans: ${TRANS.map((x) => (x[0] || 'corte') + ' (' + x[1] + ')').join(', ')}
+- fx: ${FX.map((x) => (x[0] || 'ninguno') + ' (' + x[1] + ')').join(', ')}
+- q: 0, 720, 1080. smooth: true or false
+- shot "plano": ${ids(PLANOS)}
+- shot "cam": ${ids(CAMARAS)}
+- shot "act": sing, dance, none
+
+Answer with JSON only. Include ONLY the keys that must change:
+{"nombre":"...","idea":"what the video shows, in Spanish","notes":"director notes in English, including any camera or framing wishes that apply to the whole video","kind":"...","look":"...","ratio":"...","span":"...","custom":15,"start":0,"lips":"...","dance":"...","trans":"...","fx":"...","q":0,"smooth":false,
+"shots":[{"n":3,"plano":"id","cam":"id","act":"none","image":"new still description in English, only if the user asked to change what is seen","motion":"new movement in English, only if asked"}],
+"reply":"one short sentence in Spanish telling the user what you set up, or answering their question about the project"}
+
+User: ${texto.trim()}`;
+    busy = 'La IA está preparando el proyecto…'; paint();
+    try {
+      let r;
+      try { r = parseJson(await ask(prompt, 900)); } catch { r = parseJson(await ask(prompt, 900)); }
+      const has = (list, v) => list.some((x) => x[0] === v);
+      if (typeof r.nombre === 'string' && r.nombre.trim()) D.nombre = r.nombre.trim().slice(0, 60);
+      if (typeof r.idea === 'string' && r.idea.trim()) D.idea = r.idea.trim();
+      if (typeof r.notes === 'string' && r.notes.trim()) D.director = [D.director.trim(), r.notes.trim()].filter(Boolean).join('\n').slice(-900);
+      if (r.kind === 'auto') D.auto.kind = true; else if (KINDS.some((k) => k.id === r.kind)) { D.kind = r.kind; D.auto.kind = false; }
+      if (r.look === 'auto') D.auto.look = true; else if (LOOKS.includes(r.look)) { D.look = r.look; D.auto.look = false; }
+      if (SIZES[r.ratio]) D.ratio = r.ratio;
+      if (['full', '30', 'custom'].includes(String(r.span))) D.span = String(r.span);
+      if (Number(r.custom) >= 5) { D.custom = Math.min(600, Math.round(Number(r.custom))); if (r.span === undefined) D.span = 'custom'; }
+      if (Number(r.start) >= 0 && r.start !== undefined) D.start = Math.round(Number(r.start));
+      for (const k of ['lips', 'dance']) if (TRI[r[k]]) { D[k] = r[k]; D.asked = true; }
+      if (r.trans !== undefined && has(TRANS, r.trans === 'corte' ? '' : r.trans)) D.trans = r.trans === 'corte' ? '' : r.trans;
+      if (r.fx !== undefined && has(FX, r.fx === 'ninguno' ? '' : r.fx)) D.fx = r.fx === 'ninguno' ? '' : r.fx;
+      if ([0, 720, 1080].includes(Number(r.q)) && r.q !== undefined) D.q = Number(r.q);
+      if (typeof r.smooth === 'boolean') D.smooth = r.smooth;
+      let tocados = 0;
+      for (const c of Array.isArray(r.shots) ? r.shots : []) {
+        const x = D.shots[Number(c.n) - 1];
+        if (!x) continue;
+        if (has(PLANOS, c.plano)) x.plano = c.plano;
+        if (has(CAMARAS, c.cam)) x.cam = c.cam;
+        if (['sing', 'dance', 'none'].includes(c.act)) x.act = c.act;
+        if (typeof c.image === 'string' && c.image.trim() && !x.own) x.image = c.image.trim();
+        if (typeof c.motion === 'string' && c.motion.trim()) x.motion = c.motion.trim();
+        x.state = 'new'; x.seed = Math.floor(Math.random() * 2 ** 40); tocados++;
+      }
+      if (tocados) D.final = null;
+      save(); busy = ''; paint();
+      toast((typeof r.reply === 'string' && r.reply.trim() ? r.reply.trim() : 'Hecho.') + (tocados ? ` ${tocados === 1 ? 'Un plano queda' : tocados + ' planos quedan'} pendiente${tocados === 1 ? '' : 's'} de volver a generar.` : ''), 9000);
+    } catch (e) { busy = ''; paint(); toast(e instanceof SyntaxError || /JSON/.test(e.message || '') ? 'La IA no se aclaró. Dilo de otra forma, más corto.' : (e.message || explain(e)), 7000); }
   }
 
   /** Todos los proyectos de vídeo: abrir para seguir o cambiar, bajar el vídeo o borrarlo. */
@@ -517,7 +598,8 @@ Use one to three characters. All characters are adults.`;
     const [w, hh] = SIZES[D.ratio] || SIZES['16:9'];
     const look = LOOK_EN[D.look] || '';
     const prefix = `calima/${D.id}-${pad(i + 1)}-${Date.now().toString(36)}`;
-    const motion = [s.motion, look].filter(Boolean).join('. ');
+    const motion = [s.motion, vocab(CAMARAS)[s.cam] || '', look].filter(Boolean).join('. ');
+    const encuadre = vocab(PLANOS)[s.plano] ? vocab(PLANOS)[s.plano] + '. ' : '';
     const input = { op: 'prompt', timeout: 1500, save: { pid: D.id, name: clipName(i, D.ver) } };
     if (s.own && owns.has(i)) {
       const stop = ctx.limits(motion, true);
@@ -531,7 +613,7 @@ Use one to three characters. All characters are adults.`;
     if (!m) return { stop: 'Elige un modelo de imagen en la pantalla de crear.' };
     const st = { id: 'video', name: D.look, kind: 'art', tags: `{prompt}, ${look}`, nl: `{prompt}. ${look}.`, neg: 'text, watermark, logo, split screen, collage' };
     const [iw, ih] = sizeFor(D.ratio, m.family);
-    const made = ctx.prepare(s.image, st, m, { w: iw, h: ih, seed: s.seed, hasRef: D.chars.some((c) => c.upload), prefix: prefix + '-img' });
+    const made = ctx.prepare(encuadre + s.image, st, m, { w: iw, h: ih, seed: s.seed, hasRef: D.chars.some((c) => c.upload), prefix: prefix + '-img' });
     if (made.stop) return { stop: made.stop };
     const stop = ctx.limits(motion, D.chars.some((c) => c.upload));
     if (stop) return { stop };
@@ -663,6 +745,8 @@ Use one to three characters. All characters are adults.`;
         s.own ? null : h('textarea.inp', { value: s.image, style: { minHeight: '90px' }, 'aria-label': 'Descripción de la imagen', oninput: (e) => { s.image = e.target.value; save(); } }),
         h('h3', 'Movimiento'),
         h('textarea.inp', { value: s.motion, 'aria-label': 'Movimiento', oninput: (e) => { s.motion = e.target.value; save(); } }),
+        s.own ? null : h('div.row', h('span', 'Plano'), h('select', { 'aria-label': 'Plano', onchange: (e) => { s.plano = e.target.value; save(); } }, PLANOS.map(([v, t]) => h('option', { value: v, selected: v === (s.plano || '') }, t)))),
+        h('div.row', h('span', 'Cámara'), h('select', { 'aria-label': 'Cámara', onchange: (e) => { s.cam = e.target.value; save(); } }, CAMARAS.map(([v, t]) => h('option', { value: v, selected: v === (s.cam || '') }, t)))),
         file,
         h('button.btn', { disabled: s.state === 'running', onclick: () => { s.seed = Math.floor(Math.random() * 2 ** 40); sh.close(); generate(i); } }, s.state === 'done' ? 'Generar otra toma' : 'Generar este plano'),
         h('button.btn.ghost', { onclick: () => file.click() }, s.own ? 'Cambiar mi imagen' : 'Usar una imagen mía'),
@@ -818,6 +902,8 @@ Use one to three characters. All characters are adults.`;
     body.replaceChildren(
       songIn, charIn,
       h('input.inp', { type: 'text', placeholder: 'Nombre del proyecto', value: D.nombre || '', 'aria-label': 'Nombre del proyecto', oninput: (e) => { D.nombre = e.target.value; save(); } }),
+      h('textarea.inp', { id: 'orden', placeholder: 'Dile a la IA qué quieres y ella lo ajusta: «un short vertical de 15 segundos, estilo neón, con baile», «anuncio de mi single con travelling y planos cortos», «el plano 3 en primer plano con cámara en mano»…', style: { minHeight: '84px' } }),
+      h('button.btn', { disabled: working, onclick: () => asistente($('#orden')?.value || '') }, 'Que lo prepare la IA'),
       h('h3', 'Canción'),
       h('button.row', { disabled: working, onclick: () => songIn.click() }, h('span', D.song ? D.song.name : 'Subir la canción',
         h('small', D.song ? `${fmtTime(D.song.duration)}${audio || D.song.uploaded ? '' : ' · hay que volver a elegirla para montar'}` : 'MP3, M4A o WAV. Sin canción sale un vídeo mudo.')), h('em', D.song ? 'Cambiar' : 'Elegir')),
@@ -843,7 +929,7 @@ Use one to three characters. All characters are adults.`;
       D.song ? h('button.btn.ghost', { disabled: working, onclick: transcribe }, D.lyrics.trim() ? 'Volver a sacar la letra del audio' : 'Sacar la letra del audio') : null,
       D.segs?.length ? h('p.note', 'Letra sacada del audio con sus tiempos: cada plano sigue lo que se canta en ese momento. Corrige las palabras que haya entendido mal.') : null,
       h('h3', 'Tipo de videoclip'), h('button.row', { disabled: working, onclick: () => { D.auto.kind = !D.auto.kind; save(); paint(); } }, h('span', 'Que lo decida la IA'), h('em', D.auto.kind ? 'Sí' : 'No')),
-      D.auto.kind ? null : seg(KINDS.map((k) => k.id), D.kind, (v) => { D.kind = v; }, (v) => KINDS.find((k) => k.id === v).name),
+      D.auto.kind ? null : h('div.chips', { style: { margin: '0', padding: '0 0 6px' } }, KINDS.map((k) => h('button', { class: k.id === D.kind ? 'chip on' : 'chip', disabled: working, onclick: () => { D.kind = k.id; save(); paint(); } }, k.name))),
       D.auto.kind ? null : h('p.note', KINDS.find((k) => k.id === D.kind).hint.replace(/^./, (c) => c.toUpperCase()) + '.'),
       h('h3', 'Estilo'),
       h('button.row', { disabled: working, onclick: () => { D.auto.look = !D.auto.look; save(); paint(); } }, h('span', 'Que lo decida la IA'), h('em', D.auto.look ? 'Sí' : 'No')),
@@ -886,7 +972,7 @@ Use one to three characters. All characters are adults.`;
         h('h3', 'Planos'),
         D.shots.map((s, i) => h('button.row', { onclick: () => shotSheet(i) },
           thumbs.get(i) ? h('img', { src: thumbs.get(i), alt: '', style: { width: '64px', height: '40px', objectFit: 'cover', borderRadius: '6px', marginRight: '10px' } }) : null,
-          h('span', `${i + 1}. ${fmtTime(i * SHOT)}${s.act === 'sing' ? ' · canta' : s.act === 'dance' ? ' · baila' : ''}`, h('small', s.own ? 'Imagen tuya' : s.image.slice(0, 90))), h('em', state[s.state] || s.state))),
+          h('span', `${i + 1}. ${fmtTime(i * SHOT)}${s.act === 'sing' ? ' · canta' : s.act === 'dance' ? ' · baila' : ''}`, h('small', s.own ? 'Imagen tuya' : [PLANOS.find((x) => x[0] === s.plano && x[0])?.[1], CAMARAS.find((x) => x[0] === s.cam && x[0])?.[1], s.image.slice(0, 70)].filter(Boolean).join(' · '))), h('em', state[s.state] || s.state))),
         h('button.btn.ghost', { disabled: working, onclick: sync }, 'Comprobar planos ya hechos'),
         h('button.btn.ghost', { disabled: working, onclick: wipe }, 'Borrar el proyecto de RunPod'),
         h('button.btn.ghost', { disabled: working, onclick: () => { if (confirm('¿Empezar un videoclip nuevo? Se pierde el guion actual.')) { D = blank(); audio = null; thumbs.clear(); owns.clear(); save(); paint(); } } }, 'Videoclip nuevo'),
