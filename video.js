@@ -45,7 +45,8 @@ function b64Blob(data, mime) {
 export function wanFiles() {
   const f = {
     high: pick(caps.unets, /wan2\.2_i2v_high_noise_14B/i), low: pick(caps.unets, /wan2\.2_i2v_low_noise_14B/i),
-    loraHigh: pick(caps.loras, /wan2\.2_i2v_lightx2v.*high/i), loraLow: pick(caps.loras, /wan2\.2_i2v_lightx2v.*low/i),
+    loraHigh: pick(caps.loras, /wan2\.2_i2v.*high.*lightx2v.*1022/i) || pick(caps.loras, /wan2\.2_i2v_lightx2v.*high/i),
+    loraLow: pick(caps.loras, /wan2\.2_i2v.*low.*lightx2v.*1022/i) || pick(caps.loras, /wan2\.2_i2v_lightx2v.*low/i),
     te: pick(caps.clipsSingle, /umt5_xxl/i), vae: pick(caps.vaes, /wan_2\.1_vae/i),
   };
   return Object.values(f).every(Boolean) ? f : null;
@@ -299,6 +300,7 @@ Use one to three characters. All characters are adults.`;
 
   /** Videoclip entero en la gráfica: letra, idea, guion, planos y montaje. */
   async function autopilot(keep) {
+    if ((caps.server || 0) < 5) return toast('La gráfica tiene una versión antigua. Ve a Ajustes, Actualizar la lista de modelos, y prueba otra vez.', 7000);
     if (!llmName()) return toast('Falta el modelo de texto en el volumen.', 6000);
     if (!D.song && !D.idea.trim() && !D.lyrics.trim()) return toast('Sube la canción o cuenta de qué va.');
     try {

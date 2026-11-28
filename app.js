@@ -4,7 +4,7 @@ import {
   sizeFor, sizeForImage, ratioOf, composePrompt, checkLimits, modelInfo,
 } from './data.js';
 import { $, h, sleep, toast, store, gallery, stamp, fmtBytes, isIOS, makeThumb, fitImage, toJpeg, saveFiles, loadBitmap } from './core.js';
-import { initComic } from './comic.js';
+import { initComic, llmGraph } from './comic.js';
 import { initVideo } from './video.js';
 import { caps, loadCaps, listModels, encodersFor, short, buildGraph, analyzeWorkflow, prepareWorkflow, Jobs, uploadRef, explain, AuthError, conn, configured, setConn, health } from './runpod.js';
 
@@ -165,12 +165,23 @@ async function generate(over = {}) {
   const mp = wf ? {} : params(m);
   const useRef = over.noRef ? null : ref;
   const photoRef = !!useRef && !useRef.clean; // referencia subida (o derivada de una subida)
-  const made = composePrompt({
+  const plain = composePrompt({
     prompt: text, negative: S.negative, style: st, family, modelName: m?.name, quality: S.quality,
     hasRef: photoRef, mode: wf ? wf.mode : undefined,
   });
-  const stop = checkLimits({ positive: made.positive, negative: made.negative, hasRef: photoRef });
+  const stop = checkLimits({ positive: plain.positive, negative: plain.negative, hasRef: photoRef });
   if (stop) return toast(stop.message, 6000);
+  // Lo escrito en español se traduce al inglés en la gráfica antes de generar; «Mejorar» lo convierte además en un prompt profesional.
+  const llm = !wf && caps.clipsSingle?.find((n) => /qwen3\.?5|gemma4/i.test(n));
+  const fix = llm && (caps.server || 0) >= 5 && !over.raw && (S.improve || (S.translate !== false && (looksSpanish(text) || looksSpanish(S.negative))));
+  const made = !fix ? plain : composePrompt({
+    prompt: 'CALIMA_IMG', negative: [looksSpanish(S.negative) ? 'CALIMA_USRNEG' : S.negative, 'CALIMA_NEG'].filter(Boolean).join(', '), style: st, family,
+    modelName: m?.name, quality: S.quality, hasRef: photoRef,
+  });
+  const extra = !fix ? null : { texto: {
+    es: text, neg: looksSpanish(S.negative) ? S.negative : '', mejorar: !!S.improve, modo: (FAMILIES[family] || FAMILIES.sdxl).mode === 'nl' ? 'nl' : 'tags',
+    has_ref: photoRef, llm: llmGraph({ llm, prompt: 'x', maxLength: 400, seed: 1 }),
+  } };
   if (wf && wf.needsImage && !useRef) return toast('Este workflow necesita una imagen de referencia.');
 
   const go = $('.go');
@@ -204,7 +215,7 @@ async function generate(over = {}) {
       ref: !!up, photo: photoRef, denoise: up ? S.denoise : null,
     };
     results = [];
-    current = await jobs.submit(graph, meta, up?.file);
+    current = await jobs.submit(graph, meta, up?.file, extra);
     paintStage();
   } catch (e) {
     if (!(e instanceof AuthError)) toast(explain(e), 6000);
@@ -314,6 +325,14 @@ function loraSheet(after) {
     good.forEach((n) => s.body.append(add(n)));
     if (maybe.length) { s.body.append(h('h3', 'Puede que sirvan'), h('p.note', 'Son de la misma familia técnica, pero no consta para qué modelo se entrenaron.')); maybe.forEach((n) => s.body.append(add(n))); }
   });
+}
+
+/** ¿Está escrito en español? Tildes, eñes o un par de palabras muy comunes. */
+function looksSpanish(text) {
+  const t = String(text || '').toLowerCase();
+  if (!t.trim()) return false;
+  if (/[áéíóúñ¿¡]/.test(t)) return true;
+  return (t.match(/\b(?:una?|el|la|los|las|con|sin|para|por|del|que|muy|mujer|hombre|chica|chico|pelo|ojos|playa|noche|dia|ropa|fondo|mirando|sentad[ao]|de|en|y)\b/g) || []).length >= 2;
 }
 
 const SAMPLER_TXT = {
@@ -459,7 +478,7 @@ function paintComposer() {
   const m = model();
   const wf = workflow();
   const count = S.count ?? params(m)?.batch ?? 1;
-  const ta = h('textarea', { id: 'prompt', rows: 2, enterkeyhint: 'done', placeholder: 'Describe la imagen. En inglés acierta más.', value: S.prompt,
+  const ta = h('textarea', { id: 'prompt', rows: 2, enterkeyhint: 'done', placeholder: 'Describe la imagen. Puedes escribir en español.', value: S.prompt,
     oninput: (e) => { S.prompt = e.target.value; persist(); grow(e.target); idea.hidden = !!S.prompt; } });
   const grow = (el) => { el.style.height = 'auto'; el.style.height = Math.min(132, el.scrollHeight) + 'px'; };
   const idea = h('button.idea', { hidden: !!S.prompt, onclick: () => {
@@ -481,6 +500,7 @@ function paintComposer() {
     h('div.tools',
       h('button.tool', { onclick: formatSheet }, h('b', S.ratio === 'orig' ? 'Original' : S.ratio), count > 1 ? `×${count}` : null),
       ref ? null : h('button.tool', { onclick: pickRef }, 'Referencia'),
+      h('button.tool', { 'aria-pressed': S.improve ? 'true' : 'false', style: S.improve ? { color: 'var(--calima)' } : null, onclick: () => { S.improve = !S.improve; persist(); paintComposer(); toast(S.improve ? 'La IA convertirá lo que escribas en un prompt profesional.' : 'Se envía lo que escribas, solo traducido si está en español.', 4000); } }, S.improve ? 'Mejorar: sí' : 'Mejorar'),
       h('button.tool', { onclick: tuneSheet, 'aria-label': 'Modelo y ajustes' }, wf ? wf.name : (m ? `${short(m.name).replace(/[_-]?v?\d[\w.]*$/i, '').slice(0, 18)}${modelInfo(m.name)?.adult ? ' · NSFW' : ''}` : 'Elegir modelo')),
       h('button.go', { onclick: () => generate() }, 'Generar')),
   );
@@ -573,7 +593,7 @@ function infoSheet(it) {
   sheet('Datos', (s) => {
     const pair = (k, v) => (v || v === 0 ? [h('dt', k), h('dd', String(v))] : null);
     s.body.append(h('dl.info',
-      pair('Prompt', it.prompt), pair('Estilo', it.styleName), pair('Prompt enviado', it.positive), pair('Negativo', it.negative),
+      pair('Prompt', it.prompt), pair('Traducido por la IA', it.promptEn), pair('Estilo', it.styleName), pair('Prompt enviado', it.promptEn ? String(it.positive || '').replace('CALIMA_IMG', it.promptEn) : it.positive), pair('Negativo', it.negative),
       pair('Modelo', it.model && short(it.model)), pair('Tamaño', it.w && `${it.w} × ${it.h}`), pair('Semilla', it.seed),
       pair('Pasos', it.steps), pair('CFG', it.cfg), pair('Sampler', it.sampler && `${it.sampler}, ${it.scheduler}`),
       pair('Referencia', it.ref ? `sí, cambio ${Math.round(it.denoise * 100)}%` : null),
@@ -694,6 +714,7 @@ async function showSettings() {
   app.replaceChildren(h('header.bar', icoBtn('back', 'Volver', showCreate), h('h1', 'Ajustes')), h('main', scroll));
 }
 
+window.addEventListener('calima:caps', () => { if (view === 'create') { paintComposer(); } });
 window.addEventListener('calima:auth', () => toast('RunPod rechaza la clave API. Revísala en Ajustes.', 6000));
 
 // ---------------------------------------------------------------- pestañas

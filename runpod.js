@@ -1,6 +1,6 @@
 // Calima: conexión con RunPod Serverless. La gráfica solo existe mientras hay trabajo:
 // se manda el grafo de ComfyUI al endpoint y las imágenes vuelven dentro de la respuesta.
-import { FAMILIES, guessFamily, isVPred } from './data.js';
+import { FAMILIES, guessFamily, isVPred, VERSION } from './data.js';
 import { sleep, store } from './core.js';
 
 export class AuthError extends Error {}
@@ -87,8 +87,17 @@ function applyCaps(c) {
 export async function loadCaps(force = false) {
   if (!force) {
     const saved = store.get('caps', null);
-    if (saved) { applyCaps(saved); return caps; }
+    // La lista se vuelve a pedir sola una vez al día y cuando cambia la versión de la app.
+    if (saved) {
+      applyCaps(saved);
+      if (!(saved.app === VERSION && Date.now() - (saved.at || 0) < 24 * 3600e3)) fetchCaps().then(() => window.dispatchEvent(new Event('calima:caps'))).catch(() => {});
+      return caps;
+    }
   }
+  return fetchCaps();
+}
+
+async function fetchCaps() {
   const out = await runJob({ op: 'caps' });
   const info = out.info || {};
   const d = (out.stats?.devices || [])[0] || {};
@@ -100,6 +109,7 @@ export async function loadCaps(force = false) {
     samplers: options(info, 'KSampler', 'sampler_name'), schedulers: options(info, 'KSampler', 'scheduler'),
     clips1: options(info, 'DualCLIPLoader', 'clip_name1'), clipsSingle: options(info, 'CLIPLoader', 'clip_name'),
     gpu: m ? m[0].replace(/NVIDIA|GeForce/gi, '').trim() : '', comfy: out.stats?.system?.comfyui_version || '',
+    server: out.v || 0, app: VERSION, at: Date.now(),
   };
   store.set('caps', c);
   applyCaps(c);
@@ -327,8 +337,8 @@ export class Jobs {
   connect() { this.poll(); }
 
   /** Encola un grafo. ref = { name, data } es la imagen de referencia, que viaja dentro del trabajo. */
-  async submit(graph, meta, ref) {
-    const input = { op: 'prompt', workflow: graph };
+  async submit(graph, meta, ref, extra) {
+    const input = { op: 'prompt', workflow: graph, ...(extra || {}) };
     if (ref?.data) input.images = [{ name: ref.name, data: ref.data }];
     const res = await rp('/run', { input }, 60000);
     if (!res?.id) throw new Error('RunPod no aceptó el trabajo.');
@@ -369,6 +379,7 @@ export class Jobs {
   async finish(job, out) {
     job.busy = true;
     if (out.error) return this.fail(job, detailText(out));
+    if (out.prompt_en) job.meta.promptEn = out.prompt_en;
     const got = (out.images || []).map((i) => ({ file: { filename: i.filename, subfolder: '', type: 'output' }, blob: b64ToBlob(i.data, i.mime) }));
     const texts = out.text || [];
     try {
