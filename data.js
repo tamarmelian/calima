@@ -1,7 +1,7 @@
 // Calima: estilos, familias de modelos, tamaños y límites de contenido.
 // Todo lo de este archivo son datos y funciones puras (sin DOM ni red).
 
-export const VERSION = '3.8.0';
+export const VERSION = '3.8.1';
 
 // ---------------------------------------------------------------- familias
 // mode: 'tags' = etiquetas separadas por comas, 'nl' = frases en lenguaje natural.

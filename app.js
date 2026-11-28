@@ -547,7 +547,7 @@ async function showGallery() {
     const cache = video.servidorCache();
     const fresco = cache && Date.now() - cache.at < 10 * 60000;
     if (!fresco) video.servidor(!cache).then(() => { if (view === 'gallery') showGallery(); }).catch(() => {});
-    const lista = (cache?.lista || []).filter((p) => p.montado && !todos.some((i) => i.pid === p.pid && i.bytes === p.size));
+    const lista = (cache?.lista || []).filter((p) => p.montado !== false && p.size > 0 && !todos.some((i) => i.pid === p.pid && i.bytes === p.size));
     const fecha = (t) => new Date(t * 1000).toLocaleString('es-ES', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
     remotos = h('div', { style: { padding: '10px 16px 0' } },
       h('h3', { style: { margin: '6px 0' } }, 'En el servidor'),
