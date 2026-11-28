@@ -106,6 +106,12 @@ def _to_jpeg(raw):
 def run_prompt(inp):
     t0 = time.time()
     written = []
+    enviado = None
+    if isinstance(inp.get("texto"), dict):      # lo escrito en español: se traduce (y mejora) antes de generar
+        hecho = _prepara_texto(inp)
+        if hecho.get("error"):
+            return hecho
+        enviado = hecho
     try:
         for img in inp.get("images") or []:
             path = os.path.join(COMFY, "input", _safe(img.get("name")))
@@ -203,6 +209,8 @@ def run_prompt(inp):
         out = {"images": result, "text": texts, "seconds": round(time.time() - t0, 1)}
         if saved:
             out["saved"] = saved
+        if enviado:
+            out["prompt_en"] = enviado["en"]
         return out
     finally:
         for path in written:
@@ -538,10 +546,10 @@ def _p_concepto(inp, lyrics):
     parts.append("Lyrics:\n" + (lyrics or "instrumental, no lyrics")[:2500] + "\n")
     parts.append('Answer with JSON only, every value written in English:\n'
                  '{"kind":"one of: ' + ", ".join(k["id"] for k in inp["kinds"]) + '","look":"one of: ' + ", ".join(inp["looks"].keys()) + '",'
-                 '"characters":[{"name":"ONE WORD NAME","look":"adult man, 35, short messy dark hair, scarred face, athletic build, worn black leather jacket, dark track pants"}],'
+                 '"characters":[{"name":"ONE WORD NAME","look":"adult woman, 28, long curly red hair, freckles, slim build, green raincoat, yellow boots"}],'
                  '"idea":"what the song is about and what the video shows, two sentences in English"}\n'
-                 "Use one to three characters. All characters are adults. Each look is a short English comma list like the example: "
-                 "gender, age, hair, face, build, clothes with colors.")
+                 "Use one to three characters. All characters are adults. Each look is a short English comma list in that format "
+                 "(gender, age, hair, face, build, clothes with colors). The example only shows the format: invent people that fit THIS song, never copy it.")
     return "\n".join(parts)
 
 
@@ -772,6 +780,55 @@ def op_proyectos(inp):
                 out.append({"pid": pid, "size": os.path.getsize(fin), "t": int(os.path.getmtime(fin)),
                             "idea": str((est.get("concept") or {}).get("idea") or "")[:160], "clips": (est.get("final") or {}).get("clips")})
     return {"proyectos": sorted(out, key=lambda x: -x["t"])}
+
+
+# ------------------------------------------------------------------ traducir y mejorar lo que escribe el usuario
+_P_TRADUCE = ("Translate this image description into English for an image generator. Keep every detail, add nothing, do not comment. "
+              "Output only the English text.\n\n")
+_P_MEJORA = {
+    "tags": ("Turn this idea into a professional prompt for an image model that understands comma-separated tags. Write 18 to 30 English tags in this order: "
+             "subject and count, age and look, hair, face, body, clothes, pose and action, setting, lighting, camera angle and framing, mood. "
+             "Keep everything the idea says, invent only what is missing. Output only the tags separated by commas.\n\nIdea: "),
+    "nl": ("Turn this idea into a professional prompt for an image model: two or three English sentences covering subject and look, action, setting, "
+           "lighting, camera and lens, mood. Keep everything the idea says, invent only what is missing. Output only the prompt.\n\nIdea: "),
+}
+
+
+def _limpia(text):
+    t = re.sub(r"```\w*", "", str(text or "")).strip()
+    t = re.sub(r"^(?:here(?:'s| is)[^:\n]*:|translation:|prompt:|tags:)\s*", "", t, flags=re.I).strip()
+    t = t.split("\n\n")[0].strip() if len(t.split("\n\n")[0]) > 15 else t
+    return re.sub(r"\s+", " ", t).strip(" \"'`")
+
+
+def _prepara_texto(inp):
+    """Traduce al inglés (y, si se pide, mejora) el texto del usuario y lo coloca en el grafo."""
+    tx = inp["texto"]
+    es = str(tx.get("es") or "").strip()
+    neg_es = str(tx.get("neg") or "").strip()
+    en, neg_en = es, neg_es
+    try:
+        guia = _P_MEJORA.get(tx.get("modo") or "tags", _P_MEJORA["tags"]) if tx.get("mejorar") else _P_TRADUCE
+        got = _limpia(_llm_text(tx["llm"], guia + es, 400 if tx.get("mejorar") else 300))
+        if len(got) > 3 and not re.search(r"\b(?:i can(?:'|no)t|i cannot|i'm sorry|as an ai)\b", got, re.I):
+            en = got
+        if neg_es and _RX_ES.search(neg_es):
+            got = _limpia(_llm_text(tx["llm"], "Translate this list of unwanted things into short English tags separated by commas. Output only the tags.\n\n" + neg_es, 150))
+            if len(got) > 2:
+                neg_en = got
+    except Exception:
+        pass
+    stop = limites(es + " " + en, neg_es + " " + neg_en, bool(tx.get("has_ref")))
+    if stop:
+        return {"error": "limits", "detail": {"message": stop}}
+    sexual = explicito(es) or explicito(en)
+    wf = inp["workflow"]
+    for node in wf.values():
+        for k, v in list(node.get("inputs", {}).items()):
+            if isinstance(v, str) and "CALIMA_" in v:
+                v = v.replace("CALIMA_IMG", en + (", adult" if sexual else "")).replace("CALIMA_USRNEG", neg_en)
+                node["inputs"][k] = v.replace("CALIMA_NEG", "child, loli, shota, underage, toddler, kid" if sexual else "")
+    return {"en": en}
 # <<< DIRECTOR
 
 
@@ -820,7 +877,7 @@ def handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 5}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
