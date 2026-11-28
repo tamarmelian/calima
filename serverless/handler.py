@@ -636,6 +636,23 @@ def _memoria(inp, n=6):
     return "\n".join(out)
 
 
+_PIDE = [("cam", "travelling", r"travell?ing|tracking shot|seguimiento"), ("cam", "mano", r"c[aá]mara en mano|handheld"), ("cam", "orbita", r"[oó]rbita|orbit"),
+         ("cam", "dron", r"\bdron(?:e)?\b"), ("cam", "grua", r"gr[uú]a|crane"), ("cam", "barrido", r"barrido|whip pan"), ("cam", "vertigo", r"v[eé]rtigo|dolly zoom"),
+         ("cam", "zoom", r"zoom r[aá]pido|crash zoom"), ("cam", "fija", r"c[aá]mara fija|static camera|plano fijo"),
+         ("plano", "contrapicado", r"contrapicado|low angle"), ("plano", "picado", r"(?<!contra)picado|high angle"), ("plano", "aereo", r"a[eé]reo|aerial"),
+         ("plano", "subjetivo", r"subjetiv|point of view|\bpov\b"), ("plano", "detalle", r"plano detalle|extreme close"), ("plano", "primer", r"primer(?:os)? planos?|close-?ups?"),
+         ("plano", "general", r"plano general|wide shot|establishing"), ("plano", "holandes", r"holand[eé]s|dutch angle")]
+
+
+def _pedidos_camara(notas, voc):
+    """Planos y movimientos que el artista nombra en sus notas (en español o inglés)."""
+    out = []
+    for clave, valor, rx in _PIDE:
+        if valor in (voc["planos"] if clave == "plano" else voc["camaras"]) and re.search(rx, notas, re.I):
+            out.append((clave, valor))
+    return out
+
+
 def _cantado(segs, t1, t2):
     """Parte del tramo [t1, t2] en la que se canta, según los tiempos de la letra (0 a 1)."""
     if not segs or t2 <= t1:
@@ -643,7 +660,7 @@ def _cantado(segs, t1, t2):
     return min(1.0, sum(max(0.0, min(float(s["b"]), t2) - max(float(s["a"]), t1)) for s in segs) / (t2 - t1))
 
 
-def _p_concepto(inp, lyrics):
+def _p_concepto(inp, lyrics, n_planos=12):
     parts = [_LIBRE + "You are directing a music video. Read the song (it may be in Spanish) and decide the concept of its video. ANSWER IN ENGLISH ONLY.\n"]
     if _memoria(inp):
         parts.append(_memoria(inp))
@@ -660,9 +677,11 @@ def _p_concepto(inp, lyrics):
                  '"palette":"teal shadows and warm orange practical lights, soft haze",'
                  '"idea":"what the song is about and what the video shows, two sentences in English"}\n'
                  "This is the production bible: it is pasted word for word into every shot so people, places and objects stay identical, so be precise and concrete. "
-                 "Use one to three characters, two to four places and zero to three props. All characters are adults. Each character look is an English comma list in that format "
+                 "Use %s, %s and zero to two props. All characters are adults. Each character look is an English comma list in that format "
                  "(gender, age, hair, eye color, face, skin, build, one distinctive mark, exact clothes with colors) and never changes during the video. "
-                 "The examples only show the format: invent people, places and objects that fit THIS song, never copy them.")
+                 "The examples only show the format: invent people, places and objects that fit THIS song, never copy them."
+                 % (("one character" if n_planos <= 4 else "one or two characters" if n_planos <= 12 else "one to three characters"),
+                    ("one place" if n_planos <= 4 else "two places" if n_planos <= 10 else "two to four places")))
     return "\n".join(parts)
 
 
@@ -817,7 +836,7 @@ def op_director(inp, avisa=lambda d: None):
              "chars": [x for x in inp.get("chars") or [] if (x.get("look") or "").strip()]}
         if not c["idea"].strip() or c["kind"] not in kinds or c["look"] not in inp["looks"] or not c["chars"] or not c["places"]:
             paso("concepto", "Pensando de qué va el videoclip")
-            r = _llm_json(inp["llm"], _p_concepto(inp, lyrics), 700)
+            r = _llm_json(inp["llm"], _p_concepto(inp, lyrics, total), 900)
             if not c["idea"].strip():
                 c["idea"] = str(r.get("idea") or "")
                 if c["idea"]:      # la idea se enseña en la app: en español
@@ -883,6 +902,11 @@ def op_director(inp, avisa=lambda d: None):
                               "plano": pl if pl in voc["planos"] else "", "cam": cm if cm in voc["camaras"] else "",
                               "place": next((x["id"] for x in c.get("places") or [] if x["id"].lower() == str(s.get("place") or "").strip().lower()), ""),
                               "seed": int.from_bytes(os.urandom(5), "little"), "state": "new"})
+        pedidos = _pedidos_camara(inp.get("notes") or "", voc)
+        libres = [x for x in shots if x["act"] != "sing"] or shots
+        for k, (clave, valor) in enumerate(pedidos):     # lo que el artista pidió con nombre propio se cumple sí o sí
+            if not any(x.get(clave) == valor for x in shots):
+                libres[(k * 2 + 1) % len(libres)][clave] = valor
         if audio and puede_voz and labios == "si":      # pedido expresamente: que al menos uno de cada tres planos con voz cante
             con_voz = [s for s in shots if s["cov"] >= 0.4]
             if con_voz and sum(1 for s in con_voz if s["act"] == "sing") * 3 < len(con_voz):
