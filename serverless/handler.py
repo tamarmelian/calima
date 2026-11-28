@@ -528,8 +528,9 @@ def _p_concepto(inp, lyrics):
     parts.append("Lyrics:\n" + (lyrics or "instrumental, no lyrics")[:2500] + "\n")
     parts.append('Answer with JSON only:\n{"idea":"what the song is about and what the video shows, two sentences, in Spanish",'
                  '"kind":"one of: ' + ", ".join(k["id"] for k in inp["kinds"]) + '","look":"one of: ' + ", ".join(inp["looks"].keys()) + '",'
-                 '"characters":[{"name":"short name","look":"English description: adult, gender, age, hair, face, build, clothes, colors"}]}\n'
-                 "Use one to three characters. All characters are adults.")
+                 '"characters":[{"name":"ONE WORD NAME","look":"adult man, 35, short messy dark hair, scarred face, athletic build, worn black leather jacket, dark track pants"}]}\n'
+                 "Use one to three characters. All characters are adults. The look MUST be written in English as a short comma list like the example "
+                 "(gender, age, hair, face, build, clothes with colors), whatever the language of the song.")
     return "\n".join(parts)
 
 
@@ -552,24 +553,32 @@ def _p_planos(c, frm, count, total, sung, notes, antes):
                  '- "motion": what moves during the 5 seconds and one camera move (slow push in, pan left, orbit, handheld, static...).\n'
                  "- Vary framing between shots: wide, medium, close-up, detail. Keep places and characters consistent along the video.\n"
                  "- The story advances from shot to shot and follows the lyrics; never repeat the same picture.\n"
+                 "- Name characters exactly as listed above. One simple picture per shot: no split screens, no reflections of other people, no merging bodies, no visual metaphors that need text.\n"
                  "- All characters are adults.\n\n"
                  'Answer with JSON only:\n{"shots":[{"image":"...","motion":"..."}]}\nwith exactly %d shots.' % count)
     return "\n".join(parts)
 
 
+_RX_ES = re.compile(r"\b(?:años|cabello|pelo|rostro|cara|ojos|cuerpo|viste|lleva|chaqueta|pantalon(?:es)?|camiseta|camisa|vestido|adult[oa]|masculin[oa]|femenin[oa]|hombre|mujer|con|de|y)\b", re.I)
+
+
 def _personajes_en_ingles(tpl, chars):
     """Deja el aspecto de cada personaje como una lista corta en inglés, que es lo que entienden los modelos de imagen."""
-    if not chars:
+    if not chars or not any(_RX_ES.search(c.get("look") or "") for c in chars):
         return chars
-    prompt = ("Rewrite each character description as a compact English tag list for an image generator (max 25 words each): "
-              "adult, gender, age, hair, face, build, clothes with colors. Translate if needed. Keep the names.\n\n"
+    prompt = ("Translate each character description into ENGLISH and compress it to a comma list for an image generator (max 25 words each), "
+              "like: adult man, 35, short messy dark hair, scarred face, athletic build, worn black leather jacket, dark track pants. "
+              "No Spanish words may remain. Keep the names unchanged.\n\n"
               + "\n".join("- %s: %s" % (c.get("name") or "Character", c["look"]) for c in chars)
               + '\n\nAnswer with JSON only:\n{"characters":[{"name":"...","look":"..."}]}')
     try:
-        got = _llm_json(tpl, prompt, 500).get("characters") or []
-        for c, g in zip(chars, got):
-            if isinstance(g, dict) and str(g.get("look") or "").strip():
-                c["look"] = str(g["look"]).strip()
+        for _ in range(2):
+            got = _llm_json(tpl, prompt, 500).get("characters") or []
+            for c, g in zip(chars, got):
+                if isinstance(g, dict) and str(g.get("look") or "").strip():
+                    c["look"] = str(g["look"]).strip()
+            if not any(_RX_ES.search(c["look"]) for c in chars):
+                break
     except Exception:
         pass
     return chars
@@ -578,7 +587,7 @@ def _personajes_en_ingles(tpl, chars):
 def _con_aspecto(text, chars):
     """Cambia la primera mención de cada personaje por su aspecto completo, para que salga igual en todos los planos."""
     for c in chars:
-        nombre = (c.get("name") or "").strip()
+        nombre = re.sub(r"^(?:the|el|la|los|las)\s+", "", (c.get("name") or "").strip(), flags=re.I)
         if len(nombre) < 2 or not (c.get("look") or "").strip():
             continue
         rx = re.compile(r"(?:\b(?:the|el|la)\s+)?\b" + re.escape(nombre) + r"\b(?:'s)?", re.I)
