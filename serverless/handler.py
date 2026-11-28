@@ -535,12 +535,71 @@ def op_montar(inp):
     return fin
 
 
+def _voz(pid, audio):
+    """Separa la voz de la música con Demucs. Devuelve el nombre del archivo con la voz sola, o el original si no se puede."""
+    nombre = "voz-" + re.sub(r"\.\w+$", "", str(audio)) + ".wav"
+    src, dst = _pfile(pid, audio), _pfile(pid, nombre)
+    if os.path.isfile(dst) and os.path.getsize(dst) > 1000 and os.path.getmtime(dst) >= os.path.getmtime(src):
+        return nombre
+    libs = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs")
+    if not os.path.isdir(os.path.join(libs, "demucs")):
+        return audio
+    try:
+        try:
+            rq("/free", {"unload_models": True, "free_memory": True})   # deja sitio en la gráfica
+        except Exception:
+            pass
+        if libs not in sys.path:
+            sys.path.append(libs)           # al final: que nunca tape las librerías de la imagen
+        os.environ.setdefault("TORCH_HOME", os.path.join(os.path.dirname(PROJ.rstrip("/")), "calima_modelos", "demucs"))
+        import numpy as np
+        import torch
+        from demucs.apply import apply_model
+        from demucs.pretrained import get_model
+        raw = subprocess.run([_ffmpeg(), "-loglevel", "error", "-i", src, "-ac", "2", "-ar", "44100", "-f", "f32le", "-"], capture_output=True, timeout=300).stdout
+        wav = torch.from_numpy(np.frombuffer(raw, np.float32).copy()).view(-1, 2).t()
+        if wav.shape[1] < 44100:
+            return audio
+        ref = wav.mean(0)
+        mu, sd = ref.mean(), ref.std() + 1e-8
+        modelo = get_model("htdemucs")
+        modelo.eval()
+        cuda = torch.cuda.is_available()
+        try:
+            with torch.no_grad():
+                out = apply_model(modelo, ((wav - mu) / sd)[None], device="cuda" if cuda else "cpu", split=True, overlap=0.25, progress=False)[0]
+            voz = (out[modelo.sources.index("vocals")] * sd + mu).clamp(-1, 1).cpu()
+        finally:
+            del modelo
+            if cuda:
+                torch.cuda.empty_cache()
+        res = subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-f", "f32le", "-ar", "44100", "-ac", "2", "-i", "-", "-c:a", "pcm_s16le", dst + ".tmp.wav"],
+                             input=voz.t().contiguous().numpy().tobytes(), capture_output=True, timeout=300)
+        if res.returncode != 0 or not os.path.isfile(dst + ".tmp.wav"):
+            return audio
+        os.replace(dst + ".tmp.wav", dst)
+        return nombre
+    except Exception:
+        return audio
+
+
+def op_voz(inp):
+    """Deja en el proyecto la voz separada de la música y dice si lo consiguió."""
+    t0 = time.time()
+    if not os.path.isfile(_pfile(inp["pid"], inp["name"])):
+        return {"error": "missing", "detail": {"message": "La canción no está subida"}}
+    nombre = _voz(inp["pid"], inp["name"])
+    return {"name": nombre, "separada": nombre != inp["name"], "size": os.path.getsize(_pfile(inp["pid"], nombre)), "seconds": round(time.time() - t0, 1)}
+
+
 def op_letra(inp):
     """Transcribe la canción con Whisper. Devuelve el texto y las frases con su segundo de inicio y fin."""
     t0 = time.time()
     path = _pfile(inp["pid"], inp["name"])
     if not os.path.isfile(path):
         return {"error": "missing", "detail": {"message": "La canción no está subida"}}
+    sola = _voz(inp["pid"], inp["name"]) if inp.get("voces", True) else inp["name"]     # sin la música encima se entiende mejor y los tiempos salen más finos
+    path = _pfile(inp["pid"], sola)
     try:
         rq("/free", {"unload_models": True, "free_memory": True})   # deja sitio en la gráfica
     except Exception:
@@ -592,7 +651,7 @@ def op_letra(inp):
                 a = float(a or 0)
                 b = float(b if b is not None else a + 4)
                 segs.append({"start": round(a, 2), "end": round(min(b, a + max(4.0, len(text.split()) * 0.9)), 2), "text": text})
-    return {"text": str(res.get("text") or "").strip(), "segments": segs, "seconds": round(time.time() - t0, 1)}
+    return {"text": str(res.get("text") or "").strip(), "segments": segs, "voz": sola != inp["name"], "seconds": round(time.time() - t0, 1)}
 
 
 # >>> DIRECTOR (generado por build_handler.py)
@@ -999,6 +1058,14 @@ def _hoja(pid, nombres, salida="hoja.jpg"):
         return ""
 
 
+def _autoref(pid, clip, personaje):
+    """El primer fotograma de un plano pasa a ser la imagen de referencia del personaje."""
+    out = _pfile(pid, "autoref.jpg")
+    res = subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-i", clip, "-frames:v", "1", "-q:v", "2", out], capture_output=True, timeout=60)
+    if res.returncode == 0 and os.path.isfile(out) and os.path.getsize(out) > 2000:
+        personaje["ref"], personaje["auto"] = "autoref.jpg", True
+
+
 def op_portada(inp):
     """Portada cuadrada de 3000 px sacada de un plano del videoclip (para las tiendas de música)."""
     pid = inp["pid"]
@@ -1057,7 +1124,7 @@ def op_director(inp, avisa=lambda d: None):
     segs = inp.get("segs") or est.get("segs") or []
     if audio and not lyrics.strip():
         paso("letra", "Sacando la letra de la canción")
-        res = op_letra({"pid": pid, "name": audio})
+        res = op_letra({"pid": pid, "name": audio, "voces": inp.get("voces", True)})
         if not res.get("error"):
             segs = [{"a": s["start"], "b": s["end"], "t": s["text"]} for s in res.get("segments") or []]
             lyrics = "\n".join(s["t"] for s in segs) or res.get("text") or ""
@@ -1154,10 +1221,35 @@ def op_director(inp, avisa=lambda d: None):
     # 4. planos
     look_en = inp["looks"].get(c["look"], "")
     has_ref = bool(inp.get("has_ref"))
-    for i, s in enumerate(est["shots"]):
+    # Mismo protagonista sin que el artista dé imagen: el primer plano bueno del personaje se rueda antes y su primer fotograma
+    # pasa a ser la referencia de la que los demás planos copian cara y ropa.
+    orden = list(range(len(est["shots"])))
+    prota = c["chars"][0] if c.get("chars") else None
+    auto_ref = bool(inp.get("auto_ref")) and isinstance(inp.get("plano_ref"), dict) and prota is not None and not has_ref and not any(x.get("ref") for x in c["chars"])
+    semilla_ref = -1
+    if auto_ref:
+        nom = re.sub(r"^(?:the|el|la)\s+", "", (prota.get("name") or "").strip(), flags=re.I)
+
+        def vale(x):
+            sale = bool(nom) and re.search(r"\b" + re.escape(nom) + r"\b", x["image"], re.I)
+            if (x.get("act") or "") == "sing" or (x.get("plano") == "primer" and (sale or len(c["chars"]) == 1)):
+                return 3
+            if x.get("plano") == "medio" and sale:
+                return 2
+            return 1 if sale and not x.get("plano") and (x.get("act") or "none") == "none" else 0
+        mejor = max(orden, key=lambda k: (vale(est["shots"][k]), -k))
+        if vale(est["shots"][mejor]) > 0:
+            semilla_ref = mejor
+            orden.remove(mejor)
+            orden.insert(0, mejor)
+    for i in orden:
+        s = est["shots"][i]
         dst = _pfile(pid, name(i))
         if os.path.isfile(dst) and os.path.getsize(dst) > 0:
             s["state"] = "done"
+            if i == semilla_ref and not prota.get("ref"):
+                _autoref(pid, dst, prota)
+                _estado_write(pid, est)
             continue
         if s.get("state") == "blocked":
             continue
@@ -1214,7 +1306,8 @@ def op_director(inp, avisa=lambda d: None):
                         node["inputs"][k] = s["seed"] % (2 ** 40)
             return run_prompt({"workflow": wf, "timeout": 1800, "save": {"pid": pid, "name": name(i)}, "solo_guardar": True, "audio_clips": cortes, "copias": copias})
         out = {}
-        corte_voz = [{"pid": pid, "name": audio, "start": start + i * shot_len, "duration": shot_len, "as": tag + ".wav"}] if canta else []
+        # los labios se mueven mejor oyendo solo la voz; la canción entera se pone luego en el montaje
+        corte_voz = [{"pid": pid, "name": _voz(pid, audio) if inp.get("voces", True) else audio, "start": start + i * shot_len, "duration": shot_len, "as": tag + ".wav"}] if canta else []
         tpl_ref = inp.get("plano_voz_ref" if canta else "plano_ref")
         if con_ref and isinstance(tpl_ref, dict) and not s.get("sin_ref"):
             out = lanza(tpl_ref, corte_voz, con_ref)
@@ -1242,6 +1335,8 @@ def op_director(inp, avisa=lambda d: None):
         if out.get("saved"):
             s["state"], s["secs"] = "done", out.get("seconds")
             s.pop("note", None)
+            if i == semilla_ref and not prota.get("ref"):
+                _autoref(pid, dst, prota)
         else:
             s["state"], s["note"] = "error", json.dumps(out.get("detail") or "sin clip", ensure_ascii=False)[:300]
         _estado_write(pid, est)
@@ -1534,7 +1629,7 @@ def op_modelos(inp):
     return {"files": sorted(out, key=lambda x: x["path"])}
 
 
-OPS = {"portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra}
+OPS = {"voz": op_voz, "portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra}
 
 
 def handler(job):
@@ -1552,7 +1647,7 @@ def handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 10}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 11, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
