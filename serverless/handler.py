@@ -429,6 +429,16 @@ def op_montar(inp):
     if editado:
         inp = dict(inp, recorta=True)
     trans = _TRANS.get(str(inp.get("trans") or ""), None)
+    tam = set()
+    for p in dict.fromkeys(clips):
+        m = re.search(r"Video:.*?\b(\d{3,4})x(\d{3,4})\b", subprocess.run([_ffmpeg(), "-i", p], capture_output=True, text=True, timeout=30).stderr or "")
+        if m:
+            tam.add((int(m.group(1)), int(m.group(2))))
+    igual = ""
+    if len(tam) > 1:                            # planos de motores distintos: todos al tamaño del mayor, recortando lo que sobre
+        gw, gh = max(tam, key=lambda t: t[0] * t[1])
+        igual = "scale=%d:%d:force_original_aspect_ratio=increase:flags=lanczos,crop=%d:%d," % (gw, gh, gw, gh)
+        inp = dict(inp, recorta=True)
     lst = os.path.join(folder, "lista.txt")
     cmd = [_ffmpeg(), "-y", "-loglevel", "error"]
     grafo = []
@@ -436,7 +446,7 @@ def op_montar(inp):
         d = max(0.2, min(1.0, float(inp.get("trans_dur", 0.45))))
         for i, p in enumerate(clips):
             cmd += ["-i", p]
-            grafo.append("[%d:v]fps=%d,setsar=1,format=yuv420p,settb=AVTB,tpad=stop_mode=clone:stop_duration=%.3f,trim=start=%.4f:duration=%.4f,setpts=PTS-STARTPTS[c%d]" % (i, fps_out, d + 1, inis[i], durs[i] + d, i))
+            grafo.append("[%d:v]%sfps=%d,setsar=1,format=yuv420p,settb=AVTB,tpad=stop_mode=clone:stop_duration=%.3f,trim=start=%.4f:duration=%.4f,setpts=PTS-STARTPTS[c%d]" % (i, igual, fps_out, d + 1, inis[i], durs[i] + d, i))
         prev = "c0"
         for i in range(1, len(clips)):
             grafo.append("[%s][c%d]xfade=transition=%s:duration=%.3f:offset=%.4f[x%d]" % (prev, i, trans[(i - 1) % len(trans)], d, sum(durs[:i]), i))
@@ -445,7 +455,7 @@ def op_montar(inp):
     elif inp.get("recorta") and len(clips) <= 170:       # corte seco, pero cada plano recortado a su duración exacta (cortes al compás)
         for i, p in enumerate(clips):
             cmd += ["-i", p]
-            grafo.append("[%d:v]fps=%d,setsar=1,format=yuv420p,settb=AVTB,tpad=stop_mode=clone:stop_duration=1,trim=start=%.4f:duration=%.4f,setpts=PTS-STARTPTS[c%d]" % (i, fps_out, inis[i], durs[i], i))
+            grafo.append("[%d:v]%sfps=%d,setsar=1,format=yuv420p,settb=AVTB,tpad=stop_mode=clone:stop_duration=1,trim=start=%.4f:duration=%.4f,setpts=PTS-STARTPTS[c%d]" % (i, igual, fps_out, inis[i], durs[i], i))
         grafo.append("".join("[c%d]" % i for i in range(len(clips))) + "concat=n=%d:v=1:a=0[cc]" % len(clips))
         base, n_in = "[cc]", len(clips)
     else:
@@ -1549,7 +1559,7 @@ def op_director(inp, avisa=lambda d: None):
             tpl_ref = inp.get("plano_voz_ref" if canta else "plano_ref")
             if con_ref and isinstance(tpl_ref, dict) and not s.get("sin_ref") and not out.get("saved"):
                 out = lanza(tpl_ref, corte_voz, con_ref)
-                motor = "Qwen Edit + " + ("Wan S2V" if canta else "Wan 2.2")
+                motor = "Qwen Edit + " + ("Wan S2V" if canta else str(inp.get("motor") or "Wan 2.2"))
                 if not out.get("saved"):                # si la referencia falla, el plano sale por el camino normal
                     s["sin_ref"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
             baila = act == "dance" and audio and not s.get("sin_baile")
@@ -1573,7 +1583,7 @@ def op_director(inp, avisa=lambda d: None):
                     s["sin_voz"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
             if not out.get("saved"):
                 out = lanza(inp["plano"], [])
-                motor = "Wan 2.2"
+                motor = str(inp.get("motor") or "Wan 2.2")
             if out.get("saved"):
                 s["motor"] = motor
                 s["state"], s["secs"] = "done", out.get("seconds")
@@ -1984,7 +1994,7 @@ def handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 15, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 16, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
