@@ -870,7 +870,10 @@ def op_director(inp, avisa=lambda d: None):
             paso("pausa", "Sigo en otra tanda")
             return {"continuar": True, "estado": est, "seconds": round(time.time() - t0, 1)}
         sexual = explicito(s["image"])
-        image = _con_aspecto(s["image"], c["chars"]) + (", adult" if sexual else "")
+        base = s["image"]
+        if (s.get("act") or "") == "sing" and not re.search(r"facing the camera|to the camera|looking at the camera|looks into the camera", base, re.I):
+            base = "Front view, medium close-up of %s facing the camera and singing, face and open mouth clearly visible. %s" % (cantante or "the singer", base)
+        image = _con_aspecto(base, c["chars"]) + (", adult" if sexual else "")
         solo_adultos = "child, loli, shota, underage, toddler, kid" if sexual else ""
         act = s.get("act") or "none"
         extra = {"sing": "the person sings the song to the camera with clear, accurate lip movements and an expressive face",
