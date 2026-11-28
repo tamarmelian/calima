@@ -519,25 +519,36 @@ def _llm_json(tpl, prompt, max_len):
     raise RuntimeError("El modelo de texto no devolvió un guion válido (%s)" % last)
 
 
+def _llm_text(tpl, prompt, max_len):
+    wf = json.loads(json.dumps(tpl))
+    for node in wf.values():
+        if node.get("class_type") == "TextGenerate":
+            node["inputs"].update({"prompt": prompt, "max_length": max_len,
+                                   "sampling_mode.seed": int.from_bytes(os.urandom(4), "little") >> 1})
+    out = run_prompt({"workflow": wf, "timeout": 600})
+    return "\n".join(out.get("text") or []).strip()
+
+
 def _p_concepto(inp, lyrics):
-    parts = ["You are a music video director. Read the song and decide the concept of its video.\n"]
+    parts = ["You are a music video director. Read the song (it may be in Spanish) and decide the concept of its video. ANSWER IN ENGLISH ONLY.\n"]
     if (inp.get("idea") or "").strip():
         parts.append("What the artist wants: " + inp["idea"].strip())
     if (inp.get("notes") or "").strip():
         parts.append("Artist notes: " + inp["notes"].strip())
     parts.append("Lyrics:\n" + (lyrics or "instrumental, no lyrics")[:2500] + "\n")
-    parts.append('Answer with JSON only:\n{"idea":"what the song is about and what the video shows, two sentences, in Spanish",'
-                 '"kind":"one of: ' + ", ".join(k["id"] for k in inp["kinds"]) + '","look":"one of: ' + ", ".join(inp["looks"].keys()) + '",'
-                 '"characters":[{"name":"ONE WORD NAME","look":"adult man, 35, short messy dark hair, scarred face, athletic build, worn black leather jacket, dark track pants"}]}\n'
-                 "Use one to three characters. All characters are adults. The look MUST be written in English as a short comma list like the example "
-                 "(gender, age, hair, face, build, clothes with colors), whatever the language of the song.")
+    parts.append('Answer with JSON only, every value written in English:\n'
+                 '{"kind":"one of: ' + ", ".join(k["id"] for k in inp["kinds"]) + '","look":"one of: ' + ", ".join(inp["looks"].keys()) + '",'
+                 '"characters":[{"name":"ONE WORD NAME","look":"adult man, 35, short messy dark hair, scarred face, athletic build, worn black leather jacket, dark track pants"}],'
+                 '"idea":"what the song is about and what the video shows, two sentences in English"}\n'
+                 "Use one to three characters. All characters are adults. Each look is a short English comma list like the example: "
+                 "gender, age, hair, face, build, clothes with colors.")
     return "\n".join(parts)
 
 
 def _p_planos(c, frm, count, total, sung, notes, antes):
     cast = "\n".join("- %s: %s" % (ch.get("name") or "Character", ch["look"].strip()) for ch in c["chars"] if (ch.get("look") or "").strip())
     parts = ["You are a music video director. Plan shots %d to %d of a %d-shot music video. Every shot lasts 5 seconds.\n" % (frm + 1, frm + count, total),
-             "Song: " + (c["idea"].strip() or "no description given"),
+             "Song: " + ((c.get("idea_en") or c["idea"]).strip() or "no description given"),
              "Video type: %s (%s)" % (c["kind_name"], c["kind_hint"]),
              "Visual style: " + c["look"]]
     if cast:
@@ -650,6 +661,14 @@ def op_director(inp, avisa=lambda d: None):
             r = _llm_json(inp["llm"], _p_concepto(inp, lyrics), 700)
             if not c["idea"].strip():
                 c["idea"] = str(r.get("idea") or "")
+                if c["idea"]:      # la idea se enseña en la app: en español
+                    try:
+                        es = _llm_text(inp["llm"], "Translate to Spanish. Output only the translation, nothing else:\n\n" + c["idea"], 300)
+                        es = re.sub(r"^[\"'`\s]+|[\"'`\s]+$", "", es.split("\n\n")[0])
+                        if 20 < len(es) < 600:
+                            c["idea_en"], c["idea"] = c["idea"], es
+                    except Exception:
+                        pass
             if c["kind"] not in kinds:
                 c["kind"] = r.get("kind") if r.get("kind") in kinds else inp["kinds"][0]["id"]
             if c["look"] not in inp["looks"]:
