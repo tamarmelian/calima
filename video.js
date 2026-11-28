@@ -1167,13 +1167,64 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     return new Blob(parts, { type: 'video/mp4' });
   }
 
-  async function assemble() {
-    const shots = D.shots.map((s, i) => (s.state === 'done' ? clipName(i, D.ver) : null)).filter(Boolean);
+  // ------------------------------------------------------------------ editor: línea de tiempo con los planos ya hechos
+  /** Reordenar, recortar, repetir o quitar planos y poner rótulos. No se genera nada: solo se vuelve a montar. */
+  function editor() {
+    const base = () => D.shots.map((x, i) => (x.state === 'done' ? { i, ini: 0, dur: 0, on: true } : null)).filter(Boolean);
+    if (!D.edit?.items?.length || D.edit.ver !== D.ver) D.edit = { ver: D.ver, items: base(), titulos: [] };
+    const E = D.edit;
+    const largo = (it) => Math.max(0.4, Math.min(tramo() - it.ini, it.dur || tramo()));
+    ctx.sheet('Editor', (sh) => {
+      const pinta = () => {
+        save();
+        let t = 0;
+        const total = E.items.filter((x) => x.on).reduce((a, x) => a + largo(x), 0);
+        const mueve = (k, d) => { const j = k + d; if (j < 0 || j >= E.items.length) return; [E.items[k], E.items[j]] = [E.items[j], E.items[k]]; pinta(); };
+        sh.body.replaceChildren(
+          h('p.note', `Línea de tiempo: ${fmtTime(total)} con ${E.items.filter((x) => x.on).length} planos. Aquí no se gasta gráfica en generar: mueves, recortas y montas. Ojo: un plano que canta, si lo cambias de sitio, deja de ir con la voz.`),
+          E.items.map((it, k) => {
+            const sx = D.shots[it.i] || {};
+            const ini = t; if (it.on) t += largo(it);
+            return h('div', { style: { borderTop: '1px solid var(--linea)', padding: '8px 0', opacity: it.on ? 1 : 0.45 } },
+              h('div.row', h('span', `${it.on ? fmtTime(ini) : 'fuera'} · plano ${it.i + 1}${sx.act === 'sing' ? ' · canta' : ''}`, h('small', (sx.image || '').slice(0, 80))),
+                h('div', { style: { display: 'flex', gap: '6px' } },
+                  h('button.link', { 'aria-label': 'Subir', onclick: () => mueve(k, -1) }, '▲'), h('button.link', { 'aria-label': 'Bajar', onclick: () => mueve(k, 1) }, '▼'))),
+              h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' } },
+                h('select', { 'aria-label': 'Empieza en', onchange: (e) => { it.ini = Number(e.target.value); pinta(); } }, [0, 0.5, 1, 1.5, 2, 3].map((v) => h('option', { value: v, selected: v === it.ini }, v ? `desde ${v} s` : 'desde el principio'))),
+                h('select', { 'aria-label': 'Dura', onchange: (e) => { it.dur = Number(e.target.value); pinta(); } }, [0, 4, 3, 2.5, 2, 1.5, 1, 0.5].map((v) => h('option', { value: v, selected: v === it.dur }, v ? `dura ${v} s` : 'hasta el final'))),
+                h('button.link', { onclick: () => { E.items.splice(k + 1, 0, { ...it }); pinta(); } }, 'Repetir'),
+                h('button.link.warn', { onclick: () => { it.on = !it.on; pinta(); } }, it.on ? 'Quitar' : 'Poner')));
+          }),
+          h('h3', 'Rótulos'),
+          E.titulos.map((x, k) => h('div', { style: { padding: '6px 0' } },
+            h('input.inp', { type: 'text', value: x.t, placeholder: 'Texto en pantalla', 'aria-label': 'Texto', oninput: (e) => { x.t = e.target.value; save(); } }),
+            h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
+              h('span', 'del'), h('input', { type: 'number', min: 0, step: 0.5, value: x.a, style: { width: '70px' }, 'aria-label': 'Entra en el segundo', oninput: (e) => { x.a = Number(e.target.value) || 0; save(); } }),
+              h('span', 'al'), h('input', { type: 'number', min: 0, step: 0.5, value: x.b, style: { width: '70px' }, 'aria-label': 'Sale en el segundo', oninput: (e) => { x.b = Number(e.target.value) || 0; save(); } }),
+              h('select', { 'aria-label': 'Posición', onchange: (e) => { x.pos = e.target.value; save(); } }, [['abajo', 'Abajo'], ['centro', 'Centro'], ['arriba', 'Arriba']].map(([v, n]) => h('option', { value: v, selected: v === x.pos }, n))),
+              h('button.link.warn', { onclick: () => { E.titulos.splice(k, 1); pinta(); } }, 'Quitar')))),
+          h('button.btn.ghost', { onclick: () => { E.titulos.push({ t: '', a: 0, b: 3, pos: 'abajo' }); pinta(); } }, 'Añadir rótulo'),
+          h('button.btn', { style: { background: 'var(--calima)' }, onclick: () => { sh.close(); assemble(true); } }, 'Montar con esta edición'),
+          h('button.btn.ghost', { onclick: () => { if (confirm('¿Volver al orden original y quitar recortes y rótulos?')) { D.edit = { ver: D.ver, items: base(), titulos: [] }; Object.assign(E, D.edit); pinta(); } } }, 'Deshacer toda la edición'));
+      };
+      pinta();
+    });
+  }
+
+  async function assemble(editado) {
+    let shots = D.shots.map((s, i) => (s.state === 'done' ? clipName(i, D.ver) : null)).filter(Boolean);
+    let durEd = 0; let titulos = [];
+    if (editado === true && D.edit?.items?.length) {
+      const its = D.edit.items.filter((x) => x.on && D.shots[x.i]?.state === 'done');
+      shots = its.map((x) => ({ name: clipName(x.i, D.ver), ...(x.ini ? { ini: x.ini } : {}), ...(x.dur ? { dur: x.dur } : {}) }));
+      durEd = its.reduce((a, x) => a + Math.max(0.4, Math.min(tramo() - x.ini, x.dur || tramo())), 0);
+      titulos = (D.edit.titulos || []).filter((x) => (x.t || '').trim());
+    }
     if (!shots.length) return toast('Todavía no hay ningún plano hecho.');
     try {
       if (D.song) await ensureSong();
       busy = 'Montando el videoclip…'; paint();
-      const out = await runJob({ op: 'montar', pid: D.id, shots, audio: D.song ? audioName() : null, start: D.beat?.start ?? D.start, duration: Math.min(duration(), shots.length * tramo()), fade: D.fade ? 0.6 : 0, out: 'final.mp4', ...montaje(), letra: D.segs || [] }, 90 * 60000);
+      const out = await runJob({ op: 'montar', pid: D.id, shots, audio: D.song ? audioName() : null, start: D.beat?.start ?? D.start, duration: durEd || Math.min(duration(), shots.length * tramo()), fade: D.fade ? 0.6 : 0, out: 'final.mp4', ...montaje(), letra: D.segs || [], titulos }, 90 * 60000);
       await fetchFinal(out);
       busy = ''; paint();
       return;
@@ -1413,7 +1464,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       hoja && !piloting ? [h('h3', 'Revisión antes de montar'),
         h('img', { src: hoja, alt: 'Un fotograma de cada plano, numerado', style: { width: '100%', borderRadius: '12px' } }),
         h('p.note', 'Un fotograma de cada plano. Si alguno no te cuadra, tócalo en la lista de «Planos» de abajo para verlo o sacar otra toma; el resto no se vuelve a generar.'),
-        h('button.btn', { disabled: working, style: { background: 'var(--calima)' }, onclick: assemble }, 'Montar el videoclip')] : null,
+        h('button.btn', { disabled: working, style: { background: 'var(--calima)' }, onclick: () => assemble() }, 'Montar el videoclip'), h('button.btn.ghost', { disabled: working, onclick: editor }, 'Abrir el editor')] : null,
       D.gasto ? h('p.note', `Gasto real de este proyecto hasta ahora: ${gasto(D.gasto)}.`) : null,
       h('h3', 'De qué va'),
       h('textarea.inp', { placeholder: 'De qué va la canción y qué quieres ver. Dos o tres frases.', value: D.idea, style: { minHeight: '90px' }, oninput: (e) => { D.idea = e.target.value; save(); } }),
@@ -1506,7 +1557,8 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         done === D.shots.length ? null : h('button.btn', { disabled: working || !wanFiles(), style: { background: 'var(--calima)' }, onclick: () => generate() }, done ? `Generar los ${D.shots.length - done} planos que faltan` : `Generar los ${D.shots.length} planos`),
         running ? h('button.btn.ghost', { onclick: () => { stopAll = true; toast('Paro cuando acaben los planos en marcha.'); } }, 'Parar') : null,
         h('p.note', `Hechos ${done} de ${D.shots.length}. Cada plano tarda unos minutos de gráfica; deja la app abierta mientras genera.`),
-        h('button.btn', { disabled: working || !done, onclick: assemble }, D.final ? 'Montar otra vez' : 'Montar el videoclip'),
+        h('button.btn', { disabled: working || !done, onclick: () => assemble() }, D.final ? 'Montar otra vez' : 'Montar el videoclip'),
+        h('button.btn', { disabled: working || !done, onclick: editor }, 'Editor: reordenar, recortar y rótulos'),
         D.final ? h('p.note', `Montado con ${D.final.clips} planos. Está en la galería.`) : null,
         h('h3', 'Planos'),
         D.shots.map((s, i) => h('button.row', { onclick: () => shotSheet(i) },
@@ -1547,6 +1599,26 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
   async function traer(p) {
     toast('Trayendo el vídeo del servidor…', 4000);
     await fetchFinal({ name: 'final.mp4', size: p.size, clips: p.clips, poster: p.mini }, p.pid, { name: p.pid, prompt: p.idea || (p.tipo === 'podcast' ? 'Podcast' : 'Videoclip') });
+    if (p.tipo !== 'podcast') adoptar(p.pid).catch(() => {});
+  }
+  /** Un videoclip hecho en el servidor pasa a ser un proyecto de este dispositivo: se puede abrir, editar y volver a montar. */
+  async function adoptar(pid) {
+    if (projs()[pid]) return;
+    const [e, l] = await Promise.all([runJob({ op: 'estado', pid }), runJob({ op: 'ls', pid })]);
+    const est = e.estado;
+    if (!est?.shots?.length) return;
+    const prev = D;
+    try {
+      D = Object.assign(blank(), { id: pid, ver: est.ver || 1, nombre: pid, asked: true, span: 'custom', beatOn: !!est.compas?.shot });
+      const song = (l.files || []).find((f) => /^cancion\./.test(f.name));
+      if (song) D.song = { name: song.name, size: song.size, duration: 0, uploaded: true };
+      applyEstado(est);
+      D.start = est.inicio ?? est.compas?.start ?? 0;
+      D.custom = Math.round(est.shots.length * tramo());
+      D.final = est.final ? { id: null, size: est.final.size, clips: est.final.clips } : null;
+      save();
+    } finally { D = prev; store.set('video', D); }
+    toast('Añadido a Proyectos: ábrelo desde ahí para editarlo.', 5000);
   }
   return { show, stored, servidor, servidorCache, traer };
 }
