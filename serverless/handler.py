@@ -987,7 +987,9 @@ def op_director(inp, avisa=lambda d: None):
         base = s["image"]
         if (s.get("act") or "") == "sing":
             base = "close-up portrait, head and shoulders, face focus, front view of %s looking at the viewer and singing with open mouth. %s" % (cantante or "the singer", base)
-        if voc["planos"].get(s.get("plano") or "") and (s.get("act") or "") != "sing":
+        if (s.get("act") or "") == "dance" and isinstance(inp.get("plano_baile"), dict):
+            base = "full body shot of %s standing, whole body visible from head to feet, facing the camera, ready to dance. %s" % (cantante or "the dancer", base)
+        elif voc["planos"].get(s.get("plano") or "") and (s.get("act") or "") != "sing":
             base = voc["planos"][s["plano"]] + ". " + base
         for x in c.get("props") or []:          # los objetos, siempre con su descripción exacta
             base = re.sub(r"\b(?:the\s+)?" + re.escape(x["id"]) + r"\b", lambda m: x["look"].strip().rstrip("."), base, count=1, flags=re.I)
@@ -1036,6 +1038,19 @@ def op_director(inp, avisa=lambda d: None):
             out = lanza(tpl_ref, corte_voz, con_ref)
             if not out.get("saved"):                # si la referencia falla, el plano sale por el camino normal
                 s["sin_ref"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
+        baila = act == "dance" and audio and not s.get("sin_baile")
+        tpl_baile = inp.get("plano_baile_ref") if (con_ref and isinstance(inp.get("plano_baile_ref"), dict)) else inp.get("plano_baile")
+        if baila and isinstance(tpl_baile, dict) and not out.get("saved"):
+            corte = [{"pid": pid, "name": audio, "start": start + i * shot_len, "duration": shot_len, "as": tag + ".wav"}]
+            out = lanza(tpl_baile, corte, con_ref if tpl_baile is inp.get("plano_baile_ref") else ())
+            if out.get("saved"):                    # el baile sale a 30 fps: lo dejo al ritmo y la duración del resto de planos
+                src_b = _pfile(pid, name(i))
+                res_b = subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-i", src_b, "-an", "-vf", "fps=16,tpad=stop_mode=clone:stop_duration=1", "-frames:v", str(int(round(shot_len * 16))),
+                                        "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p", src_b + ".b.mp4"], capture_output=True, text=True, timeout=300)
+                if res_b.returncode == 0:
+                    os.replace(src_b + ".b.mp4", src_b)
+            else:
+                s["sin_baile"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
         if canta and not out.get("saved"):
             out = lanza(inp["plano_voz"], corte_voz)
             if not out.get("saved"):            # si el modelo de labios falla, el plano sale igual sin cantar
