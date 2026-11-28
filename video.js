@@ -365,6 +365,7 @@ Use one to three characters. All characters are adults.`;
     if (!pid) { D.final = { id: item.id, size: blob.size, clips: fin.clips }; save(); }
     ctx.autosave([item]);
     toast(meta ? 'Vídeo listo en la galería.' : 'Videoclip listo en la galería.', 6000);
+    ctx.onGallery?.();
   }
 
   /** Sigue un trabajo del director hasta que acabe. Se puede cerrar la app: la gráfica sigue sola. */
@@ -561,6 +562,7 @@ User: ${texto.trim()}`;
   /** Videoclips montados que siguen en el volumen: se pueden traer a este dispositivo o borrar. */
   async function stored() {
     busy = 'Mirando qué hay en RunPod'; paint();
+    if (ctx.view() !== 'video') toast('Mirando qué hay en RunPod. Si la gráfica está parada tarda un par de minutos.', 6000);
     let list = [];
     try { list = (await runJob({ op: 'proyectos' })).proyectos || []; } catch (e) { toast(e.message || explain(e), 6000); }
     busy = ''; paint();
@@ -1035,5 +1037,5 @@ User: ${texto.trim()}`;
     paint();
   }
 
-  return { show };
+  return { show, stored };
 }

@@ -119,6 +119,7 @@ const video = initVideo({
   app, prepare, model, icoBtn, sheet: (t, b) => sheet(t, b),
   limits: (text, hasRef) => checkLimits({ positive: text, negative: '', hasRef }),
   memoria: () => memoriaEnvio(),
+  onGallery: () => { if (view === 'gallery') showGallery(); },
   download: async (id) => { const it = await itemsById([id]); if (!it.length) return false; await saveItems(it); return true; },
   view: () => view, setView: (v) => { view = v; }, showCreate: () => showCreate(),
   autosave: (items) => { if (S.autosave && !isIOS) saveItems(items).catch(() => {}); },
@@ -524,9 +525,12 @@ function showCreate() {
 
 // -------------------------------------------------------------------- galería
 let picked = null;
+let galFilter = 'todo';
 async function showGallery() {
   view = 'gallery';
-  const items = await gallery.all();
+  const todos = await gallery.all();
+  const items = todos.filter((i) => galFilter === 'todo' || (galFilter === 'video') === (i.kind === 'video'));
+  const cuenta = { todo: todos.length, imagen: todos.filter((i) => i.kind !== 'video').length, video: todos.filter((i) => i.kind === 'video').length };
   const sel = picked;
   const head = h('header.bar', icoBtn('back', 'Volver', () => { picked = null; showCreate(); }),
     h('h1', sel ? `${sel.size} elegidas` : 'Galería'),
@@ -537,8 +541,10 @@ async function showGallery() {
   }, it.thumb ? h('img', { src: blobUrl('t' + it.id, it.thumb), loading: 'lazy', alt: '' }) : h('span', it.kind === 'video' ? 'Vídeo' : ''))));
   const chosen = () => items.filter((i) => sel.has(i.id));
   app.replaceChildren(head, h('main',
+    h('div.chips', { style: { padding: '8px 16px 0', flexWrap: 'wrap', overflow: 'visible' } }, [['todo', 'Todo'], ['imagen', 'Imágenes'], ['video', 'Vídeos']].map(([k, t]) => h('button', { class: galFilter === k ? 'chip on' : 'chip', onclick: () => { galFilter = k; picked = null; showGallery(); } }, `${t} (${cuenta[k]})`)),
+      typeof video !== 'undefined' && video.stored ? h('button', { class: 'chip', onclick: () => video.stored() }, 'Traer vídeos de RunPod') : null),
     h('div.scroll', { style: { flex: 1 } }, items.length ? grid
-      : h('p.empty', 'Aún no hay imágenes.', h('br'), 'Las que generes se quedan aquí, en este dispositivo.')),
+      : h('p.empty', galFilter === 'video' ? 'Aún no hay vídeos en este dispositivo.' : 'Aún no hay nada aquí.', h('br'), 'Lo que generes se queda en este dispositivo. Los vídeos hechos en la gráfica se traen con «Traer vídeos de RunPod».')),
     sel && sel.size ? h('div.dock',
       h('button.btn', { onclick: async () => { await saveItems(chosen()); picked = null; showGallery(); } }, 'Guardar'),
       h('button.btn.ghost', { onclick: async () => { if (confirm(`¿Borrar ${sel.size} de la galería?`)) { await gallery.remove([...sel]); picked = null; showGallery(); } } }, 'Borrar')) : null));
