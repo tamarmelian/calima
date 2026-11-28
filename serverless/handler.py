@@ -1872,7 +1872,7 @@ def op_dictar(inp):
 # <<< DIRECTOR
 
 
-_CARPETAS = ("diffusion_models", "text_encoders", "vae", "clip_vision", "loras", "upscale_models", "frame_interpolation", "audio_encoders", "checkpoints")
+_CARPETAS = ("latent_upscale_models", "model_patches", "diffusion_models", "text_encoders", "vae", "clip_vision", "loras", "upscale_models", "frame_interpolation", "audio_encoders", "checkpoints")
 
 
 def op_bajar(inp):
@@ -1892,7 +1892,10 @@ def op_bajar(inp):
             tmp = dst + ".part"
             for _ in range(8):
                 ya = os.path.getsize(tmp) if os.path.isfile(tmp) else 0
-                req = urllib.request.Request(url, headers={"Range": "bytes=%d-" % ya, "User-Agent": "calima"})
+                cab = {"Range": "bytes=%d-" % ya, "User-Agent": "calima"}
+                if os.environ.get("HF_TOKEN"):      # repos con acceso restringido: el permiso es de la cuenta del artista, puesto por él en RunPod
+                    cab["Authorization"] = "Bearer " + os.environ["HF_TOKEN"].strip()
+                req = urllib.request.Request(url, headers=cab)
                 try:
                     with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "ab" if r.status == 206 else "wb") as fh:
                         shutil.copyfileobj(r, fh, 8 << 20)
@@ -1900,6 +1903,8 @@ def op_bajar(inp):
                 except urllib.error.HTTPError as exc:
                     if exc.code == 416:
                         break
+                    if exc.code in (401, 403):
+                        raise RuntimeError("Hugging Face pide permiso para este modelo: falta aceptar su licencia o poner HF_TOKEN")
                     time.sleep(3)
                 except Exception:
                     time.sleep(3)
@@ -1911,7 +1916,8 @@ def op_bajar(inp):
             fallos.append({"name": nombre, "error": str(exc)[:160]})
     for it in (inp.get("files") or [])[:12]:
         url, carpeta = str(it.get("url") or ""), str(it.get("dir") or "")
-        if not re.match(r"^https://huggingface\.co/(Comfy-Org|Kijai)/[\w.\-]+/resolve/main/[\w.\-/]+\.safetensors$", url) or carpeta not in _CARPETAS:
+        if not (re.match(r"^https://huggingface\.co/(Comfy-Org|Kijai|Lightricks)/[\w.\-]+/resolve/main/[\w.\-/]+\.safetensors$", url)
+                or re.match(r"^https://huggingface\.co/buckets/tamarmelian/[\w.\-]+/resolve/[\w.\-/]+\.safetensors$", url)) or carpeta not in _CARPETAS:
             fallos.append({"name": url[-60:], "error": "origen o carpeta no permitidos"})
             continue
         h = threading.Thread(target=baja, args=(url, carpeta), daemon=True)
