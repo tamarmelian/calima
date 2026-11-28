@@ -166,6 +166,8 @@ def run_prompt(inp):
                     for f in items:
                         if isinstance(f, dict) and str(f.get("filename", "")).lower().endswith(MEDIA):
                             files.append(f)
+        # los nodos que cargan vídeo o audio enseñan también su archivo de entrada: eso no es un resultado
+        files = [f for f in files if f.get("type", "output") != "input"]
         images, paths, total = [], [], 0
         for f in files:
             root = {"output": "output", "temp": "temp", "input": "input"}.get(f.get("type", "output"), "output")
