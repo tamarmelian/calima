@@ -661,7 +661,7 @@ def _p_concepto(inp, lyrics):
     return "\n".join(parts)
 
 
-def _p_planos(c, frm, count, total, sung, notes, antes, act=None, mem=""):
+def _p_planos(c, frm, count, total, sung, notes, antes, act=None, mem="", voc=None):
     cast = "\n".join("- %s: %s" % (ch.get("name") or "Character", ch["look"].strip()) for ch in c["chars"] if (ch.get("look") or "").strip())
     parts = [_LIBRE + "You are directing a music video. Plan shots %d to %d of a %d-shot music video. Every shot lasts 5 seconds.\n" % (frm + 1, frm + count, total),
              "Song: " + ((c.get("idea_en") or c["idea"]).strip() or "no description given"),
@@ -692,13 +692,22 @@ def _p_planos(c, frm, count, total, sung, notes, antes, act=None, mem=""):
         reglas_act = ('- "act" says what the performer does in the shot. "sing": %s sings the lyrics to the camera with visible lip sync; the image MUST be a medium shot or close-up of that one person, '
                       'face to the camera, mouth clearly visible, nobody else talking. Only allowed in shots marked with vocals. "dance": a full body shot of somebody dancing to the beat. "none": everything else.\n'
                       "- %s\n- %s\n- Vocals per shot: %s\n" % (quien, lab, bai, tramos or "unknown"))
+    voc = voc or {}
+    reglas_cam = ""
+    if voc.get("planos") and voc.get("camaras"):
+        campo = ',"shot":"id","cam":"id"' + campo
+        reglas_cam = ('- "shot" is the framing, one of these ids: ' + "; ".join("%s = %s" % (k, v) for k, v in voc["planos"].items()) + ".\n"
+                      '- "cam" is the camera movement, one of these ids: ' + "; ".join("%s = %s" % (k, v) for k, v in voc["camaras"].items()) + ".\n"
+                      "- Choose framing and movement like a film director: open scenes wide, go closer as emotion rises, move the camera with a purpose "
+                      "(push in for tension, pull back to reveal, orbit for a hero moment, handheld for chaos, static for calm). Do not repeat the same pair twice in a row. "
+                      "If the artist notes ask for specific shots or camera moves (in any language: travelling, plano secuencia, contrapicado, dron, primer plano...), obey them.\n")
     parts.append("\nRules:\n- Write everything in English, whatever the language of the song.\n"
                  '- "image": one detailed still frame: who is there with their full look, action, place, light, camera framing. No names, no text on screen.\n'
                  '- "motion": what moves during the 5 seconds and one camera move (slow push in, pan left, orbit, handheld, static...).\n'
                  "- Vary framing between shots: wide, medium, close-up, detail. Keep places and characters consistent along the video.\n"
                  "- The story advances from shot to shot and follows the lyrics; never repeat the same picture.\n"
                  "- Name characters exactly as listed above. One simple picture per shot: no split screens, no reflections of other people, no merging bodies, no visual metaphors that need text.\n"
-                 + reglas_act +
+                 + reglas_cam + reglas_act +
                  "- All characters are adults.\n\n"
                  'Answer with JSON only:\n{"shots":[{"image":"...","motion":"..."' + campo + '}]}\nwith exactly %d shots.' % count)
     return "\n".join(parts)
@@ -811,13 +820,14 @@ def op_director(inp, avisa=lambda d: None):
                 c["chars"] = [{"name": str(x.get("name") or ""), "look": str(x["look"])} for x in r["characters"][:3] if isinstance(x, dict) and x.get("look")]
         if not inp.get("chars"):          # los que escribió el usuario se respetan tal cual
             c["chars"] = _personajes_en_ingles(inp["llm"], c["chars"])
-        c["kind_name"], c["kind_hint"] = kinds[c["kind"]]["name"], kinds[c["kind"]]["hint"]
+        c["kind_name"], c["kind_hint"] = kinds[c["kind"]]["name"], kinds[c["kind"]].get("en") or kinds[c["kind"]]["hint"]
         est["concept"] = c
         _estado_write(pid, est)
     # 3. guion
     labios = inp.get("labios") if inp.get("labios") in ("si", "no", "auto") else "auto"
     baile = inp.get("baile") if inp.get("baile") in ("si", "no", "auto") else "auto"
     puede_voz = isinstance(inp.get("plano_voz"), dict)
+    voc = {"planos": inp.get("planos") or {}, "camaras": inp.get("camaras") or {}}
     cantante = str(inp.get("cantante") or (c["chars"][0].get("name") if c.get("chars") else "") or "").strip()
     if len(est.get("shots") or []) != total:
         shots = []
@@ -834,7 +844,7 @@ def op_director(inp, avisa=lambda d: None):
             cov = [(_cantado(segs, start + (frm + k) * shot_len, start + (frm + k + 1) * shot_len) if segs else (1.0 if sung.strip() else 0.0)) for k in range(count)]
             act = {"on": bool(audio) and (puede_voz or baile != "no"), "labios": labios if puede_voz else "no", "baile": baile, "cov": cov, "singer": cantante}
             try:
-                got = _llm_json(inp["llm"], _p_planos(c, frm, count, total, sung, inp.get("notes") or "", antes, act, _memoria(inp)), 1700).get("shots") or []
+                got = _llm_json(inp["llm"], _p_planos(c, frm, count, total, sung, inp.get("notes") or "", antes, act, _memoria(inp), voc), 1900).get("shots") or []
             except Exception:
                 got = []
             for k in range(count):
@@ -845,7 +855,10 @@ def op_director(inp, avisa=lambda d: None):
                     a = "none"                      # sin voz en ese tramo no hay labios que mover
                 if a == "dance" and baile == "no":
                     a = "none"
+                pl = str(s.get("shot") or "").strip().lower()
+                cm = str(s.get("cam") or "").strip().lower()
                 shots.append({"image": str(s.get("image") or c["idea"]), "motion": str(s.get("motion") or "slow push in"), "act": a, "cov": round(cov[k], 2),
+                              "plano": pl if pl in voc["planos"] else "", "cam": cm if cm in voc["camaras"] else "",
                               "seed": int.from_bytes(os.urandom(5), "little"), "state": "new"})
         if audio and puede_voz and labios == "si":      # pedido expresamente: que al menos uno de cada tres planos con voz cante
             con_voz = [s for s in shots if s["cov"] >= 0.4]
@@ -873,12 +886,14 @@ def op_director(inp, avisa=lambda d: None):
         base = s["image"]
         if (s.get("act") or "") == "sing" and not re.search(r"facing the camera|to the camera|looking at the camera|looks into the camera", base, re.I):
             base = "Front view, medium close-up of %s facing the camera and singing, face and open mouth clearly visible. %s" % (cantante or "the singer", base)
+        if voc["planos"].get(s.get("plano") or "") and (s.get("act") or "") != "sing":
+            base = voc["planos"][s["plano"]] + ". " + base
         image = _con_aspecto(base, c["chars"]) + (", adult" if sexual else "")
         solo_adultos = "child, loli, shota, underage, toddler, kid" if sexual else ""
         act = s.get("act") or "none"
         extra = {"sing": "the person sings the song to the camera with clear, accurate lip movements and an expressive face",
                  "dance": "the person dances to the beat of the music with energetic, rhythmic full body moves"}.get(act, "")
-        motion = ". ".join(x for x in (extra, s["motion"], look_en) if x)
+        motion = ". ".join(x for x in (extra, s["motion"], voc["camaras"].get(s.get("cam") or "", ""), look_en) if x)
         stop = limites(s["image"] + " " + image + " " + motion, "", has_ref)
         if stop:
             s["state"], s["note"] = "blocked", stop
