@@ -8,15 +8,15 @@
 }
 
 :root {
-  --picon: #1a1613;
-  --ceniza: #25201c;
-  --ceniza-2: #302a25;
-  --linea: #3a332d;
-  --cal: #f2ede4;
-  --polvo: #a69c8e;
-  --calima: #dbab60;
-  --oxido: #d9714f;
-  --tabaiba: #9db07a;
+  --picon: #15101c;
+  --ceniza: #201829;
+  --ceniza-2: #2b2137;
+  --linea: #3b2e49;
+  --cal: #f5eef6;
+  --polvo: #a999b3;
+  --calima: #ffb454;
+  --oxido: #ff5f8a;
+  --tabaiba: #40e0d0;
   --r: 14px;
   --pad: 18px;
   --top: env(safe-area-inset-top, 0px);
@@ -52,7 +52,8 @@ header.bar {
   position: relative; z-index: 2; display: flex; align-items: center; gap: 4px;
   padding: calc(var(--top) + 12px) 10px 8px var(--pad);
 }
-.mark { font-weight: 300; font-stretch: 125%; font-size: 22px; letter-spacing: .14em; margin-right: auto; }
+.mark { font-weight: 700; font-stretch: 125%; font-size: 21px; letter-spacing: .16em; margin-right: auto; background: linear-gradient(90deg, #ffcd60, #ff7043 55%, #d6248a); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.mark img { filter: drop-shadow(0 0 6px rgba(255, 95, 138, .45)); }
 .bar h1 { font-size: 18px; font-weight: 600; margin: 0 auto 0 6px; }
 .pod { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--polvo); padding: 8px; }
 .pod i { width: 7px; height: 7px; border-radius: 50%; background: var(--oxido); }

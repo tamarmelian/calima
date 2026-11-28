@@ -18,6 +18,7 @@ const KINDS = [
   { id: 'visual', name: 'Visual', hint: 'imágenes y ambientes, sin trama' },
   { id: 'anuncio', name: 'Anuncio', hint: 'un anuncio: gancho en el primer plano, el producto o el artista como protagonista y cierre con llamada a la acción', en: 'a commercial: a hook in the first shot, the product or artist as the hero, benefits shown visually and never explained with text, a strong clean final shot that leaves room for the call to action' },
   { id: 'short', name: 'Short', hint: 'un short para redes: engancha en los dos primeros segundos, cortes rápidos y una sola idea', en: 'a short for social media: a scroll-stopping first two seconds, fast cuts, one clear idea, bold close framings that read on a phone, a last image that loops back to the first' },
+  { id: 'canvas', name: 'Canvas de Spotify', hint: 'un bucle vertical de 8 segundos para el Canvas de Spotify: una sola imagen hipnótica en movimiento, sin cortes, sin nadie cantando y sin texto', en: 'a seamless 8 second vertical loop for a Spotify Canvas: ONE hypnotic image with continuous gentle motion that can repeat forever (drifting smoke, slow orbit, flowing fabric, pulsing light), the same subject and place in every shot, no cuts in the action, nobody singing or talking, no text' },
   { id: 'promo', name: 'Promo', hint: 'un adelanto de lanzamiento: ambiente, el artista, tensión que sube y un plano final para el título', en: 'a teaser for a release: mood pieces, glimpses of the artist, rising tension, and a final hero shot with empty space for the title' },
 ];
 // Lenguaje de cámara: lo elige el director (o tú en cada plano) y se traduce a lo que entiende el modelo de vídeo.
@@ -432,7 +433,9 @@ Use one to three characters. All characters are adults.`;
     delete g[key];
     return addS2V(g, src, { files, positive: 'CALIMA_IMG. CALIMA_MOV', w, hh, seed: 1, prefix: 'calima/CALIMA_TAG', audio: 'CALIMA_AUD' });
   }
-  const montaje = () => ({ trans: D.trans || '', efecto: D.fx || '', calidad: D.q || 0, fluido: !!D.smooth, vertical: D.ratio === '9:16', shot: SHOT });
+  const esCanvas = () => !D.auto.kind && D.kind === 'canvas';
+  const montaje = () => ({ trans: esCanvas() ? 'fundido' : (D.trans || ''), efecto: D.fx || '', calidad: D.q || 0, fluido: !!D.smooth, vertical: D.ratio === '9:16', shot: SHOT,
+    bucle: esCanvas() ? 8 : 0, letra_pos: esCanvas() ? '' : (D.lyr || '') });
 
   /** Lo que tarda y cuesta, a ojo: un plano son unos dos minutos de gráfica de 24 GB. */
   const estimate = (n) => { const min = Math.round(n * 2 + 4); return `unos ${min < 60 ? min + ' min' : (Math.round(min / 6) / 10) + ' h'} de gráfica, alrededor de ${(min * 0.0125).toFixed(2)} $`; };
@@ -513,7 +516,7 @@ Use one to three characters. All characters are adults.`;
 
   /** Videoclip entero en la gráfica: letra, idea, guion, planos y montaje. */
   async function autopilot(keep) {
-    if ((caps.server || 0) < 6) return toast('La gráfica tiene una versión antigua. Ve a Ajustes, Actualizar la lista de modelos, y prueba otra vez.', 7000);
+    if ((caps.server || 0) < 8) return toast('La gráfica tiene una versión antigua. Ve a Ajustes, Actualizar la lista de modelos, y prueba otra vez.', 7000);
     if (!llmName()) return toast('Falta el modelo de texto en el volumen.', 6000);
     if (!D.song && !D.idea.trim() && !D.lyrics.trim()) return toast('Sube la canción o cuenta de qué va.');
     if (D.song && !D.asked && !keep) return preguntas(() => autopilot(false));
@@ -554,12 +557,13 @@ Allowed values:
 - trans: ${TRANS.map((x) => (x[0] || 'corte') + ' (' + x[1] + ')').join(', ')}
 - fx: ${FX.map((x) => (x[0] || 'ninguno') + ' (' + x[1] + ')').join(', ')}
 - q: 0, 720, 1080. smooth: true or false
+- lyr (lyrics on screen, lyric video): no, abajo, centro, arriba
 - shot "plano": ${ids(PLANOS)}
 - shot "cam": ${ids(CAMARAS)}
 - shot "act": sing, dance, none
 
 Answer with JSON only. Include ONLY the keys the user asked to change: never touch a setting they did not mention, and never list shots that do not exist in the current project. "idea" and "reply" are written in Spanish.
-{"nombre":"...","idea":"what the video shows, in Spanish","notes":"director notes in English, including any camera or framing wishes that apply to the whole video","kind":"...","look":"...","ratio":"...","span":"...","custom":15,"start":0,"lips":"...","dance":"...","trans":"...","fx":"...","q":0,"smooth":false,
+{"nombre":"...","idea":"what the video shows, in Spanish","notes":"director notes in English, including any camera or framing wishes that apply to the whole video","kind":"...","look":"...","ratio":"...","span":"...","custom":15,"start":0,"lips":"...","dance":"...","trans":"...","fx":"...","q":0,"smooth":false,"lyr":"abajo",
 "shots":[{"n":3,"plano":"id","cam":"id","act":"none","image":"new still description in English, only if the user asked to change what is seen","motion":"new movement in English, only if asked"}],
 "reply":"one or two short sentences telling the user what you set up, or answering their question, with one concrete creative suggestion when it helps. Written in informal Spanish from the Canary Islands (words like chacho, mi niño, fuerte, ños; ustedes, never vosotros), warm and direct"}
 
@@ -583,6 +587,8 @@ User: ${texto.trim()}`;
       if (r.fx !== undefined && has(FX, r.fx === 'ninguno' ? '' : r.fx)) D.fx = r.fx === 'ninguno' ? '' : r.fx;
       if ([0, 720, 1080].includes(Number(r.q)) && r.q !== undefined) D.q = Number(r.q);
       if (typeof r.smooth === 'boolean') D.smooth = r.smooth;
+      if (['no', 'abajo', 'centro', 'arriba'].includes(r.lyr)) D.lyr = r.lyr === 'no' ? '' : r.lyr;
+      if (r.kind === 'canvas') { D.ratio = '9:16'; D.span = 'custom'; D.custom = 10; D.lips = 'no'; D.dance = 'no'; D.asked = true; }
       let tocados = 0;
       for (const c of Array.isArray(r.shots) ? r.shots : []) {
         const x = D.shots[Number(c.n) - 1];
@@ -849,7 +855,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     try {
       if (D.song) await ensureSong();
       busy = 'Montando el videoclip…'; paint();
-      const out = await runJob({ op: 'montar', pid: D.id, shots, audio: D.song ? audioName() : null, start: D.start, duration: Math.min(duration(), shots.length * SHOT), fade: D.fade ? 0.6 : 0, out: 'final.mp4', ...montaje() }, 90 * 60000);
+      const out = await runJob({ op: 'montar', pid: D.id, shots, audio: D.song ? audioName() : null, start: D.start, duration: Math.min(duration(), shots.length * SHOT), fade: D.fade ? 0.6 : 0, out: 'final.mp4', ...montaje(), letra: D.segs || [] }, 90 * 60000);
       await fetchFinal(out);
       busy = ''; paint();
       return;
@@ -1086,7 +1092,8 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       D.song ? h('button.btn.ghost', { disabled: working, onclick: transcribe }, D.lyrics.trim() ? 'Volver a sacar la letra del audio' : 'Sacar la letra del audio') : null,
       D.segs?.length ? h('p.note', 'Letra sacada del audio con sus tiempos: cada plano sigue lo que se canta en ese momento. Corrige las palabras que haya entendido mal.') : null,
       h('h3', 'Tipo de videoclip'), h('button.row', { disabled: working, onclick: () => { D.auto.kind = !D.auto.kind; save(); paint(); } }, h('span', 'Que lo decida la IA'), h('em', D.auto.kind ? 'Sí' : 'No')),
-      D.auto.kind ? null : h('div.chips', { style: { margin: '0', padding: '0 0 6px' } }, KINDS.map((k) => h('button', { class: k.id === D.kind ? 'chip on' : 'chip', disabled: working, onclick: () => { D.kind = k.id; save(); paint(); } }, k.name))),
+      D.auto.kind ? null : h('div.chips', { style: { margin: '0', padding: '0 0 6px' } }, KINDS.map((k) => h('button', { class: k.id === D.kind ? 'chip on' : 'chip', disabled: working, onclick: () => { D.kind = k.id; if (k.id === 'canvas') { D.ratio = '9:16'; D.span = 'custom'; D.custom = 10; D.lips = 'no'; D.dance = 'no'; D.asked = true; } save(); paint(); } }, k.name))),
+      esCanvas() ? h('p.note', 'Sale un MP4 vertical de 720 × 1280, de 8 segundos, sin sonido y en bucle sin costura: lo que pide Spotify para el Canvas.') : null,
       D.auto.kind ? null : h('p.note', KINDS.find((k) => k.id === D.kind).hint.replace(/^./, (c) => c.toUpperCase()) + '.'),
       h('h3', 'Estilo'),
       h('button.row', { disabled: working, onclick: () => { D.auto.look = !D.auto.look; save(); paint(); } }, h('span', 'Que lo decida la IA'), h('em', D.auto.look ? 'Sí' : 'No')),
@@ -1100,6 +1107,8 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       h('h3', 'Montaje'),
       h('div.row', h('span', 'Transición entre planos'), sel(TRANS, D.trans, (v) => { D.trans = v; })),
       h('div.row', h('span', 'Efecto'), sel(FX, D.fx, (v) => { D.fx = v; })),
+      h('div.row', h('span', 'Letra en pantalla', h('small', 'Lyric video: cada frase aparece cuando se canta')), sel([['', 'No'], ['abajo', 'Abajo'], ['centro', 'En el centro'], ['arriba', 'Arriba']], D.lyr || '', (v) => { D.lyr = v; })),
+      D.lyr && !D.segs?.length ? h('p.note', 'Para poner la letra hacen falta sus tiempos: dale a «Sacar la letra del audio» más arriba, o deja que la saque el director al crear el videoclip.') : null,
       h('div.row', h('span', 'Calidad', h('small', 'Escalado nítido al montar')), sel(QUAL, D.q, (v) => { D.q = Number(v); })),
       h('button.row', { disabled: working, onclick: () => { D.smooth = !D.smooth; save(); paint(); } }, h('span', 'Movimiento fluido (32 fps)', h('small', 'Calcula fotogramas intermedios. El montaje tarda bastante más.')), h('em', D.smooth ? 'Sí' : 'No')),
       D.shots.length && done ? h('p.note', 'Para cambiar transición, efecto o calidad de un videoclip ya rodado no hace falta generar nada: toca «Montar otra vez» abajo.') : null,
