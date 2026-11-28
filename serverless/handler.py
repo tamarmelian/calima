@@ -417,6 +417,8 @@ def op_montar(inp):
         if mejores:
             clips, fps_out = mejores, int(ia.get("fps") or 32)
             inp = dict(inp, fluido=False, calidad=0)
+            if not _TRANS.get(str(inp.get("trans") or "")):      # los planos mejorados duran un pelo menos: se igualan con un fundido mínimo
+                inp = dict(inp, trans="fundido", trans_dur=0.2)
     tramo = float(inp.get("shot", 5.0625))
     trans = _TRANS.get(str(inp.get("trans") or ""), None)
     lst = os.path.join(folder, "lista.txt")
