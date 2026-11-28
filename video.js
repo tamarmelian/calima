@@ -327,7 +327,7 @@ Use one to three characters. All characters are adults.`;
     const m = ctx.model();
     if (!files || !m) return null;
     const [w, hh] = SIZES[D.ratio] || SIZES['16:9'];
-    const st = { id: 'video', name: 'Vídeo', kind: 'art', tags: '{prompt}, CALIMA_LOOK', nl: '{prompt}. CALIMA_LOOK.', neg: 'text, watermark, logo, split screen, collage, closed mouth, CALIMA_NEG' };
+    const st = { id: 'video', name: 'Vídeo', kind: 'art', tags: '{prompt}, CALIMA_LOOK', nl: '{prompt}. CALIMA_LOOK.', neg: 'text, watermark, logo, split screen, collage, closed mouth, full body, wide shot, from behind, face far away, CALIMA_NEG' };
     const [iw, ih] = sizeFor(D.ratio, m.family);
     const made = ctx.prepare('CALIMA_IMG', st, m, { w: iw, h: ih, seed: 1, hasRef: false, prefix: 'calima/CALIMA_TAG-img' });
     if (made.stop) return null;
