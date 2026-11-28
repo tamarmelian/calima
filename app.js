@@ -13,6 +13,7 @@ const ICON = {
   film: '<path d="M4 5h16v14H4zM8 5v14M16 5v14M4 9h4M4 15h4M16 9h4M16 15h4"/>',
   book: '<path d="M4 5a2 2 0 0 1 2-2h6v18H6a2 2 0 0 1-2-2zM12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6M8 8h1M8 12h1M15 8h2M15 12h2"/>',
   grid: '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/>',
+  image: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 16l5-5 4 4 3-3 6 6"/><circle cx="16" cy="9" r="1.3"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/>',
   back: '<path d="M15 5l-7 7 7 7"/>',
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
@@ -694,6 +695,24 @@ async function showSettings() {
 }
 
 window.addEventListener('calima:auth', () => toast('RunPod rechaza la clave API. Revísala en Ajustes.', 6000));
+
+// ---------------------------------------------------------------- pestañas
+// Barra fija abajo: una pestaña por apartado, para no depender de iconos sueltos en la cabecera.
+const TABS = [
+  ['create', 'Imagen', 'image', () => showCreate()], ['video', 'Vídeo', 'film', () => video.show()],
+  ['comic', 'Cómic', 'book', () => comic.show()], ['gallery', 'Galería', 'grid', () => showGallery()], ['settings', 'Ajustes', 'gear', () => showSettings()],
+];
+const nav = h('nav.tabs', { 'aria-label': 'Apartados' }, TABS.map(([id, label, icon, go]) => {
+  const b = icoBtn(icon, label, go);
+  b.className = 'tab'; b.dataset.v = id; b.append(h('span', label));
+  return b;
+}));
+function syncNav() {
+  if (view === 'login') { nav.remove(); return; }
+  if (app.lastElementChild !== nav) app.append(nav);
+  for (const b of nav.children) { const on = b.dataset.v === view; b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); }
+}
+new MutationObserver(syncNav).observe(app, { childList: true });
 
 // --------------------------------------------------------------------- inicio
 async function boot() {
