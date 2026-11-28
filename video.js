@@ -30,7 +30,8 @@ const CAMARAS = [['', 'Como diga el guion', ''], ['fija', 'Cámara fija', 'stati
   ['orbita', 'Órbita', 'the camera orbits around the subject'], ['travelling', 'Travelling', 'tracking shot following the subject'], ['mano', 'Cámara en mano', 'handheld camera with natural shake'],
   ['grua', 'Grúa', 'crane shot rising up'], ['dron', 'Dron', 'drone flying forward over the scene'], ['barrido', 'Barrido', 'fast whip pan'], ['vertigo', 'Vértigo', 'dolly zoom with the background stretching'], ['zoom', 'Zoom rápido', 'fast crash zoom in']];
 const vocab = (list) => Object.fromEntries(list.filter((x) => x[0]).map((x) => [x[0], x[2]]));
-const LOOKS = ['Cine', 'Neón', 'Plastilina', 'Pop', 'Anime', 'Foto realista', 'Blanco y negro', 'Años 80', 'Animación 3D', 'Cómic', 'Acuarela', 'Cyberpunk', 'Terror gótico', 'Western', 'Documental', 'Onírico', 'Urbano', 'Tropical'];
+const LOOKS = ['Cine', 'Neón', 'Plastilina', 'Pop', 'Anime', 'Foto realista', 'Blanco y negro', 'Años 80', 'Animación 3D', 'Cómic', 'Acuarela', 'Cyberpunk', 'Terror gótico', 'Western', 'Documental', 'Onírico', 'Urbano', 'Tropical',
+  'Anime de acción', 'Anime años 90', 'Anime pastoral', 'Anime oscuro', 'Chibi', 'Manga', 'Rotoscopia', 'Papel recortado', 'Fieltro', 'Pixel art', 'Low poly', 'Tinta china', 'Tiza', 'Dibujo años 30', 'Óleo', 'Collage', 'Vaporwave', 'Boceto a lápiz'];
 const LOOK_EN = {
   Cine: 'cinematic film still, anamorphic lens, dramatic lighting, shallow depth of field, film grain',
   'Neón': 'neon noir, glowing neon signs, wet streets, magenta and cyan light, night',
@@ -50,6 +51,24 @@ const LOOK_EN = {
   'Onírico': 'dreamlike, soft glow, pastel haze, floating particles, surreal atmosphere',
   Urbano: 'urban street style, graffiti walls, concrete, wide angle lens, golden hour haze, hip hop video look',
   Tropical: 'tropical island, volcanic landscape, turquoise sea, palm trees, warm saturated colors',
+  'Anime de acción': 'action anime, dynamic poses, speed lines, dramatic rim light, sharp cel shading, vivid colors',
+  'Anime años 90': '1990s cel animation, slightly grainy film look, soft muted colors, hand painted backgrounds, retro anime',
+  'Anime pastoral': 'hand-painted anime film, lush watercolor countryside backgrounds, gentle light, soft colors, calm and nostalgic',
+  'Anime oscuro': 'dark seinen anime, heavy shadows, muted palette, gritty detailed linework, moody atmosphere',
+  Chibi: 'chibi style, tiny bodies with big heads, cute simple shapes, pastel colors, kawaii',
+  Manga: 'black and white manga page art, screentone shading, bold ink lines, dramatic contrast',
+  Rotoscopia: 'rotoscoped animation, traced live action, flat shifting colors, wobbly outlines',
+  'Papel recortado': 'paper cutout stop motion, layered colored paper, visible paper texture and soft shadows, handmade',
+  Fieltro: 'needle felted wool puppets, stop motion, fuzzy felt textures, miniature handmade set, cozy light',
+  'Pixel art': 'pixel art, 16-bit video game look, limited color palette, crisp square pixels',
+  'Low poly': 'low poly 3D, faceted geometric shapes, flat shaded polygons, clean pastel colors',
+  'Tinta china': 'ink wash painting animation, black ink brush strokes on rice paper, flowing and minimal',
+  Tiza: 'chalk drawing animation on a blackboard, dusty white and colored chalk lines, hand drawn',
+  'Dibujo años 30': '1930s rubber hose cartoon, black and white, bouncy rounded shapes, old film grain and flicker',
+  'Óleo': 'oil painting in motion, thick visible brush strokes, rich textured paint, painterly light',
+  Collage: 'surreal cut-and-paste collage animation, vintage magazine photo cutouts, mixed textures, absurd scale',
+  Vaporwave: 'vaporwave aesthetic, pink and teal gradients, retro computer graphics, marble statues, glitchy grid horizon',
+  'Boceto a lápiz': 'rough pencil sketch animation, graphite lines on paper, visible construction lines, hand drawn',
 };
 const TRANS = [['', 'Corte'], ['fundido', 'Fundido'], ['negro', 'A negro'], ['destello', 'Destello'], ['deslizar', 'Deslizar'], ['barrido', 'Barrido'], ['zoom', 'Zoom'], ['circulo', 'Círculo'], ['pixel', 'Píxel'], ['disolver', 'Disolver'], ['radial', 'Radial'], ['mezcla', 'Mezcla de todas']];
 const FX = [['', 'Ninguno'], ['cine', 'Cine con bandas'], ['grano', 'Grano de película'], ['vhs', 'VHS'], ['retro', 'Retro'], ['bn', 'Blanco y negro'], ['vibrante', 'Colores vivos'], ['calido', 'Cálido'], ['frio', 'Frío'], ['sueno', 'Resplandor']];
@@ -165,11 +184,11 @@ export function initVideo(ctx) {
   const blank = () => ({
     id: 'v' + Date.now().toString(36), ver: 0, segs: null, idea: '', lyrics: '', director: '', kind: 'historia', look: 'Cine', ratio: '16:9',
     span: 'full', custom: 60, start: 0, fade: true, auto: { kind: true, look: true }, job: null, song: null, chars: [], shots: [], final: null,
-    lips: 'auto', dance: 'auto', asked: false, trans: 'fundido', fx: '', q: 0, smooth: false,
+    lips: 'auto', dance: 'auto', asked: false, trans: 'fundido', fx: '', q: 0, smooth: false, places: [], props: [], palette: '',
   });
   let D = Object.assign(blank(), store.get('video', {}));
   D.auto = D.auto || { kind: false, look: false };
-  D = Object.assign({ lips: 'auto', dance: 'auto', asked: false, trans: 'fundido', fx: '', q: 0, smooth: false }, D);
+  D = Object.assign({ lips: 'auto', dance: 'auto', asked: false, trans: 'fundido', fx: '', q: 0, smooth: false, places: [], props: [], palette: '' }, D);
   // Cada videoclip y cada podcast es un proyecto: se guarda solo y se puede volver a abrir para cambiarlo.
   const projs = () => store.get('proyectos', {});
   const keep = (tipo, data) => {
@@ -329,8 +348,10 @@ Use one to three characters. All characters are adults.`;
     if (est.lyrics && !D.lyrics.trim()) D.lyrics = est.lyrics;
     if (est.segs?.length) D.segs = est.segs;
     const c = est.concept;
-    if (c) { if (c.idea) D.idea = c.idea; if (KINDS.some((k) => k.id === c.kind)) D.kind = c.kind; if (LOOKS.includes(c.look)) D.look = c.look; if (c.chars?.length && !D.chars.length) D.chars = c.chars.map((x) => ({ name: x.name || '', look: x.look || '' })); }
-    if (est.shots?.length) D.shots = est.shots.map((x, i) => ({ image: x.image, motion: x.motion, seed: x.seed, act: x.act || 'none', plano: x.plano || '', cam: x.cam || '', state: x.state === 'done' ? 'done' : x.state === 'blocked' ? 'blocked' : x.state === 'error' ? 'error' : 'new', note: x.note || '', own: D.shots[i]?.own }));
+    if (c) { if (c.idea) D.idea = c.idea; if (KINDS.some((k) => k.id === c.kind)) D.kind = c.kind; if (LOOKS.includes(c.look)) D.look = c.look; if (c.chars?.length && !D.chars.length) D.chars = c.chars.map((x) => ({ name: x.name || '', look: x.look || '' }));
+      for (const k of ['places', 'props']) if (c[k]?.length && !(D[k] || []).length) D[k] = c[k].map((x) => ({ id: x.id || '', look: x.look || '' }));
+      if (c.palette && !D.palette) D.palette = c.palette; }
+    if (est.shots?.length) D.shots = est.shots.map((x, i) => ({ image: x.image, motion: x.motion, seed: x.seed, act: x.act || 'none', plano: x.plano || '', cam: x.cam || '', place: x.place || '', state: x.state === 'done' ? 'done' : x.state === 'blocked' ? 'blocked' : x.state === 'error' ? 'error' : 'new', note: x.note || '', own: D.shots[i]?.own }));
     save();
   }
 
@@ -390,7 +411,7 @@ Use one to three characters. All characters are adults.`;
       idea: D.idea, notes: D.director, kind: D.auto.kind ? '' : D.kind, look: D.auto.look ? '' : D.look, lyrics: D.lyrics, segs: D.segs || [],
       chars: D.chars.filter((c) => c.look.trim()), has_ref: D.chars.some((c) => c.upload), fade: D.fade ? 0.6 : 0,
       kinds: KINDS, looks: LOOK_EN, llm: llmGraph({ llm: llmName(), prompt: 'x', maxLength: 1200, seed: 1 }), plano: t.workflow,
-      plano_voz: D.song && D.lips !== 'no' ? plantillaVoz() : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), planos: vocab(PLANOS), camaras: vocab(CAMARAS), ...montaje(),
+      plano_voz: D.song && D.lips !== 'no' ? plantillaVoz() : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), planos: vocab(PLANOS), camaras: vocab(CAMARAS), places: (D.places || []).filter((x) => x.look.trim() && x.id.trim()), props: (D.props || []).filter((x) => x.look.trim() && x.id.trim()), palette: D.palette || '', ...montaje(),
     };
   }
 
@@ -600,6 +621,8 @@ User: ${texto.trim()}`;
     const prefix = `calima/${D.id}-${pad(i + 1)}-${Date.now().toString(36)}`;
     const motion = [s.motion, vocab(CAMARAS)[s.cam] || '', look].filter(Boolean).join('. ');
     const encuadre = vocab(PLANOS)[s.plano] ? vocab(PLANOS)[s.plano] + '. ' : '';
+    const sitio = (D.places || []).find((x) => x.id && x.id === s.place)?.look;
+    const cola = [sitio ? 'Setting: ' + sitio : '', D.palette || ''].filter(Boolean).join('. ');
     const input = { op: 'prompt', timeout: 1500, save: { pid: D.id, name: clipName(i, D.ver) } };
     if (s.own && owns.has(i)) {
       const stop = ctx.limits(motion, true);
@@ -613,7 +636,7 @@ User: ${texto.trim()}`;
     if (!m) return { stop: 'Elige un modelo de imagen en la pantalla de crear.' };
     const st = { id: 'video', name: D.look, kind: 'art', tags: `{prompt}, ${look}`, nl: `{prompt}. ${look}.`, neg: 'text, watermark, logo, split screen, collage' };
     const [iw, ih] = sizeFor(D.ratio, m.family);
-    const made = ctx.prepare(encuadre + s.image, st, m, { w: iw, h: ih, seed: s.seed, hasRef: D.chars.some((c) => c.upload), prefix: prefix + '-img' });
+    const made = ctx.prepare(encuadre + s.image + (cola ? '. ' + cola : ''), st, m, { w: iw, h: ih, seed: s.seed, hasRef: D.chars.some((c) => c.upload), prefix: prefix + '-img' });
     if (made.stop) return { stop: made.stop };
     const stop = ctx.limits(motion, D.chars.some((c) => c.upload));
     if (stop) return { stop };
@@ -933,6 +956,7 @@ User: ${texto.trim()}`;
       D.auto.kind ? null : h('p.note', KINDS.find((k) => k.id === D.kind).hint.replace(/^./, (c) => c.toUpperCase()) + '.'),
       h('h3', 'Estilo'),
       h('button.row', { disabled: working, onclick: () => { D.auto.look = !D.auto.look; save(); paint(); } }, h('span', 'Que lo decida la IA'), h('em', D.auto.look ? 'Sí' : 'No')),
+      !D.auto.look && /Anime|Chibi|Manga/.test(D.look) && m && !/noob|illustrious|anim|pony(?!.*realis)/i.test(m.name) ? h('p.note', 'Para los estilos de anime sale mucho mejor con NoobAI o Illustrious: cámbialo en la pantalla de Imagen.') : null,
       D.auto.look ? null : h('div.chips', { style: { margin: '0', padding: '0 0 6px' } }, LOOKS.map((l) => h('button', { class: l === D.look ? 'chip on' : 'chip', disabled: working, onclick: () => { D.look = l; save(); paint(); } }, l))),
       h('h3', 'Formato'), seg(['16:9', '9:16', '1:1'], D.ratio, (v) => { D.ratio = v; }, (v) => ({ '16:9': 'Horizontal', '9:16': 'Vertical', '1:1': 'Cuadrado' }[v])),
       h('button.row', { disabled: working, onclick: () => { D.fade = !D.fade; save(); paint(); } }, h('span', 'Fundido al empezar y al acabar'), h('em', D.fade ? 'Sí' : 'No')),
@@ -955,6 +979,22 @@ User: ${texto.trim()}`;
         c.upload ? h('p.note', 'Sacado de una imagen subida: sus planos no llevan desnudos ni contenido sexual.') : null)),
       h('button.btn.ghost', { disabled: working, onclick: () => { D.chars.push({ name: '', look: '' }); save(); paint(); } }, 'Añadir protagonista'),
       h('button.btn.ghost', { disabled: working, onclick: () => charIn.click() }, 'Subir imagen de un protagonista'),
+      h('h3', 'Ficha de consistencia'),
+      h('p.note', 'Lugares, objetos y paleta del vídeo. Se pegan palabra por palabra en cada plano para que todo salga igual. Si lo dejas vacío, lo escribe la IA al empezar y luego puedes corregirlo aquí.'),
+      [['places', 'Lugar', 'Nombre corto, una palabra', 'Cómo es, en inglés: calle, luz, materiales…'], ['props', 'Objeto', 'Nombre corto, una palabra', 'Cómo es, en inglés: forma, color, material…']].map(([key, label, ph1, ph2]) => [
+        (D[key] || []).map((x, i) => h('div', null,
+          h('div.row', h('input', { type: 'text', value: x.id, placeholder: ph1, 'aria-label': label, style: { maxWidth: 'none', flex: 1 }, oninput: (e) => { x.id = e.target.value.replace(/[^A-Za-z0-9]/g, ''); save(); } }),
+            h('button.link.warn', { onclick: () => { D[key].splice(i, 1); save(); paint(); } }, 'Quitar')),
+          h('textarea.inp', { placeholder: ph2, value: x.look, oninput: (e) => { x.look = e.target.value; save(); } }))),
+        h('button.btn.ghost', { disabled: working, onclick: () => { D[key] = [...(D[key] || []), { id: '', look: '' }]; save(); paint(); } }, `Añadir ${label.toLowerCase()}`)]),
+      h('input.inp', { type: 'text', placeholder: 'Paleta y luz, en inglés (opcional): teal shadows, warm orange lights…', value: D.palette || '', 'aria-label': 'Paleta', oninput: (e) => { D.palette = e.target.value; save(); } }),
+      h('button.btn.ghost', { onclick: () => ctx.sheet('Ficha en JSON', (sh) => {
+        const txt = JSON.stringify({ idea: D.idea, tipo: D.kind, estilo: D.look, paleta: D.palette || '', personajes: D.chars.map((c) => ({ nombre: c.name, aspecto: c.look })), lugares: D.places || [], objetos: D.props || [],
+          planos: D.shots.map((x, i) => ({ n: i + 1, lugar: x.place || '', plano: x.plano || '', camara: x.cam || '', accion: x.act || 'none', imagen: x.image, movimiento: x.motion })) }, null, 2);
+        sh.body.append(h('p.note', 'Todo lo que el director usa para mantener la consistencia, junto. Cópialo para guardarlo o usarlo en otro sitio.'),
+          h('textarea.inp', { value: txt, readOnly: true, style: { minHeight: '320px', fontSize: '12px' }, 'aria-label': 'Ficha en JSON' }),
+          h('button.btn', { onclick: async () => { try { await navigator.clipboard.writeText(txt); toast('Copiado'); } catch { toast('No se pudo copiar'); } } }, 'Copiar'));
+      }) }, 'Ver la ficha completa en JSON'),
       h('div', { style: { height: '14px' } }),
       h('p.note', wanFiles() ? (m ? `Las imágenes salen de ${short(m.name)} y se animan con Wan 2.2.` : 'Elige un modelo de imagen en la pantalla de crear.') : 'Faltan los modelos de vídeo en el volumen, o la lista está sin actualizar (Ajustes, Actualizar la lista de modelos).'),
       busy ? h('p.note', { style: { color: 'var(--calima)' } }, busy) : null,
@@ -972,7 +1012,7 @@ User: ${texto.trim()}`;
         h('h3', 'Planos'),
         D.shots.map((s, i) => h('button.row', { onclick: () => shotSheet(i) },
           thumbs.get(i) ? h('img', { src: thumbs.get(i), alt: '', style: { width: '64px', height: '40px', objectFit: 'cover', borderRadius: '6px', marginRight: '10px' } }) : null,
-          h('span', `${i + 1}. ${fmtTime(i * SHOT)}${s.act === 'sing' ? ' · canta' : s.act === 'dance' ? ' · baila' : ''}`, h('small', s.own ? 'Imagen tuya' : [PLANOS.find((x) => x[0] === s.plano && x[0])?.[1], CAMARAS.find((x) => x[0] === s.cam && x[0])?.[1], s.image.slice(0, 70)].filter(Boolean).join(' · '))), h('em', state[s.state] || s.state))),
+          h('span', `${i + 1}. ${fmtTime(i * SHOT)}${s.act === 'sing' ? ' · canta' : s.act === 'dance' ? ' · baila' : ''}`, h('small', s.own ? 'Imagen tuya' : [s.place, PLANOS.find((x) => x[0] === s.plano && x[0])?.[1], CAMARAS.find((x) => x[0] === s.cam && x[0])?.[1], s.image.slice(0, 70)].filter(Boolean).join(' · '))), h('em', state[s.state] || s.state))),
         h('button.btn.ghost', { disabled: working, onclick: sync }, 'Comprobar planos ya hechos'),
         h('button.btn.ghost', { disabled: working, onclick: wipe }, 'Borrar el proyecto de RunPod'),
         h('button.btn.ghost', { disabled: working, onclick: () => { if (confirm('¿Empezar un videoclip nuevo? Se pierde el guion actual.')) { D = blank(); audio = null; thumbs.clear(); owns.clear(); save(); paint(); } } }, 'Videoclip nuevo'),
