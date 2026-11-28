@@ -392,6 +392,31 @@ def op_montar(inp):
     if not clips:
         return {"error": "missing", "detail": {"message": "No hay planos que montar"}}
     out = _pfile(inp["pid"], inp.get("out") or "final.mp4")
+    fps_out = 16
+    ia = inp.get("ia") if isinstance(inp.get("ia"), dict) and isinstance(inp["ia"].get("wf"), dict) else None
+    ia_nota = ""
+    if ia:                                      # cada plano pasa por el escalador y el interpolador de fotogramas (se guarda para no repetirlo)
+        mejores = []
+        for p in clips:
+            nombre = "ia%s-%s" % (re.sub(r"[^0-9a-z]", "", str(ia.get("id") or "hd")), os.path.basename(p))
+            dst = _pfile(inp["pid"], nombre)
+            if not (os.path.isfile(dst) and os.path.getsize(dst) > 0):
+                tag = "ia-" + uuid.uuid4().hex[:10]
+                wf = json.loads(json.dumps(ia["wf"]))
+                for node in wf.values():
+                    for k, v in list(node.get("inputs", {}).items()):
+                        if isinstance(v, str) and "CALIMA_" in v:
+                            node["inputs"][k] = v.replace("CALIMA_VID", tag + ".mp4").replace("CALIMA_TAG", tag)
+                res = run_prompt({"workflow": wf, "timeout": 900, "save": {"pid": inp["pid"], "name": nombre}, "solo_guardar": True,
+                                  "copias": [{"pid": inp["pid"], "name": os.path.basename(p), "as": tag + ".mp4"}]})
+                if not res.get("saved"):
+                    ia_nota = json.dumps(res.get("detail") or "sin resultado", ensure_ascii=False)[:200]
+                    mejores = []
+                    break
+            mejores.append(dst)
+        if mejores:
+            clips, fps_out = mejores, int(ia.get("fps") or 32)
+            inp = dict(inp, fluido=False, calidad=0)
     tramo = float(inp.get("shot", 5.0625))
     trans = _TRANS.get(str(inp.get("trans") or ""), None)
     lst = os.path.join(folder, "lista.txt")
@@ -401,7 +426,7 @@ def op_montar(inp):
         d = max(0.2, min(1.0, float(inp.get("trans_dur", 0.45))))
         for i, p in enumerate(clips):
             cmd += ["-i", p]
-            grafo.append("[%d:v]fps=16,setsar=1,format=yuv420p,settb=AVTB,tpad=stop_mode=clone:stop_duration=%.3f,trim=duration=%.4f,setpts=PTS-STARTPTS[c%d]" % (i, d + 1, tramo + d, i))
+            grafo.append("[%d:v]fps=%d,setsar=1,format=yuv420p,settb=AVTB,tpad=stop_mode=clone:stop_duration=%.3f,trim=duration=%.4f,setpts=PTS-STARTPTS[c%d]" % (i, fps_out, d + 1, tramo + d, i))
         prev = "c0"
         for i in range(1, len(clips)):
             grafo.append("[%s][c%d]xfade=transition=%s:duration=%.3f:offset=%.4f[x%d]" % (prev, i, trans[(i - 1) % len(trans)], d, i * tramo, i))
@@ -496,7 +521,10 @@ def op_montar(inp):
         os.remove(pj)
     except Exception:
         pass
-    return {"name": os.path.basename(out), "size": os.path.getsize(out), "clips": len(clips), "poster": poster, "seconds": round(time.time() - t0, 1)}
+    fin = {"name": os.path.basename(out), "size": os.path.getsize(out), "clips": len(clips), "poster": poster, "seconds": round(time.time() - t0, 1)}
+    if ia:
+        fin["ia"] = "ok" if fps_out != 16 else ("fallo: " + ia_nota)
+    return fin
 
 
 def op_letra(inp):
@@ -1069,11 +1097,11 @@ def op_director(inp, avisa=lambda d: None):
         paso("error", "No salió ningún plano")
         nota = next((s.get("note") for s in est["shots"] if s.get("note")), "")
         return {"error": "execution", "detail": {"message": "No salió ningún plano. " + str(nota)}}
-    paso("montaje", "Montando el videoclip")
+    paso("montaje", "Mejorando la calidad con IA y montando" if inp.get("ia") else "Montando el videoclip")
     fin = op_montar({"pid": pid, "shots": hechos, "audio": audio, "start": start, "duration": min(dur, len(hechos) * shot_len),
                      "fade": inp.get("fade", 0.6), "out": "final.mp4", "shot": shot_len, "trans": inp.get("trans"), "efecto": inp.get("efecto"),
                      "calidad": inp.get("calidad"), "fluido": inp.get("fluido"), "vertical": inp.get("vertical"),
-                     "bucle": inp.get("bucle"), "letra_pos": inp.get("letra_pos"), "letra": est.get("segs") or []})
+                     "bucle": inp.get("bucle"), "letra_pos": inp.get("letra_pos"), "letra": est.get("segs") or [], "ia": inp.get("ia")})
     if fin.get("error"):
         return fin
     est["final"] = {"name": fin["name"], "size": fin["size"], "clips": fin["clips"]}
@@ -1362,7 +1390,7 @@ def handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 8}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 9}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
