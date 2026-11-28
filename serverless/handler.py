@@ -731,6 +731,19 @@ def op_director(inp, avisa=lambda d: None):
 def op_estado(inp):
     return {"estado": _estado_read(inp["pid"])}
 
+
+
+def op_proyectos(inp):
+    """Videoclips que hay montados en el volumen, por si se perdió el rastro desde el móvil."""
+    out = []
+    if os.path.isdir(PROJ):
+        for pid in sorted(os.listdir(PROJ)):
+            fin = os.path.join(PROJ, pid, "final.mp4")
+            if os.path.isfile(fin):
+                est = _estado_read(pid)
+                out.append({"pid": pid, "size": os.path.getsize(fin), "t": int(os.path.getmtime(fin)),
+                            "idea": str((est.get("concept") or {}).get("idea") or "")[:160], "clips": (est.get("final") or {}).get("clips")})
+    return {"proyectos": sorted(out, key=lambda x: -x["t"])}
 # <<< DIRECTOR
 
 
@@ -761,7 +774,7 @@ def op_modelos(inp):
     return {"files": sorted(out, key=lambda x: x["path"])}
 
 
-OPS = {"estado": op_estado, "nodo": op_nodo, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra}
+OPS = {"proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra}
 
 
 def handler(job):
