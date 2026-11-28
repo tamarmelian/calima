@@ -109,7 +109,7 @@ async function fetchCaps() {
     samplers: options(info, 'KSampler', 'sampler_name'), schedulers: options(info, 'KSampler', 'scheduler'),
     clips1: options(info, 'DualCLIPLoader', 'clip_name1'), clipsSingle: options(info, 'CLIPLoader', 'clip_name'),
     gpu: m ? m[0].replace(/NVIDIA|GeForce/gi, '').trim() : '', comfy: out.stats?.system?.comfyui_version || '',
-    server: out.v || 0, app: VERSION, at: Date.now(),
+    server: out.v || 0, voces: out.voces, app: VERSION, at: Date.now(),
   };
   store.set('caps', c);
   applyCaps(c);

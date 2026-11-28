@@ -3,7 +3,7 @@
 // une los planos con la canción y el resultado baja a trozos a este dispositivo.
 import { $, h, toast, store, gallery, makeThumb, toJpeg, fitImage } from './core.js';
 import { sizeFor } from './data.js';
-import { caps, short, runJob, rp, uploadRef, explain } from './runpod.js';
+import { caps, short, runJob, rp, uploadRef, explain, loadCaps } from './runpod.js';
 import { llmGraph, parseJson } from './comic.js';
 
 const FPS = 16;
@@ -462,7 +462,7 @@ export function initVideo(ctx) {
   function plantillaRef(canta) {
     const q = qwenFiles();
     const anim = canta ? s2vFiles() : wanFiles();
-    if (!q || !anim || !D.chars.some((c) => c.ref)) return null;
+    if (!q || !anim || (!D.chars.some((c) => c.ref) && D.autoRef === false)) return null;
     const [w, hh] = SIZES[D.ratio] || SIZES['16:9'];
     const [qw, qh] = { '16:9': [1248, 704], '9:16': [704, 1248], '1:1': [928, 928] }[D.ratio] || [1248, 704];
     const guia = 'Create a new picture of the same person shown in the reference image, with exactly the same face, hair, body and clothes. If there are two reference images, each one is a different person and both keep their own identity. New scene: CALIMA_IMG. CALIMA_LOOK';
@@ -501,7 +501,7 @@ export function initVideo(ctx) {
     try {
       await ensureSong();
       busy = 'Escuchando la canción para sacar la letra…'; paint();
-      const out = await runJob({ op: 'letra', pid: D.id, name: audioName() }, 20 * 60000);
+      const out = await runJob({ op: 'letra', voces: D.voz !== false, pid: D.id, name: audioName() }, 20 * 60000);
       D.segs = (out.segments || []).map((x) => ({ a: x.start, b: x.end, t: x.text }));
       D.lyrics = D.segs.length ? D.segs.map((x) => x.t).join('\n') : (out.text || '');
       save();
@@ -737,13 +737,18 @@ Use one to three characters. All characters are adults.`;
       plano_ref: plantillaRef(false), plano_voz_ref: D.song && D.lips !== 'no' ? plantillaRef(true) : null,
       plano_baile: D.song && D.dance !== 'no' ? plantillaBaile(false) : null, plano_baile_ref: D.song && D.dance !== 'no' ? plantillaBaile(true) : null, fade: D.fade ? 0.6 : 0,
       kinds: KINDS, looks: LOOK_EN, llm: llmGraph({ llm: llmName(), prompt: 'x', maxLength: 1200, seed: 1 }), plano: t.workflow,
-      plano_voz: D.song && D.lips !== 'no' ? plantillaVoz() : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), planos: vocab(PLANOS), camaras: vocab(CAMARAS), places: (D.places || []).filter((x) => x.look.trim() && x.id.trim()), props: (D.props || []).filter((x) => x.look.trim() && x.id.trim()), palette: D.palette || '', ...montaje(), shot: SHOT, revisar: !!D.rev, compas: !!D.beatOn && !!D.song,
+      plano_voz: D.song && D.lips !== 'no' ? plantillaVoz() : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), planos: vocab(PLANOS), camaras: vocab(CAMARAS), places: (D.places || []).filter((x) => x.look.trim() && x.id.trim()), props: (D.props || []).filter((x) => x.look.trim() && x.id.trim()), palette: D.palette || '', ...montaje(), shot: SHOT, revisar: !!D.rev, compas: !!D.beatOn && !!D.song, voces: D.voz !== false, auto_ref: D.autoRef !== false && !!qwenFiles(),
     };
   }
 
   /** Videoclip entero en la gráfica: letra, idea, guion, planos y montaje. */
   async function autopilot(keep) {
-    if ((caps.server || 0) < 10) return toast('La gráfica tiene una versión antigua. Ve a Ajustes, Actualizar la lista de modelos, y prueba otra vez.', 7000);
+    if ((caps.server || 0) < 11) {      // la gráfica se pone al día sola: no hay que ir a Ajustes
+      busy = 'Poniendo al día la gráfica'; paint();
+      try { await loadCaps(true); } catch { /* se avisa abajo */ }
+      busy = ''; paint();
+      if ((caps.server || 0) < 11) return toast('La gráfica sigue con una versión antigua. Espera un par de minutos y prueba otra vez.', 7000);
+    }
     if (!llmName()) return toast('Falta el modelo de texto en el volumen.', 6000);
     if (!D.song && !D.idea.trim() && !D.lyrics.trim()) return toast('Sube la canción o cuenta de qué va.');
     if (D.song && !D.asked && !keep) return preguntas(() => autopilot(false));
@@ -1341,6 +1346,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       D.song ? [h('h3', 'Labios y baile'),
         h('div.row', h('span', 'Cantar a cámara', h('small', 'Labios sincronizados con la voz')), sel(Object.entries(TRI), D.lips, (v) => { D.lips = v; D.asked = true; })),
         h('div.row', h('span', 'Baile', h('small', dancerFiles() ? 'Baila de verdad al ritmo de la canción' : 'Falta el modelo de baile: saldría solo indicado en el texto')), sel(Object.entries(TRI), D.dance, (v) => { D.dance = v; D.asked = true; })),
+        h('button.row', { disabled: working, onclick: () => { D.voz = D.voz === false; save(); paint(); } }, h('span', 'Separar la voz de la música', h('small', caps.voces === false ? 'Falta instalarlo en el volumen: de momento usa la canción entera.' : 'La letra y los labios se sacan de la voz sola, sin instrumentos encima. En el vídeo suena la canción entera.')), h('em', D.voz !== false ? 'Sí' : 'No')),
         D.dance !== 'no' ? h('div.row', h('span', 'Estilo de baile'), sel(BAILES, D.dstyle || '街舞', (v) => { D.dstyle = v; })) : null,
         D.dance !== 'no' ? h('div.row', h('span', 'Intensidad del baile'), sel(FUERZA, D.damp || '高', (v) => { D.damp = v; })) : null] : null,
       h('h3', 'Montaje'),
@@ -1367,6 +1373,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         c.ref && (refs.has(c.ref) || c.pj) ? h('button.btn.ghost', { disabled: working, onclick: () => pjSave(c) }, c.pj ? 'Actualizar en mis personajes' : 'Guardar en mis personajes') : null,
         c.upload ? h('p.note', 'Sacado de una imagen subida: sus planos no llevan desnudos ni contenido sexual.') : null)),
       h('button.btn.ghost', { disabled: working, onclick: () => { D.chars.push({ name: `Personaje${D.chars.length + 1}`, look: '' }); save(); paint(); } }, 'Añadir protagonista'),
+      qwenFiles() ? h('button.row', { disabled: working, onclick: () => { D.autoRef = D.autoRef === false; save(); paint(); } }, h('span', 'Mismo protagonista en todos los planos', h('small', 'Si no le pones imagen de referencia, se rueda primero su mejor primer plano y los demás copian de ahí la cara y la ropa. Cada plano tarda algo más.')), h('em', D.autoRef !== false ? 'Sí' : 'No')) : null,
       h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
         h('button.btn.ghost', { disabled: working, style: { flex: 1 }, onclick: () => camara((b) => describe(b)) }, 'Hacer una foto'),
         h('button.btn.ghost', { disabled: working, style: { flex: 1 }, onclick: () => charIn.click() }, 'Subir imagen')),

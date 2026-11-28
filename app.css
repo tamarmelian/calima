@@ -53,6 +53,8 @@ header.bar {
   padding: calc(var(--top) + 12px) 10px 8px var(--pad);
 }
 .mark { font-weight: 700; font-stretch: 125%; font-size: 21px; letter-spacing: .16em; margin-right: auto; background: linear-gradient(90deg, #ffcd60, #ff7043 55%, #d6248a); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.ver { font: inherit; font-size: 12px; color: var(--polvo); background: var(--ceniza); border: 1px solid var(--linea); border-radius: 999px; padding: 5px 10px; margin-right: 6px; white-space: nowrap; }
+.ver:active { color: var(--calima); border-color: var(--calima); }
 .mark img { filter: drop-shadow(0 0 6px rgba(255, 95, 138, .45)); }
 .bar h1 { font-size: 18px; font-weight: 600; margin: 0 auto 0 6px; }
 .pod { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--polvo); padding: 8px; }

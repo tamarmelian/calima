@@ -517,7 +517,7 @@ function paintComposer() {
 function showCreate() {
   view = 'create';
   app.replaceChildren(
-    h('header.bar', h('span.mark', { style: { display: 'inline-flex', alignItems: 'center', gap: '8px' } }, h('img', { src: './marca.png', alt: '', width: 26, height: 26 }), 'calima'), h('span.pod', h('i'), ''),
+    h('header.bar', h('span.mark', { style: { display: 'inline-flex', alignItems: 'center', gap: '8px' } }, h('img', { src: './marca.png', alt: '', width: 26, height: 26 }), 'calima'), h('button.ver', { title: 'Buscar versión nueva y refrescar', 'aria-label': `Versión ${VERSION}. Tocar para refrescar la app`, onclick: refrescar }, `v${VERSION} ↻`), h('span.pod', h('i'), ''),
       icoBtn('film', 'Videoclip', () => video.show()), icoBtn('book', 'Cómic', () => comic.show()), icoBtn('grid', 'Galería', showGallery), icoBtn('gear', 'Ajustes', showSettings)),
     h('main', h('div.stage'), h('div.under'), h('div.composer')),
   );
@@ -806,6 +806,25 @@ async function boot() {
   if (view === 'create') { paintPod(); paintStage(); paintComposer(); }
 }
 
+/** Botón de arriba: mira qué versión hay publicada, vacía lo guardado de la app (no la galería ni los ajustes) y recarga. */
+async function refrescar(e) {
+  const b = e?.currentTarget;
+  if (b) { b.disabled = true; b.textContent = 'Buscando…'; }
+  let nueva = '';
+  try {
+    const sw = await (await fetch('./sw.js?t=' + Date.now(), { cache: 'no-store' })).text();
+    nueva = /calima-(?:web-)?([\d.]+)/.exec(sw)?.[1] || '';
+  } catch { /* sin conexión */ }
+  if (!nueva) { if (b) { b.disabled = false; b.textContent = `v${VERSION} ↻`; } return toast('No hay conexión: sigues en la ' + VERSION + '.', 5000); }
+  toast(nueva === VERSION ? `Ya tienes la última, la ${VERSION}. Refrescando por si acaso.` : `Hay versión nueva: pasas de la ${VERSION} a la ${nueva}.`, 4000);
+  try {
+    if (window.caches) await Promise.all((await caches.keys()).map((k) => caches.delete(k)));
+    const reg = await navigator.serviceWorker?.getRegistration();
+    if (reg) await reg.update().catch(() => {});
+    await Promise.all(['./', './app.js', './app.css', './video.js', './data.js', './core.js', './runpod.js', './comic.js'].map((u) => fetch(u, { cache: 'reload' }).catch(() => {})));
+  } catch { /* se recarga igual */ }
+  setTimeout(() => location.reload(), 900);
+}
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 navigator.storage?.persist?.().catch(() => {});
 boot();
