@@ -557,6 +557,42 @@ def _p_planos(c, frm, count, total, sung, notes, antes):
     return "\n".join(parts)
 
 
+def _personajes_en_ingles(tpl, chars):
+    """Deja el aspecto de cada personaje como una lista corta en inglés, que es lo que entienden los modelos de imagen."""
+    if not chars:
+        return chars
+    prompt = ("Rewrite each character description as a compact English tag list for an image generator (max 25 words each): "
+              "adult, gender, age, hair, face, build, clothes with colors. Translate if needed. Keep the names.\n\n"
+              + "\n".join("- %s: %s" % (c.get("name") or "Character", c["look"]) for c in chars)
+              + '\n\nAnswer with JSON only:\n{"characters":[{"name":"...","look":"..."}]}')
+    try:
+        got = _llm_json(tpl, prompt, 500).get("characters") or []
+        for c, g in zip(chars, got):
+            if isinstance(g, dict) and str(g.get("look") or "").strip():
+                c["look"] = str(g["look"]).strip()
+    except Exception:
+        pass
+    return chars
+
+
+def _con_aspecto(text, chars):
+    """Cambia la primera mención de cada personaje por su aspecto completo, para que salga igual en todos los planos."""
+    for c in chars:
+        nombre = (c.get("name") or "").strip()
+        if len(nombre) < 2 or not (c.get("look") or "").strip():
+            continue
+        rx = re.compile(r"(?:\b(?:the|el|la)\s+)?\b" + re.escape(nombre) + r"\b(?:'s)?", re.I)
+        hecho = [False]
+
+        def cambia(m):
+            if hecho[0]:
+                return "the same person" if not m.group(0).endswith("'s") else "their"
+            hecho[0] = True
+            return "a person (" + c["look"].strip().rstrip(".") + ")" + ("'s" if m.group(0).endswith("'s") else "")
+        text = rx.sub(cambia, text)
+    return text
+
+
 def op_director(inp, avisa=lambda d: None):
     """Hace un videoclip entero en la gráfica: letra, concepto, guion, planos y montaje.
 
@@ -611,6 +647,8 @@ def op_director(inp, avisa=lambda d: None):
                 c["look"] = r.get("look") if r.get("look") in inp["looks"] else next(iter(inp["looks"]))
             if not c["chars"] and isinstance(r.get("characters"), list):
                 c["chars"] = [{"name": str(x.get("name") or ""), "look": str(x["look"])} for x in r["characters"][:3] if isinstance(x, dict) and x.get("look")]
+        if not inp.get("chars"):          # los que escribió el usuario se respetan tal cual
+            c["chars"] = _personajes_en_ingles(inp["llm"], c["chars"])
         c["kind_name"], c["kind_hint"] = kinds[c["kind"]]["name"], kinds[c["kind"]]["hint"]
         est["concept"] = c
         _estado_write(pid, est)
@@ -650,9 +688,11 @@ def op_director(inp, avisa=lambda d: None):
         if time.time() - t0 > budget:
             paso("pausa", "Sigo en otra tanda")
             return {"continuar": True, "estado": est, "seconds": round(time.time() - t0, 1)}
-        image = s["image"] + (", adult" if explicito(s["image"]) else "")
+        sexual = explicito(s["image"])
+        image = _con_aspecto(s["image"], c["chars"]) + (", adult" if sexual else "")
+        solo_adultos = "child, loli, shota, underage, toddler, kid" if sexual else ""
         motion = ". ".join(x for x in (s["motion"], look_en) if x)
-        stop = limites(image + " " + motion, "", has_ref)
+        stop = limites(s["image"] + " " + image + " " + motion, "", has_ref)
         if stop:
             s["state"], s["note"] = "blocked", stop
             continue
@@ -662,7 +702,7 @@ def op_director(inp, avisa=lambda d: None):
         for node in wf.values():
             for k, v in list(node.get("inputs", {}).items()):
                 if isinstance(v, str) and "CALIMA_" in v:
-                    node["inputs"][k] = v.replace("CALIMA_IMG", image).replace("CALIMA_MOV", motion).replace("CALIMA_LOOK", look_en).replace("CALIMA_TAG", tag)
+                    node["inputs"][k] = v.replace("CALIMA_IMG", image).replace("CALIMA_MOV", motion).replace("CALIMA_LOOK", look_en).replace("CALIMA_NEG", solo_adultos).replace("CALIMA_TAG", tag)
                 elif k in ("seed", "noise_seed") and isinstance(v, (int, float)) and not isinstance(v, bool):
                     node["inputs"][k] = s["seed"] % (2 ** 40)
         out = run_prompt({"workflow": wf, "timeout": 1500, "save": {"pid": pid, "name": name(i)}, "solo_guardar": True})
