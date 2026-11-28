@@ -22,6 +22,7 @@ const ICON = {
   ref: '<rect x="4" y="5" width="16" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M4 17l5-4 4 3 3-2 4 3"/>',
   reuse: '<path d="M5 7h10M5 12h14M5 17h8"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
+  thumb: '<path d="M7 11v9H4v-9zM7 11l4-7c1.5 0 2.5 1 2.5 2.5V10H19a2 2 0 0 1 2 2.3l-1 6A2 2 0 0 1 18 20H7"/>',
   trash: '<path d="M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13"/>',
 };
 const svg = (name) => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.innerHTML = ICON[name]; return s; };
@@ -117,6 +118,7 @@ function prepare(text, st, m, o) {
 const video = initVideo({
   app, prepare, model, icoBtn, sheet: (t, b) => sheet(t, b),
   limits: (text, hasRef) => checkLimits({ positive: text, negative: '', hasRef }),
+  memoria: () => memoriaEnvio(),
   view: () => view, setView: (v) => { view = v; }, showCreate: () => showCreate(),
   autosave: (items) => { if (S.autosave && !isIOS) saveItems(items).catch(() => {}); },
 });
@@ -180,7 +182,7 @@ async function generate(over = {}) {
   });
   const extra = !fix ? null : { texto: {
     es: text, neg: looksSpanish(S.negative) ? S.negative : '', mejorar: !!S.improve, modo: (FAMILIES[family] || FAMILIES.sdxl).mode === 'nl' ? 'nl' : 'tags',
-    has_ref: photoRef, llm: llmGraph({ llm, prompt: 'x', maxLength: 400, seed: 1 }),
+    has_ref: photoRef, llm: llmGraph({ llm, prompt: 'x', maxLength: 400, seed: 1 }), memoria: S.improve ? memoriaEnvio() : null,
   } };
   if (wf && wf.needsImage && !useRef) return toast('Este workflow necesita una imagen de referencia.');
 
@@ -570,12 +572,58 @@ function openViewer(items, start) {
       act('again', 'Variar', (it) => { close(); reuse(it); showCreate(); generate(); }),
       act('ref', 'Referencia', async (it) => { const b = await gallery.blob(it.id); close(); showCreate(); if (b) setRef(b, !(it.photo ?? it.ref)); }),
       act('reuse', 'Reusar', (it) => { close(); reuse(it); showCreate(); toast('Prompt y ajustes cargados'); }),
+      act('thumb', 'Puntuar', voteSheet),
       act('info', 'Datos', infoSheet),
       act('trash', 'Borrar', async (it) => { if (confirm('¿Borrar esta imagen de la galería?')) { await gallery.remove([it.id]); close(); if (view === 'gallery') showGallery(); else { results = results.filter((r) => r.id !== it.id); paintStage(); } } })));
   slides.addEventListener('scroll', () => requestAnimationFrame(sync), { passive: true });
   document.body.append(box);
   slides.scrollLeft = start * slides.clientWidth;
   sync();
+}
+
+// -------------------------------------------------------------------- lo que la IA aprende de ti
+// Los pulgares y los deseos fijos se guardan aquí y viajan con cada encargo: el director y «Mejorar» los tienen en cuenta.
+function memoria() { return Object.assign({ votos: [], notas: '' }, store.get('memoria', {})); }
+function memoriaEnvio() {
+  const m = memoria();
+  const txt = (v) => m.votos.filter((x) => x.v === v).slice(-8).map((x) => x.t);
+  return { gusta: txt(1), evita: txt(-1), notas: m.notas.split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 8) };
+}
+async function vote(it, v) {
+  const m = memoria();
+  m.votos = m.votos.filter((x) => x.id !== it.id);
+  const t = [it.promptEn || it.prompt, it.styleName && `style: ${it.styleName}`, it.model && `model: ${short(it.model)}`, it.kind === 'video' ? 'music video' : ''].filter(Boolean).join(' | ').slice(0, 260);
+  if (v && t) m.votos.push({ id: it.id, v, t, m: it.model || '', s: it.styleName || '' });
+  m.votos = m.votos.slice(-80);
+  store.set('memoria', m);
+  it.vote = v;
+  const blob = await gallery.blob(it.id);
+  if (blob) await gallery.put(it, blob);
+}
+function voteSheet(it) {
+  sheet('¿Qué tal ha salido?', (s) => {
+    const opt = (v, label, note) => h('button.row', { onclick: async () => { await vote(it, v); s.close(); toast(v ? 'Apuntado. La IA lo tendrá en cuenta.' : 'Sin nota.'); } }, h('span', label, h('small', note)), h('em', (it.vote || 0) === v ? 'Elegido' : ''));
+    s.body.append(
+      opt(1, 'Bien', 'Así me gusta: que tire hacia esto.'),
+      opt(0, 'Normal', 'Ni fu ni fa. No cuenta.'),
+      opt(-1, 'Mal', 'Esto no: que lo evite.'),
+      h('p.note', 'La IA no se reentrena sola: lo que apuntas aquí se le pasa como gustos tuyos cada vez que mejora un prompt o dirige un vídeo.'));
+  });
+}
+function memoriaSheet(done) {
+  sheet('Lo que la IA sabe de tus gustos', (s) => {
+    const m = memoria();
+    const n = (v) => m.votos.filter((x) => x.v === v).length;
+    const tops = (key) => { const c = {}; m.votos.forEach((x) => { if (x[key]) { c[x[key]] = c[x[key]] || [0, 0]; c[x[key]][x.v > 0 ? 0 : 1]++; } }); return Object.entries(c).sort((a, b) => (b[1][0] - b[1][1]) - (a[1][0] - a[1][1])).slice(0, 5); };
+    s.body.append(
+      h('p.note', `Has puntuado ${m.votos.length} resultados: ${n(1)} bien y ${n(-1)} mal.`),
+      tops('m').length ? [h('h3', 'Modelos que mejor te salen'), tops('m').map(([k, c]) => h('div.row', h('span', short(k)), h('em', `${c[0]} bien · ${c[1]} mal`)))] : null,
+      tops('s').length ? [h('h3', 'Estilos'), tops('s').map(([k, c]) => h('div.row', h('span', k), h('em', `${c[0]} bien · ${c[1]} mal`)))] : null,
+      h('h3', 'Deseos fijos'),
+      h('p.note', 'Una frase por línea. La IA los respeta siempre: «nada de gente con gafas», «luz cálida de atardecer», «planos largos y lentos»…'),
+      h('textarea.inp', { value: m.notas, style: { minHeight: '110px' }, 'aria-label': 'Deseos fijos', oninput: (e) => { const mm = memoria(); mm.notas = e.target.value; store.set('memoria', mm); } }),
+      h('button.btn.ghost', { onclick: () => { if (confirm('¿Borrar todas las puntuaciones? Los deseos fijos se quedan.')) { const mm = memoria(); mm.votos = []; store.set('memoria', mm); s.close(); done && done(); } } }, 'Olvidar las puntuaciones'));
+  });
 }
 
 function reuse(it) {
@@ -707,6 +755,8 @@ async function showSettings() {
     workflows.map((w) => h('div.row', h('span', w.name, h('small', w.needsImage ? 'Pide imagen de referencia' : 'Texto a imagen')),
       h('button.link.warn', { onclick: () => { workflows = workflows.filter((x) => x.id !== w.id); if (S.wfId === w.id) S.wfId = null; store.set('workflows', workflows); persist(); again(); } }, 'Quitar'))),
     h('button.row', { onclick: () => workflowSheet(again) }, h('span', 'Importar workflow')),
+    h('h3', 'Aprendizaje'),
+    h('button.row', { onclick: () => memoriaSheet(again) }, h('span', 'Tus gustos y deseos fijos', h('small', 'Lo que has puntuado y lo que la IA debe respetar siempre')), h('em', 'Ver')),
     h('h3', 'Este dispositivo'),
     h('div.row', h('span', 'Espacio usado por la galería'), h('em', used || 'sin datos')),
     h('button.row.danger', { onclick: async () => { if (confirm('¿Borrar toda la galería de este dispositivo?')) { await gallery.clear(); results = []; toast('Galería vacía'); again(); } } }, h('span', 'Borrar la galería')),

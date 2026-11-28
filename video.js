@@ -17,7 +17,7 @@ const KINDS = [
   { id: 'mixto', name: 'Mixto', hint: 'alterna actuación del artista con escenas de la historia' },
   { id: 'visual', name: 'Visual', hint: 'imágenes y ambientes, sin trama' },
 ];
-const LOOKS = ['Cine', 'Neón', 'Plastilina', 'Pop', 'Anime', 'Foto realista', 'Blanco y negro', 'Años 80'];
+const LOOKS = ['Cine', 'Neón', 'Plastilina', 'Pop', 'Anime', 'Foto realista', 'Blanco y negro', 'Años 80', 'Animación 3D', 'Cómic', 'Acuarela', 'Cyberpunk', 'Terror gótico', 'Western', 'Documental', 'Onírico', 'Urbano', 'Tropical'];
 const LOOK_EN = {
   Cine: 'cinematic film still, anamorphic lens, dramatic lighting, shallow depth of field, film grain',
   'Neón': 'neon noir, glowing neon signs, wet streets, magenta and cyan light, night',
@@ -27,7 +27,21 @@ const LOOK_EN = {
   'Foto realista': 'photorealistic, natural light, 35mm photo, true to life skin and textures',
   'Blanco y negro': 'black and white, high contrast, classic film photography',
   'Años 80': '1980s aesthetic, VHS look, retro fashion, synthwave colors',
+  'Animación 3D': '3D animated feature film look, stylized characters, soft global illumination, vivid colors',
+  'Cómic': 'comic book illustration, bold ink outlines, halftone shading, dynamic composition',
+  Acuarela: 'watercolor painting, soft washes of color, visible paper texture, delicate',
+  Cyberpunk: 'cyberpunk city, holograms, rain, dense futuristic architecture, teal and orange glow',
+  'Terror gótico': 'gothic horror, fog, candlelight, deep shadows, desaturated colors, eerie mood',
+  Western: 'western film, dusty desert town, harsh daylight, wide landscapes, warm earth tones',
+  Documental: 'documentary footage, handheld camera, available light, candid and raw',
+  'Onírico': 'dreamlike, soft glow, pastel haze, floating particles, surreal atmosphere',
+  Urbano: 'urban street style, graffiti walls, concrete, wide angle lens, golden hour haze, hip hop video look',
+  Tropical: 'tropical island, volcanic landscape, turquoise sea, palm trees, warm saturated colors',
 };
+const TRANS = [['', 'Corte'], ['fundido', 'Fundido'], ['negro', 'A negro'], ['destello', 'Destello'], ['deslizar', 'Deslizar'], ['barrido', 'Barrido'], ['zoom', 'Zoom'], ['circulo', 'Círculo'], ['pixel', 'Píxel'], ['disolver', 'Disolver'], ['radial', 'Radial'], ['mezcla', 'Mezcla de todas']];
+const FX = [['', 'Ninguno'], ['cine', 'Cine con bandas'], ['grano', 'Grano de película'], ['vhs', 'VHS'], ['retro', 'Retro'], ['bn', 'Blanco y negro'], ['vibrante', 'Colores vivos'], ['calido', 'Cálido'], ['frio', 'Frío'], ['sueno', 'Resplandor']];
+const QUAL = [[0, '480p'], [720, 'HD 720p'], [1080, 'Full HD 1080p']];
+const TRI = { auto: 'Que decida la IA', si: 'Sí', no: 'No' };
 const NEG = 'static, frozen, blurry, low quality, distorted face, extra limbs, deformed hands, text, subtitles, watermark, jpeg artifacts';
 
 const pad = (n) => String(n).padStart(3, '0');
@@ -50,6 +64,43 @@ export function wanFiles() {
     te: pick(caps.clipsSingle, /umt5_xxl/i), vae: pick(caps.vaes, /wan_2\.1_vae/i),
   };
   return Object.values(f).every(Boolean) ? f : null;
+}
+
+/** Archivos del modelo que mueve los labios con el audio (Wan 2.2 S2V). */
+export function s2vFiles() {
+  const f = {
+    unet: pick(caps.unets, /wan2\.2_s2v/i), lora: pick(caps.loras, /lightx2v_I2V_14B_480p/i) || pick(caps.loras, /lightx2v.*(t2v|i2v)/i),
+    te: pick(caps.clipsSingle, /umt5_xxl/i), vae: pick(caps.vaes, /wan_2\.1_vae/i),
+  };
+  return Object.values(f).every(Boolean) ? { ...f, enc: 'wav2vec2_large_english_fp16.safetensors' } : null;
+}
+
+/** Añade a un grafo una persona que habla o canta: src es su imagen, audio el archivo de sonido; prev, el clip anterior para seguir sin saltos. */
+export function addS2V(g, src, { files, positive, w, hh, seed, prefix, audio, prev }) {
+  Object.assign(g, {
+    s_fit: { class_type: 'ImageScale', inputs: { image: src, upscale_method: 'lanczos', width: w, height: hh, crop: 'center' } },
+    s_un: { class_type: 'UNETLoader', inputs: { unet_name: files.unet, weight_dtype: 'default' } },
+    s_lo: { class_type: 'LoraLoaderModelOnly', inputs: { model: ['s_un', 0], lora_name: files.lora, strength_model: 1 } },
+    s_ms: { class_type: 'ModelSamplingSD3', inputs: { model: ['s_lo', 0], shift: 8 } },
+    s_te: { class_type: 'CLIPLoader', inputs: { clip_name: files.te, type: 'wan' } },
+    s_pos: { class_type: 'CLIPTextEncode', inputs: { clip: ['s_te', 0], text: positive } },
+    s_neg: { class_type: 'CLIPTextEncode', inputs: { clip: ['s_te', 0], text: NEG + ', closed mouth, out of sync lips' } },
+    s_vae: { class_type: 'VAELoader', inputs: { vae_name: files.vae } },
+    s_ael: { class_type: 'AudioEncoderLoader', inputs: { audio_encoder_name: files.enc } },
+    s_au: { class_type: 'LoadAudio', inputs: { audio } },
+    s_aee: { class_type: 'AudioEncoderEncode', inputs: { audio_encoder: ['s_ael', 0], audio: ['s_au', 0] } },
+    s_s2v: { class_type: 'WanSoundImageToVideo', inputs: { positive: ['s_pos', 0], negative: ['s_neg', 0], vae: ['s_vae', 0], width: w, height: hh, length: FRAMES, batch_size: 1, audio_encoder_output: ['s_aee', 0], ref_image: ['s_fit', 0] } },
+    s_k: { class_type: 'KSampler', inputs: { model: ['s_ms', 0], seed, steps: 4, cfg: 1, sampler_name: 'uni_pc', scheduler: 'simple', positive: ['s_s2v', 0], negative: ['s_s2v', 1], latent_image: ['s_s2v', 2], denoise: 1 } },
+    s_dec: { class_type: 'VAEDecode', inputs: { samples: ['s_k', 0], vae: ['s_vae', 0] } },
+    s_vid: { class_type: 'CreateVideo', inputs: { images: ['s_dec', 0], fps: FPS, audio: ['s_au', 0] } },
+    s_save: { class_type: 'SaveVideo', inputs: { video: ['s_vid', 0], filename_prefix: prefix, format: 'mp4', codec: 'h264' } },
+  });
+  if (prev) {
+    g.s_prev = { class_type: 'LoadVideo', inputs: { file: prev } };
+    g.s_prevc = { class_type: 'GetVideoComponents', inputs: { video: ['s_prev', 0] } };
+    g.s_s2v.inputs.ref_motion = ['s_prevc', 0];
+  }
+  return g;
 }
 
 /** Añade a un grafo la animación de una imagen: src es la salida de imagen ([nodo, 0]). */
@@ -101,9 +152,11 @@ export function initVideo(ctx) {
   const blank = () => ({
     id: 'v' + Date.now().toString(36), ver: 0, segs: null, idea: '', lyrics: '', director: '', kind: 'historia', look: 'Cine', ratio: '16:9',
     span: 'full', custom: 60, start: 0, fade: true, auto: { kind: true, look: true }, job: null, song: null, chars: [], shots: [], final: null,
+    lips: 'auto', dance: 'auto', asked: false, trans: 'fundido', fx: '', q: 0, smooth: false,
   });
   let D = Object.assign(blank(), store.get('video', {}));
   D.auto = D.auto || { kind: false, look: false };
+  D = Object.assign({ lips: 'auto', dance: 'auto', asked: false, trans: 'fundido', fx: '', q: 0, smooth: false }, D);
   const save = () => store.set('video', D);
   let audio = null;            // File de la canción (solo en memoria: hay que volver a elegirla tras recargar)
   let busy = '';
@@ -226,6 +279,25 @@ Use one to three characters. All characters are adults.`;
     return { workflow: addWan(g, src, { files, positive: 'CALIMA_IMG. CALIMA_MOV', w, hh, seed: 1, prefix: 'calima/CALIMA_TAG' }) };
   }
 
+  /** Igual que plantilla(), pero el plano canta: la imagen se anima con el trozo de canción que le toca. */
+  function plantillaVoz() {
+    const files = s2vFiles();
+    const m = ctx.model();
+    if (!files || !m) return null;
+    const [w, hh] = SIZES[D.ratio] || SIZES['16:9'];
+    const st = { id: 'video', name: 'Vídeo', kind: 'art', tags: '{prompt}, CALIMA_LOOK', nl: '{prompt}. CALIMA_LOOK.', neg: 'text, watermark, logo, split screen, collage, closed mouth, CALIMA_NEG' };
+    const [iw, ih] = sizeFor(D.ratio, m.family);
+    const made = ctx.prepare('CALIMA_IMG', st, m, { w: iw, h: ih, seed: 1, hasRef: false, prefix: 'calima/CALIMA_TAG-img' });
+    if (made.stop) return null;
+    const g = made.graph;
+    const key = Object.keys(g).find((k) => g[k].class_type === 'SaveImage');
+    if (!key) return null;
+    const src = g[key].inputs.images;
+    delete g[key];
+    return addS2V(g, src, { files, positive: 'CALIMA_IMG. CALIMA_MOV', w, hh, seed: 1, prefix: 'calima/CALIMA_TAG', audio: 'CALIMA_AUD' });
+  }
+  const montaje = () => ({ trans: D.trans || '', efecto: D.fx || '', calidad: D.q || 0, fluido: !!D.smooth, vertical: D.ratio === '9:16', shot: SHOT });
+
   /** Lo que tarda y cuesta, a ojo: un plano son unos dos minutos de gráfica de 24 GB. */
   const estimate = (n) => { const min = Math.round(n * 2 + 4); return `unos ${min < 60 ? min + ' min' : (Math.round(min / 6) / 10) + ' h'} de gráfica, alrededor de ${(min * 0.0125).toFixed(2)} $`; };
 
@@ -235,20 +307,20 @@ Use one to three characters. All characters are adults.`;
     if (est.segs?.length) D.segs = est.segs;
     const c = est.concept;
     if (c) { if (c.idea) D.idea = c.idea; if (KINDS.some((k) => k.id === c.kind)) D.kind = c.kind; if (LOOKS.includes(c.look)) D.look = c.look; if (c.chars?.length && !D.chars.length) D.chars = c.chars.map((x) => ({ name: x.name || '', look: x.look || '' })); }
-    if (est.shots?.length) D.shots = est.shots.map((x, i) => ({ image: x.image, motion: x.motion, seed: x.seed, state: x.state === 'done' ? 'done' : x.state === 'blocked' ? 'blocked' : x.state === 'error' ? 'error' : 'new', note: x.note || '', own: D.shots[i]?.own }));
+    if (est.shots?.length) D.shots = est.shots.map((x, i) => ({ image: x.image, motion: x.motion, seed: x.seed, act: x.act || 'none', state: x.state === 'done' ? 'done' : x.state === 'blocked' ? 'blocked' : x.state === 'error' ? 'error' : 'new', note: x.note || '', own: D.shots[i]?.own }));
     save();
   }
 
-  async function fetchFinal(fin, pid) {
+  async function fetchFinal(fin, pid, meta) {
     const blob = await getFile(fin.name, fin.size, pid);
-    const slug = (D.song?.name || D.idea || 'videoclip').toLowerCase().normalize('NFD').replace(/\.\w{2,4}$/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'videoclip';
+    const slug = (meta?.name || D.song?.name || D.idea || 'videoclip').toLowerCase().normalize('NFD').replace(/\.\w{2,4}$/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'videoclip';
     let t = { thumb: null, w: 0, h: 0 };
     if (fin.poster) { try { t = await makeThumb(b64Blob(fin.poster, 'image/jpeg'), 480); } catch { /* sin miniatura */ } }
-    const item = { id: `video-${D.id}-${Date.now().toString(36)}`, created: Date.now(), name: `${slug}.mp4`, prompt: D.idea, styleName: D.look, mime: 'video/mp4', kind: 'video', thumb: t.thumb, pw: t.w, ph: t.h };
+    const item = { id: `video-${D.id}-${Date.now().toString(36)}`, created: Date.now(), name: `${slug}.mp4`, prompt: meta ? meta.prompt : D.idea, styleName: meta ? 'Podcast' : D.look, mime: 'video/mp4', kind: 'video', thumb: t.thumb, pw: t.w, ph: t.h };
     await gallery.put(item, blob);
     if (!pid) { D.final = { id: item.id, size: blob.size, clips: fin.clips }; save(); }
     ctx.autosave([item]);
-    toast('Videoclip listo en la galería.', 6000);
+    toast(meta ? 'Vídeo listo en la galería.' : 'Videoclip listo en la galería.', 6000);
   }
 
   /** Sigue un trabajo del director hasta que acabe. Se puede cerrar la app: la gráfica sigue sola. */
@@ -295,14 +367,16 @@ Use one to three characters. All characters are adults.`;
       idea: D.idea, notes: D.director, kind: D.auto.kind ? '' : D.kind, look: D.auto.look ? '' : D.look, lyrics: D.lyrics, segs: D.segs || [],
       chars: D.chars.filter((c) => c.look.trim()), has_ref: D.chars.some((c) => c.upload), fade: D.fade ? 0.6 : 0,
       kinds: KINDS, looks: LOOK_EN, llm: llmGraph({ llm: llmName(), prompt: 'x', maxLength: 1200, seed: 1 }), plano: t.workflow,
+      plano_voz: D.song && D.lips !== 'no' ? plantillaVoz() : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), ...montaje(),
     };
   }
 
   /** Videoclip entero en la gráfica: letra, idea, guion, planos y montaje. */
   async function autopilot(keep) {
-    if ((caps.server || 0) < 5) return toast('La gráfica tiene una versión antigua. Ve a Ajustes, Actualizar la lista de modelos, y prueba otra vez.', 7000);
+    if ((caps.server || 0) < 6) return toast('La gráfica tiene una versión antigua. Ve a Ajustes, Actualizar la lista de modelos, y prueba otra vez.', 7000);
     if (!llmName()) return toast('Falta el modelo de texto en el volumen.', 6000);
     if (!D.song && !D.idea.trim() && !D.lyrics.trim()) return toast('Sube la canción o cuenta de qué va.');
+    if (D.song && !D.asked && !keep) return preguntas(() => autopilot(false));
     try {
       if (!keep || !D.ver) { D.ver = (D.ver || 0) + 1; D.shots = []; D.final = null; thumbs.clear(); owns.clear(); }
       const input = lastInput();
@@ -312,6 +386,19 @@ Use one to three characters. All characters are adults.`;
       D.job = (await rp('/run', { input }, 60000)).id; save();
       follow();
     } catch (e) { piloting = false; busy = ''; paint(); toast(e.message || explain(e), 7000); }
+  }
+
+  /** Antes de empezar, el director pregunta lo que no puede adivinar: si alguien canta a cámara y si hay baile. */
+  function preguntas(go) {
+    ctx.sheet('Antes de rodar', (sh) => {
+      const tri = (key) => h('div.seg', Object.keys(TRI).map((v) => h('button', { class: D[key] === v ? 'on' : '', onclick: (e) => { D[key] = v; save(); [...e.target.parentNode.children].forEach((b) => b.classList.toggle('on', b === e.target)); } }, TRI[v])));
+      sh.body.append(
+        h('h3', '¿Alguien canta a cámara moviendo los labios?'), tri('lips'),
+        h('p.note', s2vFiles() ? 'Los planos que canten se sincronizan con la voz de ese trozo de la canción. Solo se usan donde la letra tiene voz.' : 'Falta el modelo de labios en el volumen: de momento saldría sin cantar.'),
+        h('h3', '¿Hay baile?'), tri('dance'),
+        h('p.note', 'Si eliges «Que decida la IA», lo resuelve según la canción y el tipo de videoclip. El primer protagonista de la lista es quien canta.'),
+        h('button.btn', { style: { background: 'var(--calima)' }, onclick: () => { D.asked = true; save(); sh.close(); go(); } }, 'Rodar'));
+    });
   }
 
   /** Videoclips montados que siguen en el volumen: se pueden traer a este dispositivo o borrar. */
@@ -324,8 +411,8 @@ Use one to three characters. All characters are adults.`;
       if (!list.length) sh.body.append(h('p.note', 'No hay ningún videoclip montado en el volumen.'));
       for (const p of list) {
         sh.body.append(h('div', null,
-          h('div.row', h('span', new Date(p.t * 1000).toLocaleString('es-ES', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }), h('small', `${(p.size / 1e6).toFixed(1)} MB${p.clips ? ` · ${p.clips} planos` : ''}${p.idea ? '. ' + p.idea : ''}`))),
-          h('button.btn', { onclick: async () => { sh.close(); try { busy = 'Trayendo el vídeo'; paint(); await fetchFinal({ name: 'final.mp4', size: p.size, clips: p.clips }, p.pid); } catch (e) { toast(e.message || explain(e), 7000); } busy = ''; paint(); } }, 'Traer a la galería'),
+          h('div.row', h('span', new Date(p.t * 1000).toLocaleString('es-ES', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }), h('small', `${p.tipo === 'podcast' ? 'Podcast · ' : ''}${(p.size / 1e6).toFixed(1)} MB${p.clips ? ` · ${p.clips} planos` : ''}${p.idea ? '. ' + p.idea : ''}`))),
+          h('button.btn', { onclick: async () => { sh.close(); try { busy = 'Trayendo el vídeo'; paint(); await fetchFinal({ name: 'final.mp4', size: p.size, clips: p.clips }, p.pid, p.tipo === 'podcast' ? { name: 'podcast', prompt: p.idea || 'Podcast' } : null); } catch (e) { toast(e.message || explain(e), 7000); } busy = ''; paint(); } }, 'Traer a la galería'),
           h('button.btn.ghost', { onclick: async () => { if (!confirm('¿Borrar este videoclip y sus planos de RunPod?')) return; sh.close(); try { await runJob({ op: 'rm', pid: p.pid }); toast('Borrado de RunPod.'); } catch (e) { toast(e.message || explain(e), 6000); } } }, 'Borrar de RunPod')));
       }
     });
@@ -444,11 +531,11 @@ Use one to three characters. All characters are adults.`;
     busy = ''; paint();
   }
 
-  async function putFile(file, name) {
+  async function putFile(file, name, pid, what = 'la canción') {
     for (let off = 0; off < file.size; off += CHUNK) {
-      busy = `Subiendo la canción: ${Math.round((off / file.size) * 100)} %`; paint();
+      busy = `Subiendo ${what}: ${Math.round((off / file.size) * 100)} %`; paint();
       const up = await uploadRef(file.slice(off, off + CHUNK), name);
-      await runJob({ op: 'put', pid: D.id, name, offset: off, data: up.file.data });
+      await runJob({ op: 'put', pid: pid || D.id, name, offset: off, data: up.file.data });
     }
   }
 
@@ -470,7 +557,7 @@ Use one to three characters. All characters are adults.`;
     try {
       if (D.song) await ensureSong();
       busy = 'Montando el videoclip…'; paint();
-      const out = await runJob({ op: 'montar', pid: D.id, shots, audio: D.song ? audioName() : null, start: D.start, duration: Math.min(duration(), shots.length * SHOT), fade: D.fade ? 0.6 : 0, out: 'final.mp4' }, 30 * 60000);
+      const out = await runJob({ op: 'montar', pid: D.id, shots, audio: D.song ? audioName() : null, start: D.start, duration: Math.min(duration(), shots.length * SHOT), fade: D.fade ? 0.6 : 0, out: 'final.mp4', ...montaje() }, 90 * 60000);
       await fetchFinal(out);
       busy = ''; paint();
       return;
@@ -529,13 +616,144 @@ Use one to three characters. All characters are adults.`;
     });
   }
 
+  // ------------------------------------------------------------------ podcast: tu modelo hablando con el audio que subes
+  const blankPod = () => ({ id: 'k' + Date.now().toString(36), ver: 0, audio: null, foto: null, texto: '', ratio: '16:9', span: 'full', custom: 60, start: 0, cams: true, fx: '', q: 0, smooth: false, job: null, final: null, mine: false });
+  let P = Object.assign(blankPod(), store.get('podcast', {}));
+  const saveP = () => store.set('podcast', P);
+  let mode = store.get('videoMode', 'clip');
+  let podAudio = null; let podFoto = null; let podThumb = null; let podFollowing = false; let podProg = null;
+  const podDur = () => {
+    const a = P.audio?.duration || 0;
+    if (P.span === 'custom') return Math.max(5, Math.min(Number(P.custom) || 60, a ? a - P.start : 3600));
+    return a ? Math.max(5, a - P.start) : 60;
+  };
+  const podCount = () => Math.min(720, Math.ceil(podDur() / SHOT));
+  const podEstimate = (n) => { const min = Math.round(n * 2.6 + 3); return `unos ${min < 60 ? min + ' min' : (Math.round(min / 6) / 10) + ' h'} de gráfica, alrededor de ${(min * 0.0125).toFixed(2)} $`; };
+  const podAudioName = () => 'audio' + (/\.\w{2,4}$/.exec(P.audio?.name || '')?.[0].toLowerCase() || '.mp3');
+
+  function podInput() {
+    const files = s2vFiles();
+    if (!files) throw new Error('Falta el modelo de labios en el volumen, o la lista está sin actualizar (Ajustes, Actualizar la lista de modelos).');
+    const [w, hh] = SIZES[P.ratio] || SIZES['16:9'];
+    const voz = addS2V({ s_in: { class_type: 'LoadImage', inputs: { image: 'CALIMA_REF' } } }, ['s_in', 0], { files, positive: 'CALIMA_IMG', w, hh, seed: 1, prefix: 'calima/CALIMA_TAG', audio: 'CALIMA_AUD', prev: 'CALIMA_PREV' });
+    return { op: 'podcast', pid: P.id, ver: P.ver, audio: podAudioName(), foto: 'modelo.jpg', texto: P.texto, start: P.start, duration: podDur(), shot: SHOT, w, h: hh,
+      camaras: P.cams, fade: 0.4, efecto: P.fx || '', calidad: P.q || 0, fluido: !!P.smooth, vertical: P.ratio === '9:16', voz,
+      llm: llmName() ? llmGraph({ llm: llmName(), prompt: 'x', maxLength: 300, seed: 1 }) : null };
+  }
+
+  async function podFollow() {
+    if (podFollowing || !P.job) return;
+    podFollowing = true; paint();
+    try {
+      for (;;) {
+        let st;
+        try { st = await rp('/status/' + P.job, undefined, 20000); } catch (e) {
+          if (e.status === 404) st = { status: 'GONE' }; else { await new Promise((r) => setTimeout(r, 6000)); continue; }
+        }
+        if (st.status === 'IN_QUEUE') podProg = { msg: 'Esperando una gráfica libre', hechos: 0, total: podCount() };
+        else if (st.status === 'IN_PROGRESS') { if (st.output?.msg) podProg = st.output; }
+        else {
+          const out = st.output || {};
+          if (st.status === 'COMPLETED' && out.continuar) { P.job = (await rp('/run', { input: podInput() }, 60000)).id; saveP(); continue; }
+          P.job = null; saveP();
+          let fin = st.status === 'COMPLETED' && !out.error ? out.final : null;
+          if (st.status !== 'COMPLETED') fin = (await runJob({ op: 'estado', pid: P.id }).catch(() => ({}))).estado?.final;
+          if (fin) { busy = 'Trayendo el vídeo'; paint(); await fetchFinal(fin, P.id, { name: (P.audio?.name || 'podcast'), prompt: P.texto || 'Podcast' }); P.final = { clips: fin.clips }; saveP(); }
+          else toast(out.detail?.message || (st.status === 'CANCELLED' ? 'Parado. Lo hecho se queda guardado.' : 'La gráfica cortó el trabajo. Dale a continuar y sigue por donde iba.'), 8000);
+          break;
+        }
+        paint();
+        await new Promise((r) => setTimeout(r, 5000));
+      }
+    } catch (e) { toast(e.message || explain(e), 7000); }
+    podFollowing = false; busy = ''; podProg = null; paint();
+  }
+
+  async function podGo(keep) {
+    if ((caps.server || 0) < 6) return toast('La gráfica tiene una versión antigua. Ve a Ajustes, Actualizar la lista de modelos, y prueba otra vez.', 7000);
+    if (!P.audio || !P.foto) return toast('Sube el audio del podcast y la imagen de quien habla.');
+    if (!P.mine) return toast('Marca antes que la imagen es tuya o que tienes permiso para usarla.');
+    const stop = ctx.limits(P.texto, true);
+    if (stop) return toast(stop.message || stop, 6000);
+    try {
+      if (!keep || !P.ver) { P.ver = (P.ver || 0) + 1; P.final = null; }
+      const input = podInput();
+      podFollowing = false; podProg = { msg: 'Preparando', hechos: 0, total: podCount() };
+      if (!P.audio.uploaded) { if (!podAudio) throw new Error('Vuelve a elegir el audio: al recargar la app se pierde el archivo.'); await putFile(podAudio, podAudioName(), P.id, 'el audio'); P.audio.uploaded = true; saveP(); }
+      if (!P.foto.uploaded) { if (!podFoto) throw new Error('Vuelve a elegir la imagen.'); await putFile(podFoto, 'modelo.jpg', P.id, 'la imagen'); P.foto.uploaded = true; saveP(); }
+      busy = '';
+      P.job = (await rp('/run', { input }, 60000)).id; saveP();
+      podFollow();
+    } catch (e) { busy = ''; podProg = null; paint(); toast(e.message || explain(e), 7000); }
+  }
+
+  function paintPod(body) {
+    const working = !!busy || podFollowing;
+    const sel = (opts, value, set) => h('select', { disabled: working, 'aria-label': 'Elegir', onchange: (e) => { set(e.target.value); saveP(); paint(); } }, opts.map(([v, t]) => h('option', { value: v, selected: String(v) === String(value) }, t)));
+    const seg = (list, value, set, label) => h('div.seg', list.map((x) => h('button', { class: x === value ? 'on' : '', disabled: working, onclick: () => { set(x); saveP(); paint(); } }, label(x))));
+    const audIn = h('input', { type: 'file', accept: 'audio/*,video/mp4', hidden: true, onchange: () => {
+      const file = audIn.files[0]; if (!file) return;
+      const url = URL.createObjectURL(file); const a = new Audio(); a.preload = 'metadata';
+      a.onloadedmetadata = () => { podAudio = file; P.audio = { name: file.name, duration: Math.round(a.duration * 10) / 10, uploaded: false }; P.start = 0; P.final = null; P.id = blankPod().id; if (P.foto) P.foto.uploaded = false; URL.revokeObjectURL(url); saveP(); paint(); };
+      a.onerror = () => { URL.revokeObjectURL(url); toast('No pude leer ese audio. Prueba con MP3, M4A o WAV.', 5000); };
+      a.src = url;
+    } });
+    const fotoIn = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: async () => {
+      if (!fotoIn.files[0]) return;
+      const [w, hh] = SIZES[P.ratio] || SIZES['16:9'];
+      podFoto = await fitImage(fotoIn.files[0], w * 2, hh * 2);
+      if (podThumb) URL.revokeObjectURL(podThumb);
+      podThumb = URL.createObjectURL(podFoto);
+      P.foto = { name: fotoIn.files[0].name, uploaded: false }; P.final = null; P.ver = 0; saveP(); paint();
+    } });
+    const n = podCount();
+    body.replaceChildren(
+      audIn, fotoIn,
+      h('p.note', 'Sube el audio de tu podcast y la imagen de quien lo presenta. Sale un vídeo de esa persona hablando, con los labios sincronizados con la voz.'),
+      h('h3', 'Audio'),
+      h('button.row', { disabled: working, onclick: () => audIn.click() }, h('span', P.audio ? P.audio.name : 'Subir el audio', h('small', P.audio ? `${fmtTime(P.audio.duration)}${podAudio || P.audio.uploaded ? '' : ' · hay que volver a elegirlo'}` : 'MP3, M4A o WAV. Mejor solo voz, sin música de fondo.')), h('em', P.audio ? 'Cambiar' : 'Elegir')),
+      h('h3', 'Quién habla'),
+      podThumb ? h('img', { src: podThumb, alt: '', style: { width: '100%', maxHeight: '240px', objectFit: 'contain', borderRadius: '12px' } }) : null,
+      h('button.row', { disabled: working, onclick: () => fotoIn.click() }, h('span', P.foto ? P.foto.name : 'Subir la imagen', h('small', 'De cintura para arriba, mirando a cámara y con la cara bien visible. Se recorta al formato elegido.')), h('em', P.foto ? 'Cambiar' : 'Elegir')),
+      h('button.row', { disabled: working, onclick: () => { P.mine = !P.mine; saveP(); paint(); } }, h('span', 'La imagen es mía o tengo permiso', h('small', 'Un personaje creado por ti, tú mismo o alguien que te ha dado permiso para ponerle voz.')), h('em', P.mine ? 'Sí' : 'No')),
+      h('textarea.inp', { placeholder: 'Cómo es la escena (opcional): estudio con micrófono, sentada en un sofá, gesticula mucho, sonríe…', value: P.texto, oninput: (e) => { P.texto = e.target.value; saveP(); } }),
+      h('p.note', 'Con una imagen subida no se generan desnudos ni contenido sexual.'),
+      h('h3', 'Duración'),
+      seg(['full', 'custom'], P.span, (v) => { P.span = v; }, (v) => ({ full: 'Audio entero', custom: 'Un trozo' }[v])),
+      P.span === 'custom' ? [h('div.row', h('span', 'Segundos'), h('input', { type: 'number', min: 5, max: 3600, value: P.custom, 'aria-label': 'Segundos', oninput: (e) => { P.custom = Number(e.target.value) || 60; saveP(); }, onchange: paint })),
+        h('div.row', h('span', 'Empieza en el segundo'), h('input', { type: 'number', min: 0, value: P.start, 'aria-label': 'Segundo de inicio', oninput: (e) => { P.start = Math.max(0, Number(e.target.value) || 0); saveP(); }, onchange: paint }))] : null,
+      h('p.note', `${fmtTime(podDur())} de vídeo en ${n} tramos: ${podEstimate(n)}. Prueba primero con un trozo de 30 segundos.`),
+      h('h3', 'Formato'), seg(['16:9', '9:16', '1:1'], P.ratio, (v) => { P.ratio = v; if (P.foto) { P.foto = null; podFoto = null; podThumb = null; } }, (v) => ({ '16:9': 'Horizontal', '9:16': 'Vertical', '1:1': 'Cuadrado' }[v])),
+      h('h3', 'Montaje'),
+      h('button.row', { disabled: working, onclick: () => { P.cams = !P.cams; saveP(); paint(); } }, h('span', 'Cambios de cámara', h('small', 'Alterna plano general y primeros planos cada diez o quince segundos')), h('em', P.cams ? 'Sí' : 'No')),
+      h('div.row', h('span', 'Efecto'), sel(FX, P.fx, (v) => { P.fx = v; })),
+      h('div.row', h('span', 'Calidad'), sel(QUAL, P.q, (v) => { P.q = Number(v); })),
+      h('button.row', { disabled: working, onclick: () => { P.smooth = !P.smooth; saveP(); paint(); } }, h('span', 'Movimiento fluido (32 fps)', h('small', 'El montaje tarda bastante más')), h('em', P.smooth ? 'Sí' : 'No')),
+      podFollowing || podProg ? h('div.card', { style: { margin: '12px 0', padding: '14px', borderRadius: '14px', background: 'var(--picon)' } },
+        h('strong', podProg?.msg || busy || 'En marcha'),
+        h('div', { style: { height: '6px', borderRadius: '3px', background: 'var(--linea)', margin: '10px 0 8px', overflow: 'hidden' } },
+          h('div', { style: { height: '100%', width: `${podProg?.total ? Math.round((podProg.hechos / podProg.total) * 100) : 3}%`, background: 'var(--calima)', transition: 'width .6s' } })),
+        h('p.note', podProg?.total ? `${podProg.hechos} de ${podProg.total} tramos.` : ''),
+        h('p.note', 'Trabaja sola en RunPod: puedes bloquear el móvil o cerrar la app y volver luego.'),
+        P.job ? h('button.btn.ghost', { onclick: async () => { try { await rp('/cancel/' + P.job, {}, 20000); toast('Parando. Lo hecho se queda guardado.'); } catch (e) { toast(e.message || explain(e), 6000); } } }, 'Parar') : null) : [
+        h('button.btn', { disabled: working, style: { background: 'var(--calima)', marginTop: '10px' }, onclick: () => podGo(false) }, P.final ? 'Hacer otro desde cero' : 'Hacer el vídeo del podcast'),
+        P.ver && !P.final ? h('button.btn', { disabled: working, onclick: () => podGo(true) }, 'Continuar el que quedó a medias') : null,
+        P.final ? h('p.note', `Montado con ${P.final.clips} tramos. Está en la galería.`) : null],
+      busy ? h('p.note', { style: { color: 'var(--calima)' } }, busy) : null,
+      h('button.btn.ghost', { disabled: working, onclick: stored }, 'Vídeos guardados en RunPod'),
+      h('button.btn.ghost', { disabled: working, onclick: async () => { if (!confirm('¿Borrar este podcast de RunPod? El vídeo que ya bajaste se queda en la galería.')) return; try { await runJob({ op: 'rm', pid: P.id }); toast('Borrado de RunPod.'); } catch (e) { toast(e.message || explain(e), 6000); } P = blankPod(); podAudio = null; podFoto = null; podThumb = null; saveP(); paint(); } }, 'Borrar de RunPod y empezar otro'),
+    );
+  }
+
   function paint() {
     if (ctx.view() !== 'video') return;
     const body = $('#videoBody');
     if (!body) return;
+    if (mode === 'podcast') return paintPod(body);
     const working = !!busy || running > 0 || piloting;
     const m = ctx.model();
     const seg = (list, value, set, label = (x) => x) => h('div.seg', list.map((x) => h('button', { class: x === value ? 'on' : '', disabled: working, onclick: () => { set(x); save(); paint(); } }, label(x))));
+    const sel = (opts, value, set) => h('select', { disabled: working, 'aria-label': 'Elegir', onchange: (e) => { set(e.target.value); save(); paint(); } }, opts.map(([v, t]) => h('option', { value: v, selected: String(v) === String(value) }, t)));
     const songIn = h('input', { type: 'file', accept: 'audio/*', hidden: true, onchange: () => pickSong(songIn.files[0]) });
     const charIn = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: () => { if (charIn.files[0]) describe(charIn.files[0]); } });
     const n = shotCount();
@@ -576,6 +794,15 @@ Use one to three characters. All characters are adults.`;
       D.auto.look ? null : h('div.chips', { style: { margin: '0', padding: '0 0 6px' } }, LOOKS.map((l) => h('button', { class: l === D.look ? 'chip on' : 'chip', disabled: working, onclick: () => { D.look = l; save(); paint(); } }, l))),
       h('h3', 'Formato'), seg(['16:9', '9:16', '1:1'], D.ratio, (v) => { D.ratio = v; }, (v) => ({ '16:9': 'Horizontal', '9:16': 'Vertical', '1:1': 'Cuadrado' }[v])),
       h('button.row', { disabled: working, onclick: () => { D.fade = !D.fade; save(); paint(); } }, h('span', 'Fundido al empezar y al acabar'), h('em', D.fade ? 'Sí' : 'No')),
+      D.song ? [h('h3', 'Labios y baile'),
+        h('div.row', h('span', 'Cantar a cámara', h('small', 'Labios sincronizados con la voz')), sel(Object.entries(TRI), D.lips, (v) => { D.lips = v; D.asked = true; })),
+        h('div.row', h('span', 'Baile'), sel(Object.entries(TRI), D.dance, (v) => { D.dance = v; D.asked = true; }))] : null,
+      h('h3', 'Montaje'),
+      h('div.row', h('span', 'Transición entre planos'), sel(TRANS, D.trans, (v) => { D.trans = v; })),
+      h('div.row', h('span', 'Efecto'), sel(FX, D.fx, (v) => { D.fx = v; })),
+      h('div.row', h('span', 'Calidad', h('small', 'Escalado nítido al montar')), sel(QUAL, D.q, (v) => { D.q = Number(v); })),
+      h('button.row', { disabled: working, onclick: () => { D.smooth = !D.smooth; save(); paint(); } }, h('span', 'Movimiento fluido (32 fps)', h('small', 'Calcula fotogramas intermedios. El montaje tarda bastante más.')), h('em', D.smooth ? 'Sí' : 'No')),
+      D.shots.length && done ? h('p.note', 'Para cambiar transición, efecto o calidad de un videoclip ya rodado no hace falta generar nada: toca «Montar otra vez» abajo.') : null,
       h('textarea.inp', { placeholder: 'Notas para el director (opcional): referencias de películas, sitios, qué no quieres ver…', value: D.director, oninput: (e) => { D.director = e.target.value; save(); } }),
       h('h3', 'Protagonistas'),
       D.chars.length ? null : h('p.note', 'Opcional. Describe al cantante o a los personajes para que salgan iguales en todos los planos.'),
@@ -603,7 +830,7 @@ Use one to three characters. All characters are adults.`;
         h('h3', 'Planos'),
         D.shots.map((s, i) => h('button.row', { onclick: () => shotSheet(i) },
           thumbs.get(i) ? h('img', { src: thumbs.get(i), alt: '', style: { width: '64px', height: '40px', objectFit: 'cover', borderRadius: '6px', marginRight: '10px' } }) : null,
-          h('span', `${i + 1}. ${fmtTime(i * SHOT)}`, h('small', s.own ? 'Imagen tuya' : s.image.slice(0, 90))), h('em', state[s.state] || s.state))),
+          h('span', `${i + 1}. ${fmtTime(i * SHOT)}${s.act === 'sing' ? ' · canta' : s.act === 'dance' ? ' · baila' : ''}`, h('small', s.own ? 'Imagen tuya' : s.image.slice(0, 90))), h('em', state[s.state] || s.state))),
         h('button.btn.ghost', { disabled: working, onclick: sync }, 'Comprobar planos ya hechos'),
         h('button.btn.ghost', { disabled: working, onclick: wipe }, 'Borrar el proyecto de RunPod'),
         h('button.btn.ghost', { disabled: working, onclick: () => { if (confirm('¿Empezar un videoclip nuevo? Se pierde el guion actual.')) { D = blank(); audio = null; thumbs.clear(); owns.clear(); save(); paint(); } } }, 'Videoclip nuevo'),
@@ -615,9 +842,11 @@ Use one to three characters. All characters are adults.`;
     ctx.setView('video');
     D.shots.forEach((s, i) => { if (s.state === 'running' && !running) s.state = 'new'; if (s.own && !owns.has(i)) delete s.own; });
     if (D.job) follow();
+    if (P.job) podFollow();
+    const tab = (id, label) => h('button', { class: mode === id ? 'on' : '', onclick: () => { mode = id; store.set('videoMode', id); show(); } }, label);
     ctx.app.replaceChildren(
-      h('header.bar', ctx.icoBtn('back', 'Volver', ctx.showCreate), h('h1', 'Videoclip')),
-      h('main', h('div.scroll', { id: 'videoBody', style: { flex: 1 } })));
+      h('header.bar', ctx.icoBtn('back', 'Volver', ctx.showCreate), h('h1', 'Vídeo')),
+      h('main', h('div.seg', { style: { margin: '10px 16px 0' } }, tab('clip', 'Videoclip'), tab('podcast', 'Podcast')), h('div.scroll', { id: 'videoBody', style: { flex: 1 } })));
     paint();
   }
 
