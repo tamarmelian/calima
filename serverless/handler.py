@@ -931,8 +931,8 @@ def op_director(inp, avisa=lambda d: None):
             return {"continuar": True, "estado": est, "seconds": round(time.time() - t0, 1)}
         sexual = explicito(s["image"])
         base = s["image"]
-        if (s.get("act") or "") == "sing" and not re.search(r"facing the camera|to the camera|looking at the camera|looks into the camera", base, re.I):
-            base = "Front view, medium close-up of %s facing the camera and singing, face and open mouth clearly visible. %s" % (cantante or "the singer", base)
+        if (s.get("act") or "") == "sing":
+            base = "close-up portrait, head and shoulders, face focus, front view of %s looking at the viewer and singing with open mouth. %s" % (cantante or "the singer", base)
         if voc["planos"].get(s.get("plano") or "") and (s.get("act") or "") != "sing":
             base = voc["planos"][s["plano"]] + ". " + base
         for x in c.get("props") or []:          # los objetos, siempre con su descripción exacta
