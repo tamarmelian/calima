@@ -835,7 +835,7 @@ def op_director(inp, avisa=lambda d: None):
     if not c:
         c = {"idea": inp.get("idea") or "", "kind": inp.get("kind") or "", "look": inp.get("look") or "", "palette": str(inp.get("palette") or ""),
              "places": [x for x in inp.get("places") or [] if (x.get("look") or "").strip()], "props": [x for x in inp.get("props") or [] if (x.get("look") or "").strip()],
-             "chars": [x for x in inp.get("chars") or [] if (x.get("look") or "").strip()]}
+             "chars": [x for x in inp.get("chars") or [] if (x.get("look") or "").strip() or x.get("ref")]}
         if not c["idea"].strip() or c["kind"] not in kinds or c["look"] not in inp["looks"] or not c["chars"] or not c["places"]:
             paso("concepto", "Pensando de qué va el videoclip")
             r = _llm_json(inp["llm"], _p_concepto(inp, lyrics, total), 900)
@@ -955,19 +955,37 @@ def op_director(inp, avisa=lambda d: None):
         paso("planos", "Generando el plano %d de %d%s" % (i + 1, total, " (canta)" if canta else " (baila)" if act == "dance" else ""))
         tag = "%s-%03d-%d" % (pid, i + 1, int(time.time()))
 
-        def lanza(tpl, cortes):
+        # personajes con imagen de referencia que salen en este plano: su cara y su ropa se copian de la imagen
+        con_ref = [x for x in c["chars"] if x.get("ref") and os.path.isfile(_pfile(pid, x["ref"]))
+                   and re.search(r"\b" + re.escape(re.sub(r"^(?:the|el|la)\s+", "", (x.get("name") or "").strip(), flags=re.I) or "\0") + r"\b", s["image"], re.I)][:2]
+        if not con_ref and len(c["chars"]) == 1 and c["chars"][0].get("ref") and os.path.isfile(_pfile(pid, c["chars"][0]["ref"])) and act != "none":
+            con_ref = [c["chars"][0]]
+
+        def lanza(tpl, cortes, refs=()):
             wf = json.loads(json.dumps(tpl))
+            copias = [{"pid": pid, "name": x["ref"], "as": "%s-ref%d.jpg" % (tag, k + 1)} for k, x in enumerate(refs)]
+            if len(refs) < 2:                       # un solo personaje: sobra la segunda imagen
+                wf.pop("q_in2", None)
+                for node in wf.values():
+                    node.get("inputs", {}).pop("image2", None)
             for node in wf.values():
                 for k, v in list(node.get("inputs", {}).items()):
                     if isinstance(v, str) and "CALIMA_" in v:
                         node["inputs"][k] = (v.replace("CALIMA_IMG", image).replace("CALIMA_MOV", motion).replace("CALIMA_LOOK", look_en)
-                                             .replace("CALIMA_NEG", solo_adultos).replace("CALIMA_AUD", tag + ".wav").replace("CALIMA_TAG", tag))
+                                             .replace("CALIMA_NEG", solo_adultos).replace("CALIMA_AUD", tag + ".wav")
+                                             .replace("CALIMA_REF1", tag + "-ref1.jpg").replace("CALIMA_REF2", tag + "-ref2.jpg").replace("CALIMA_TAG", tag))
                     elif k in ("seed", "noise_seed") and isinstance(v, (int, float)) and not isinstance(v, bool):
                         node["inputs"][k] = s["seed"] % (2 ** 40)
-            return run_prompt({"workflow": wf, "timeout": 1500, "save": {"pid": pid, "name": name(i)}, "solo_guardar": True, "audio_clips": cortes})
+            return run_prompt({"workflow": wf, "timeout": 1800, "save": {"pid": pid, "name": name(i)}, "solo_guardar": True, "audio_clips": cortes, "copias": copias})
         out = {}
-        if canta:
-            out = lanza(inp["plano_voz"], [{"pid": pid, "name": audio, "start": start + i * shot_len, "duration": shot_len, "as": tag + ".wav"}])
+        corte_voz = [{"pid": pid, "name": audio, "start": start + i * shot_len, "duration": shot_len, "as": tag + ".wav"}] if canta else []
+        tpl_ref = inp.get("plano_voz_ref" if canta else "plano_ref")
+        if con_ref and isinstance(tpl_ref, dict) and not s.get("sin_ref"):
+            out = lanza(tpl_ref, corte_voz, con_ref)
+            if not out.get("saved"):                # si la referencia falla, el plano sale por el camino normal
+                s["sin_ref"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
+        if canta and not out.get("saved"):
+            out = lanza(inp["plano_voz"], corte_voz)
             if not out.get("saved"):            # si el modelo de labios falla, el plano sale igual sin cantar
                 s["sin_voz"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
         if not out.get("saved"):
