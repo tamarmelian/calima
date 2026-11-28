@@ -654,10 +654,15 @@ def _p_concepto(inp, lyrics):
     parts.append("Lyrics:\n" + (lyrics or "instrumental, no lyrics")[:2500] + "\n")
     parts.append('Answer with JSON only, every value written in English:\n'
                  '{"kind":"one of: ' + ", ".join(k["id"] for k in inp["kinds"]) + '","look":"one of: ' + ", ".join(inp["looks"].keys()) + '",'
-                 '"characters":[{"name":"ONE WORD NAME","look":"adult woman, 28, long curly red hair, freckles, slim build, green raincoat, yellow boots"}],'
+                 '"characters":[{"name":"ONE WORD NAME","look":"adult woman, 28, long curly red hair, green eyes, freckles, oval face, pale skin, slim build, small scar on left eyebrow, green raincoat, yellow rubber boots"}],'
+                 '"places":[{"id":"ONEWORD","look":"narrow cobbled alley at night, wet ground, brick walls, one flickering street lamp, fog"}],'
+                 '"props":[{"id":"ONEWORD","look":"old red electric guitar with a cracked body"}],'
+                 '"palette":"teal shadows and warm orange practical lights, soft haze",'
                  '"idea":"what the song is about and what the video shows, two sentences in English"}\n'
-                 "Use one to three characters. All characters are adults. Each look is a short English comma list in that format "
-                 "(gender, age, hair, face, build, clothes with colors). The example only shows the format: invent people that fit THIS song, never copy it.")
+                 "This is the production bible: it is pasted word for word into every shot so people, places and objects stay identical, so be precise and concrete. "
+                 "Use one to three characters, two to four places and zero to three props. All characters are adults. Each character look is an English comma list in that format "
+                 "(gender, age, hair, eye color, face, skin, build, one distinctive mark, exact clothes with colors) and never changes during the video. "
+                 "The examples only show the format: invent people, places and objects that fit THIS song, never copy them.")
     return "\n".join(parts)
 
 
@@ -669,6 +674,12 @@ def _p_planos(c, frm, count, total, sung, notes, antes, act=None, mem="", voc=No
              "Visual style: " + c["look"]]
     if cast:
         parts.append("Characters (use these exact descriptions every time they appear):\n" + cast)
+    lugares = "\n".join("- %s: %s" % (x["id"], x["look"]) for x in c.get("places") or [])
+    objetos = "\n".join("- %s: %s" % (x["id"], x["look"]) for x in c.get("props") or [])
+    if lugares:
+        parts.append("Places (every shot happens in one of them):\n" + lugares)
+    if objetos:
+        parts.append("Props (refer to them by their id when they appear):\n" + objetos)
     if antes:
         parts.append("What happened in the previous shots:\n" + antes)
     if sung:
@@ -701,6 +712,10 @@ def _p_planos(c, frm, count, total, sung, notes, antes, act=None, mem="", voc=No
                       "- Choose framing and movement like a film director: open scenes wide, go closer as emotion rises, move the camera with a purpose "
                       "(push in for tension, pull back to reveal, orbit for a hero moment, handheld for chaos, static for calm). Do not repeat the same pair twice in a row. "
                       "If the artist notes ask for specific shots or camera moves (in any language: travelling, plano secuencia, contrapicado, dron, primer plano...), obey them.\n")
+    if c.get("places"):
+        campo = ',"place":"id"' + campo
+        reglas_cam += ('- "place" is the id of the place where the shot happens. Do not describe the place again in "image": it is added automatically. '
+                       "Stay several shots in a place before moving on.\n")
     parts.append("\nRules:\n- Write everything in English, whatever the language of the song.\n"
                  '- "image": one detailed still frame: who is there with their full look, action, place, light, camera framing. No names, no text on screen.\n'
                  '- "motion": what moves during the 5 seconds and one camera move (slow push in, pan left, orbit, handheld, static...).\n'
@@ -797,9 +812,10 @@ def op_director(inp, avisa=lambda d: None):
     kinds = {k["id"]: k for k in inp["kinds"]}
     c = est.get("concept")
     if not c:
-        c = {"idea": inp.get("idea") or "", "kind": inp.get("kind") or "", "look": inp.get("look") or "",
+        c = {"idea": inp.get("idea") or "", "kind": inp.get("kind") or "", "look": inp.get("look") or "", "palette": str(inp.get("palette") or ""),
+             "places": [x for x in inp.get("places") or [] if (x.get("look") or "").strip()], "props": [x for x in inp.get("props") or [] if (x.get("look") or "").strip()],
              "chars": [x for x in inp.get("chars") or [] if (x.get("look") or "").strip()]}
-        if not c["idea"].strip() or c["kind"] not in kinds or c["look"] not in inp["looks"] or not c["chars"]:
+        if not c["idea"].strip() or c["kind"] not in kinds or c["look"] not in inp["looks"] or not c["chars"] or not c["places"]:
             paso("concepto", "Pensando de qué va el videoclip")
             r = _llm_json(inp["llm"], _p_concepto(inp, lyrics), 700)
             if not c["idea"].strip():
@@ -818,6 +834,12 @@ def op_director(inp, avisa=lambda d: None):
                 c["look"] = r.get("look") if r.get("look") in inp["looks"] else next(iter(inp["looks"]))
             if not c["chars"] and isinstance(r.get("characters"), list):
                 c["chars"] = [{"name": str(x.get("name") or ""), "look": str(x["look"])} for x in r["characters"][:3] if isinstance(x, dict) and x.get("look")]
+            for clave, tope in (("places", 4), ("props", 3)):
+                if not c.get(clave) and isinstance(r.get(clave), list):
+                    c[clave] = [{"id": re.sub(r"[^A-Za-z0-9]+", "", str(x.get("id") or ""))[:20] or "%s%d" % (clave[:-1], k + 1), "look": str(x["look"])[:300]}
+                                for k, x in enumerate(r[clave][:tope]) if isinstance(x, dict) and x.get("look")]
+            if not c.get("palette") and isinstance(r.get("palette"), str):
+                c["palette"] = r["palette"][:200]
         if not inp.get("chars"):          # los que escribió el usuario se respetan tal cual
             c["chars"] = _personajes_en_ingles(inp["llm"], c["chars"])
         c["kind_name"], c["kind_hint"] = kinds[c["kind"]]["name"], kinds[c["kind"]].get("en") or kinds[c["kind"]]["hint"]
@@ -859,6 +881,7 @@ def op_director(inp, avisa=lambda d: None):
                 cm = str(s.get("cam") or "").strip().lower()
                 shots.append({"image": str(s.get("image") or c["idea"]), "motion": str(s.get("motion") or "slow push in"), "act": a, "cov": round(cov[k], 2),
                               "plano": pl if pl in voc["planos"] else "", "cam": cm if cm in voc["camaras"] else "",
+                              "place": next((x["id"] for x in c.get("places") or [] if x["id"].lower() == str(s.get("place") or "").strip().lower()), ""),
                               "seed": int.from_bytes(os.urandom(5), "little"), "state": "new"})
         if audio and puede_voz and labios == "si":      # pedido expresamente: que al menos uno de cada tres planos con voz cante
             con_voz = [s for s in shots if s["cov"] >= 0.4]
@@ -888,6 +911,10 @@ def op_director(inp, avisa=lambda d: None):
             base = "Front view, medium close-up of %s facing the camera and singing, face and open mouth clearly visible. %s" % (cantante or "the singer", base)
         if voc["planos"].get(s.get("plano") or "") and (s.get("act") or "") != "sing":
             base = voc["planos"][s["plano"]] + ". " + base
+        for x in c.get("props") or []:          # los objetos, siempre con su descripción exacta
+            base = re.sub(r"\b(?:the\s+)?" + re.escape(x["id"]) + r"\b", lambda m: x["look"].strip().rstrip("."), base, count=1, flags=re.I)
+        sitio = next((x["look"] for x in c.get("places") or [] if x["id"] == s.get("place")), "")
+        base = ". ".join(t.strip().rstrip(".") for t in (base, "Setting: " + sitio if sitio else "", c.get("palette") or "") if t and t.strip())
         image = _con_aspecto(base, c["chars"]) + (", adult" if sexual else "")
         solo_adultos = "child, loli, shota, underage, toddler, kid" if sexual else ""
         act = s.get("act") or "none"
