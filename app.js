@@ -541,11 +541,31 @@ async function showGallery() {
     onclick: () => { if (picked) { picked.has(it.id) ? picked.delete(it.id) : picked.add(it.id); showGallery(); } else openViewer(items, i); },
   }, it.thumb ? h('img', { src: blobUrl('t' + it.id, it.thumb), loading: 'lazy', alt: '' }) : h('span', it.kind === 'video' ? 'Vídeo' : ''))));
   const chosen = () => items.filter((i) => sel.has(i.id));
+  // Lo que está en el servidor y todavía no en este dispositivo: sale solo, con su miniatura, y se abre con un toque.
+  let remotos = null;
+  if (typeof video !== 'undefined' && video.servidor && galFilter !== 'imagen' && !sel && configured()) {
+    const cache = video.servidorCache();
+    const fresco = cache && Date.now() - cache.at < 10 * 60000;
+    if (!fresco) video.servidor(!cache).then(() => { if (view === 'gallery') showGallery(); }).catch(() => {});
+    const lista = (cache?.lista || []).filter((p) => p.montado && !todos.some((i) => i.pid === p.pid && i.bytes === p.size));
+    const fecha = (t) => new Date(t * 1000).toLocaleString('es-ES', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    remotos = h('div', { style: { padding: '10px 16px 0' } },
+      h('h3', { style: { margin: '6px 0' } }, 'En el servidor'),
+      !cache ? h('p.note', 'Mirando qué vídeos hay en el servidor. Si la gráfica está parada tarda uno o dos minutos; no cierres esta pantalla.')
+        : lista.length ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '10px' } }, lista.map((p) => h('button', {
+          style: { textAlign: 'left', background: 'var(--ceniza)', border: '1px solid var(--linea)', borderRadius: '12px', padding: '0', overflow: 'hidden', color: 'inherit' },
+          onclick: async (e) => { const b = e.currentTarget; b.disabled = true; b.style.opacity = '.5'; try { await video.traer(p); } catch (err) { toast(err.message || 'No pude traerlo', 6000); } if (view === 'gallery') showGallery(); },
+        }, p.mini ? h('img', { src: 'data:image/jpeg;base64,' + p.mini, alt: '', style: { width: '100%', aspectRatio: '16/10', objectFit: 'cover', display: 'block' } }) : h('div', { style: { aspectRatio: '16/10', display: 'grid', placeItems: 'center' } }, 'Vídeo'),
+          h('div', { style: { padding: '8px 10px' } }, h('strong', { style: { fontSize: '13px' } }, `${p.tipo === 'podcast' ? 'Podcast' : 'Videoclip'} · ${p.clips || p.planos || '?'} planos`),
+            h('small', { style: { display: 'block', color: 'var(--polvo)' } }, `${fecha(p.t)} · ${(p.size / 1e6).toFixed(1)} MB · tocar para verlo`)))))
+          : h('p.note', 'Todo lo del servidor ya está en este dispositivo.'),
+      cache ? h('button.link', { onclick: () => { toast('Actualizando la lista del servidor…'); video.servidor(true).then(() => { if (view === 'gallery') showGallery(); }).catch((e) => toast(e.message || 'No pude', 5000)); } }, 'Actualizar la lista del servidor') : null);
+  }
   app.replaceChildren(head, h('main',
     h('div.chips', { style: { padding: '8px 16px 0', flexWrap: 'wrap', overflow: 'visible' } }, [['todo', 'Todo'], ['imagen', 'Imágenes'], ['video', 'Vídeos']].map(([k, t]) => h('button', { class: galFilter === k ? 'chip on' : 'chip', onclick: () => { galFilter = k; picked = null; showGallery(); } }, `${t} (${cuenta[k]})`)),
       typeof video !== 'undefined' && video.stored ? h('button', { class: 'chip', onclick: () => video.stored() }, 'Traer vídeos de RunPod') : null),
-    h('div.scroll', { style: { flex: 1 } }, items.length ? grid
-      : h('p.empty', galFilter === 'video' ? 'Aún no hay vídeos en este dispositivo.' : 'Aún no hay nada aquí.', h('br'), 'Lo que generes se queda en este dispositivo. Los vídeos hechos en la gráfica se traen con «Traer vídeos de RunPod».')),
+    h('div.scroll', { style: { flex: 1 } }, remotos, items.length ? grid
+      : h('p.empty', galFilter === 'video' ? 'Aún no hay vídeos bajados a este dispositivo.' : 'Aún no hay nada aquí.', h('br'), 'Los vídeos hechos en la gráfica aparecen arriba, en «En el servidor».')),
     sel && sel.size ? h('div.dock',
       h('button.btn', { onclick: async () => { await saveItems(chosen()); picked = null; showGallery(); } }, 'Guardar'),
       h('button.btn.ghost', { onclick: async () => { if (confirm(`¿Borrar ${sel.size} de la galería?`)) { await gallery.remove([...sel]); picked = null; showGallery(); } } }, 'Borrar')) : null));

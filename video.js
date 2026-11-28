@@ -715,7 +715,7 @@ Use one to three characters. All characters are adults.`;
     if (c) { if (c.idea) D.idea = c.idea; if (KINDS.some((k) => k.id === c.kind)) D.kind = c.kind; if (LOOKS.includes(c.look)) D.look = c.look; if (c.chars?.length && !D.chars.length) D.chars = c.chars.map((x) => ({ name: x.name || '', look: x.look || '' }));
       for (const k of ['places', 'props']) if (c[k]?.length && !(D[k] || []).length) D[k] = c[k].map((x) => ({ id: x.id || '', look: x.look || '' }));
       if (c.palette && !D.palette) D.palette = c.palette; }
-    if (est.shots?.length) D.shots = est.shots.map((x, i) => ({ image: x.image, motion: x.motion, seed: x.seed, act: x.act || 'none', plano: x.plano || '', cam: x.cam || '', place: x.place || '', state: x.state === 'done' ? 'done' : x.state === 'blocked' ? 'blocked' : x.state === 'error' ? 'error' : 'new', note: x.note || '', own: D.shots[i]?.own }));
+    if (est.shots?.length) D.shots = est.shots.map((x, i) => ({ image: x.image, motion: x.motion, seed: x.seed, act: x.act || 'none', plano: x.plano || '', cam: x.cam || '', place: x.place || '', state: x.state === 'done' ? 'done' : x.state === 'blocked' ? 'blocked' : x.state === 'error' ? 'error' : 'new', note: x.note || '', motor: x.motor || '', rev: x.rev || null, retoma: x.retoma || 0, own: D.shots[i]?.own }));
     save();
   }
 
@@ -724,7 +724,7 @@ Use one to three characters. All characters are adults.`;
     const slug = (meta?.name || D.song?.name || D.idea || 'videoclip').toLowerCase().normalize('NFD').replace(/\.\w{2,4}$/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'videoclip';
     let t = { thumb: null, w: 0, h: 0 };
     if (fin.poster) { try { t = await makeThumb(b64Blob(fin.poster, 'image/jpeg'), 480); } catch { /* sin miniatura */ } }
-    const item = { id: `video-${D.id}-${Date.now().toString(36)}`, created: Date.now(), name: `${slug}.mp4`, prompt: meta ? meta.prompt : D.idea, styleName: meta ? 'Podcast' : D.look, mime: 'video/mp4', kind: 'video', thumb: t.thumb, pw: t.w, ph: t.h };
+    const item = { id: `video-${pid || D.id}-${Date.now().toString(36)}`, created: Date.now(), name: `${slug}.mp4`, prompt: meta ? meta.prompt : D.idea, styleName: meta ? (meta.prompt === 'Podcast' ? 'Podcast' : 'Servidor') : D.look, mime: 'video/mp4', kind: 'video', thumb: t.thumb, pw: t.w, ph: t.h, pid: pid || D.id, bytes: blob.size };
     await gallery.put(item, blob);
     if (!pid) { D.final = { id: item.id, size: blob.size, clips: fin.clips }; save(); }
     ctx.autosave([item]);
@@ -823,17 +823,17 @@ Use one to three characters. All characters are adults.`;
       plano_ref: plantillaRef(false), plano_voz_ref: D.song && D.lips !== 'no' ? plantillaRef(true) : null,
       plano_baile: D.song && D.dance !== 'no' ? plantillaBaile(false) : null, plano_baile_ref: D.song && D.dance !== 'no' ? plantillaBaile(true) : null, fade: D.fade ? 0.6 : 0,
       kinds: KINDS, looks: LOOK_EN, llm: llmGraph({ llm: llmName(), prompt: 'x', maxLength: 1200, seed: 1 }), plano: t.workflow,
-      plano_voz: D.song && D.lips !== 'no' ? plantillaVoz() : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), planos: vocab(PLANOS), camaras: vocab(CAMARAS), places: (D.places || []).filter((x) => x.look.trim() && x.id.trim()), props: (D.props || []).filter((x) => x.look.trim() && x.id.trim()), palette: D.palette || '', ...montaje(), shot: SHOT, revisar: !!D.rev, compas: !!D.beatOn && !!D.song, plano_mov: D.song && D.dance !== 'no' ? plantillaMov(false) : null, plano_mov_ref: D.song && D.dance !== 'no' ? plantillaMov(true) : null, voces: D.voz !== false, auto_ref: D.autoRef !== false && !!qwenFiles(),
+      plano_voz: D.song && D.lips !== 'no' ? plantillaVoz() : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), planos: vocab(PLANOS), camaras: vocab(CAMARAS), places: (D.places || []).filter((x) => x.look.trim() && x.id.trim()), props: (D.props || []).filter((x) => x.look.trim() && x.id.trim()), palette: D.palette || '', ...montaje(), shot: SHOT, revisar: !!D.rev, compas: !!D.beatOn && !!D.song, plano_mov: D.song && D.dance !== 'no' ? plantillaMov(false) : null, plano_mov_ref: D.song && D.dance !== 'no' ? plantillaMov(true) : null, supervisar: D.sup !== false, voces: D.voz !== false, auto_ref: D.autoRef !== false && !!qwenFiles(),
     };
   }
 
   /** Videoclip entero en la gráfica: letra, idea, guion, planos y montaje. */
   async function autopilot(keep) {
-    if ((caps.server || 0) < 13) {      // la gráfica se pone al día sola: no hay que ir a Ajustes
+    if ((caps.server || 0) < 14) {      // la gráfica se pone al día sola: no hay que ir a Ajustes
       busy = 'Poniendo al día la gráfica'; paint();
       try { await loadCaps(true); } catch { /* se avisa abajo */ }
       busy = ''; paint();
-      if ((caps.server || 0) < 13) return toast('La gráfica sigue con una versión antigua. Espera un par de minutos y prueba otra vez.', 7000);
+      if ((caps.server || 0) < 14) return toast('La gráfica sigue con una versión antigua. Espera un par de minutos y prueba otra vez.', 7000);
     }
     if (!llmName()) return toast('Falta el modelo de texto en el volumen.', 6000);
     if (!D.song && !D.idea.trim() && !D.lyrics.trim()) return toast('Sube la canción o cuenta de qué va.');
@@ -1449,6 +1449,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       h('div.row', h('span', 'Transición entre planos'), sel(TRANS, D.trans, (v) => { D.trans = v; })),
       h('div.row', h('span', 'Efecto'), sel(FX, D.fx, (v) => { D.fx = v; })),
       D.song ? h('button.row', { disabled: working, onclick: () => { D.beatOn = !D.beatOn; save(); paint(); } }, h('span', 'Cortes al compás', h('small', D.beat ? `${D.beat.bpm} BPM: cada plano dura ${D.beat.golpes} golpes (${D.beat.shot.toFixed(2)} s) y cambia justo en el golpe.` : 'Detecta el tempo de la canción y hace que cada cambio de plano caiga en un golpe. Los planos salen algo más cortos.')), h('em', D.beatOn ? 'Sí' : 'No')) : null,
+      h('button.row', { disabled: working, onclick: () => { D.sup = D.sup === false; save(); paint(); } }, h('span', 'Supervisor de calidad', h('small', 'Al acabar los planos, la IA mira un fotograma de cada uno junto a tu referencia: si no eres tú, no se parece a lo pedido o sale deforme, lo repite una vez. Añade unos minutos.')), h('em', D.sup !== false ? 'Sí' : 'No')),
       h('button.row', { disabled: working, onclick: () => { D.rev = !D.rev; save(); paint(); } }, h('span', 'Revisar los planos antes de montar', h('small', 'Se para con todos los planos hechos y te enseña una hoja con un fotograma de cada uno: repites los que fallen y montas tú.')), h('em', D.rev ? 'Sí' : 'No')),
       h('div.row', h('span', 'Letra en pantalla', h('small', 'Lyric video: cada frase aparece cuando se canta')), sel([['', 'No'], ['abajo', 'Abajo'], ['centro', 'En el centro'], ['arriba', 'Arriba']], D.lyr || '', (v) => { D.lyr = v; })),
       D.lyr ? h('div.row', h('span', 'Estilo de la letra', h('small', D.segs?.some((x) => x.w) ? 'Con el segundo exacto de cada palabra.' : 'Palabra a palabra queda clavado si sacas la letra del audio con esta versión.')), sel([['', 'Frase a frase'], ['palabra', 'Palabra a palabra, grande']], D.lyrStyle || '', (v) => { D.lyrStyle = v; })) : null,
@@ -1510,7 +1511,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         h('h3', 'Planos'),
         D.shots.map((s, i) => h('button.row', { onclick: () => shotSheet(i) },
           thumbs.get(i) ? h('img', { src: thumbs.get(i), alt: '', style: { width: '64px', height: '40px', objectFit: 'cover', borderRadius: '6px', marginRight: '10px' } }) : null,
-          h('span', `${i + 1}. ${fmtTime(i * tramo())}${s.act === 'sing' ? ' · canta' : s.act === 'dance' ? ' · baila' : ''}`, h('small', s.own ? 'Imagen tuya' : [s.place, PLANOS.find((x) => x[0] === s.plano && x[0])?.[1], CAMARAS.find((x) => x[0] === s.cam && x[0])?.[1], s.image.slice(0, 70)].filter(Boolean).join(' · '))), h('em', state[s.state] || s.state))),
+          h('span', `${i + 1}. ${fmtTime(i * tramo())}${s.act === 'sing' ? ' · canta' : s.act === 'dance' ? ' · baila' : ''}`, h('small', s.own ? 'Imagen tuya' : [s.motor, s.rev ? `nota ${s.rev.nota}${s.retoma ? ' (retoma)' : ''}` : '', s.place, PLANOS.find((x) => x[0] === s.plano && x[0])?.[1], CAMARAS.find((x) => x[0] === s.cam && x[0])?.[1], s.image.slice(0, 70)].filter(Boolean).join(' · '))), h('em', state[s.state] || s.state))),
         h('button.btn.ghost', { disabled: working, onclick: sync }, 'Comprobar planos ya hechos'),
         h('button.btn.ghost', { disabled: working, onclick: wipe }, 'Borrar el proyecto de RunPod'),
         h('button.btn.ghost', { disabled: working, onclick: () => { if (confirm('¿Empezar un videoclip nuevo? Se pierde el guion actual.')) { D = blank(); audio = null; thumbs.clear(); owns.clear(); save(); paint(); } } }, 'Videoclip nuevo'),
@@ -1533,5 +1534,19 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     paint();
   }
 
-  return { show, stored };
+  /** Lo que hay en el servidor, con miniatura. Se guarda la lista para enseñarla al instante y se refresca sola cada diez minutos. */
+  let pidiendo = null;
+  async function servidor(forzar) {
+    const c = store.get('servidor', null);
+    if (c && !forzar && Date.now() - c.at < 10 * 60000) return c.lista;
+    if (!pidiendo) pidiendo = runJob({ op: 'proyectos' }, 6 * 60000).then((out) => { const lista = out.proyectos || []; try { store.set('servidor', { at: Date.now(), lista }); } catch { store.set('servidor', { at: Date.now(), lista: lista.map((x) => ({ ...x, mini: undefined })) }); } return lista; }).finally(() => { pidiendo = null; });
+    return c && !forzar ? (pidiendo.then(() => ctx.onGallery?.()).catch(() => {}), c.lista) : pidiendo;
+  }
+  const servidorCache = () => store.get('servidor', null);
+  /** Trae un vídeo del servidor a este dispositivo y lo abre. */
+  async function traer(p) {
+    toast('Trayendo el vídeo del servidor…', 4000);
+    await fetchFinal({ name: 'final.mp4', size: p.size, clips: p.clips, poster: p.mini }, p.pid, { name: p.pid, prompt: p.idea || (p.tipo === 'podcast' ? 'Podcast' : 'Videoclip') });
+  }
+  return { show, stored, servidor, servidorCache, traer };
 }
