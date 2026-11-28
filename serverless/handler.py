@@ -465,17 +465,41 @@ def op_letra(inp):
         kw = {"task": "transcribe"}
         if inp.get("lang"):
             kw["language"] = str(inp["lang"])
-        res = asr(path, chunk_length_s=30, batch_size=8 if cuda else 1, return_timestamps=True, generate_kwargs=kw)
+        palabras = None
+        try:        # palabra a palabra: así se sabe en qué segundos hay voz de verdad y cuándo mover los labios
+            palabras = asr(path, chunk_length_s=30, batch_size=8 if cuda else 1, return_timestamps="word", generate_kwargs=kw)
+        except Exception:
+            pass
+        res = palabras or asr(path, chunk_length_s=30, batch_size=8 if cuda else 1, return_timestamps=True, generate_kwargs=kw)
     finally:
         del asr
         if cuda:
             torch.cuda.empty_cache()
     segs = []
-    for c in res.get("chunks") or []:
-        a, b = (c.get("timestamp") or (None, None))
-        text = str(c.get("text") or "").strip()
-        if text:
-            segs.append({"start": round(float(a or 0), 2), "end": round(float(b if b is not None else (a or 0) + 4), 2), "text": text})
+    if palabras:
+        linea = None
+        for c in res.get("chunks") or []:
+            a, b = (c.get("timestamp") or (None, None))
+            w = str(c.get("text") or "").strip()
+            if not w or a is None:
+                continue
+            a = float(a)
+            b = float(b) if b is not None else a + 0.4
+            b = min(b, a + 2.5)               # una palabra no dura más que eso: lo demás es música
+            corta = linea and (a - linea["end"] > 0.7 or len(linea["text"].split()) >= 9 or (linea["text"][-1:] in ".?!" and a - linea["end"] > 0.25))
+            if linea is None or corta:
+                linea = {"start": round(a, 2), "end": round(b, 2), "text": w}
+                segs.append(linea)
+            else:
+                linea["end"], linea["text"] = round(b, 2), linea["text"] + " " + w
+    else:
+        for c in res.get("chunks") or []:
+            a, b = (c.get("timestamp") or (None, None))
+            text = str(c.get("text") or "").strip()
+            if text:
+                a = float(a or 0)
+                b = float(b if b is not None else a + 4)
+                segs.append({"start": round(a, 2), "end": round(min(b, a + max(4.0, len(text.split()) * 0.9)), 2), "text": text})
     return {"text": str(res.get("text") or "").strip(), "segments": segs, "seconds": round(time.time() - t0, 1)}
 
 
