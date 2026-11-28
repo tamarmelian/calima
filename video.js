@@ -157,7 +157,17 @@ export function initVideo(ctx) {
   let D = Object.assign(blank(), store.get('video', {}));
   D.auto = D.auto || { kind: false, look: false };
   D = Object.assign({ lips: 'auto', dance: 'auto', asked: false, trans: 'fundido', fx: '', q: 0, smooth: false }, D);
-  const save = () => store.set('video', D);
+  // Cada videoclip y cada podcast es un proyecto: se guarda solo y se puede volver a abrir para cambiarlo.
+  const projs = () => store.get('proyectos', {});
+  const keep = (tipo, data) => {
+    if (!(data.song || data.audio || data.shots?.length || (data.idea || '').trim())) return;
+    const all = projs();
+    all[data.id] = { id: data.id, tipo, t: Date.now(), nombre: data.nombre || data.song?.name || data.audio?.name || (data.idea || '').slice(0, 40) || 'Sin nombre', data };
+    const ids = Object.keys(all).sort((a, b) => all[b].t - all[a].t);
+    ids.slice(40).forEach((id) => delete all[id]);
+    store.set('proyectos', all);
+  };
+  const save = () => { store.set('video', D); keep('clip', D); };
   let audio = null;            // File de la canción (solo en memoria: hay que volver a elegirla tras recargar)
   let busy = '';
   let running = 0;
@@ -386,6 +396,50 @@ Use one to three characters. All characters are adults.`;
       D.job = (await rp('/run', { input }, 60000)).id; save();
       follow();
     } catch (e) { piloting = false; busy = ''; paint(); toast(e.message || explain(e), 7000); }
+  }
+
+  /** Todos los proyectos de vídeo: abrir para seguir o cambiar, bajar el vídeo o borrarlo. */
+  function proyectos() {
+    ctx.sheet('Proyectos', (sh) => {
+      const all = Object.values(projs()).sort((a, b) => b.t - a.t);
+      const fecha = (t) => new Date(t).toLocaleString('es-ES', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+      sh.body.append(
+        h('button.btn', { onclick: () => { if (mode === 'podcast') { P = blankPod(); podAudio = null; podFoto = null; podThumb = null; store.set('podcast', P); } else { D = blank(); audio = null; thumbs.clear(); owns.clear(); store.set('video', D); } sh.close(); paint(); } }, mode === 'podcast' ? 'Podcast nuevo' : 'Videoclip nuevo'),
+        all.length ? null : h('p.note', 'Todavía no hay proyectos. Cada videoclip o podcast que empieces aparece aquí.'));
+      for (const p of all) {
+        const d = p.data;
+        const hechos = p.tipo === 'clip' ? `${(d.shots || []).filter((x) => x.state === 'done').length} de ${(d.shots || []).length} planos` : (d.final ? `${d.final.clips} tramos` : 'sin terminar');
+        const actual = p.id === (p.tipo === 'clip' ? D.id : P.id);
+        sh.body.append(h('div', { style: { borderTop: '1px solid var(--linea)', padding: '10px 0' } },
+          h('div.row', h('span', p.nombre, h('small', `${p.tipo === 'clip' ? 'Videoclip' : 'Podcast'} · ${fecha(p.t)} · ${hechos}${d.final ? ' · montado' : ''}${actual ? ' · abierto ahora' : ''}`))),
+          h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+            h('button.btn.ghost', { style: { flex: 1 }, onclick: () => {
+              if (p.tipo === 'clip') { D = Object.assign(blank(), d); audio = null; thumbs.clear(); owns.clear(); store.set('video', D); mode = 'clip'; }
+              else { P = Object.assign(blankPod(), d); podAudio = null; podFoto = null; podThumb = null; store.set('podcast', P); mode = 'podcast'; }
+              store.set('videoMode', mode); sh.close(); show();
+            } }, 'Abrir'),
+            h('button.btn.ghost', { style: { flex: 1 }, onclick: async () => {
+              sh.close();
+              try {
+                if (d.final?.id && await ctx.download(d.final.id)) return;
+                busy = 'Buscando el vídeo en RunPod'; paint();
+                const f = ((await runJob({ op: 'ls', pid: p.id })).files || []).find((x) => x.name === 'final.mp4');
+                if (!f) { busy = ''; paint(); return toast('Este proyecto no tiene vídeo montado todavía. Ábrelo y móntalo.', 6000); }
+                await fetchFinal({ name: 'final.mp4', size: f.size }, p.id, { name: p.nombre, prompt: d.idea || d.texto || p.nombre });
+              } catch (e) { toast(e.message || explain(e), 7000); }
+              busy = ''; paint();
+            } }, 'Descargar'),
+            h('button.btn.ghost', { style: { flex: 1 }, onclick: async () => {
+              if (!confirm(`¿Borrar el proyecto «${p.nombre}»? Se borran el guion y sus archivos de RunPod. El vídeo que ya esté en la galería se queda.`)) return;
+              sh.close();
+              const all2 = projs(); delete all2[p.id]; store.set('proyectos', all2);
+              if (p.tipo === 'clip' && D.id === p.id) { D = blank(); audio = null; thumbs.clear(); owns.clear(); store.set('video', D); }
+              if (p.tipo === 'podcast' && P.id === p.id) { P = blankPod(); podAudio = null; podFoto = null; podThumb = null; store.set('podcast', P); }
+              paint();
+              try { await runJob({ op: 'rm', pid: p.id }); toast('Proyecto borrado.'); } catch (e) { toast('Borrado aquí. En RunPod no pude: ' + (e.message || explain(e)), 7000); }
+            } }, 'Borrar'))));
+      }
+    });
   }
 
   /** Antes de empezar, el director pregunta lo que no puede adivinar: si alguien canta a cámara y si hay baile. */
@@ -619,7 +673,7 @@ Use one to three characters. All characters are adults.`;
   // ------------------------------------------------------------------ podcast: tu modelo hablando con el audio que subes
   const blankPod = () => ({ id: 'k' + Date.now().toString(36), ver: 0, audio: null, foto: null, texto: '', ratio: '16:9', span: 'full', custom: 60, start: 0, cams: true, fx: '', q: 0, smooth: false, job: null, final: null, mine: false });
   let P = Object.assign(blankPod(), store.get('podcast', {}));
-  const saveP = () => store.set('podcast', P);
+  const saveP = () => { store.set('podcast', P); keep('podcast', P); };
   let mode = store.get('videoMode', 'clip');
   let podAudio = null; let podFoto = null; let podThumb = null; let podFollowing = false; let podProg = null;
   const podDur = () => {
@@ -709,6 +763,7 @@ Use one to three characters. All characters are adults.`;
     const n = podCount();
     body.replaceChildren(
       audIn, fotoIn,
+      h('input.inp', { type: 'text', placeholder: 'Nombre del proyecto', value: P.nombre || '', 'aria-label': 'Nombre del proyecto', oninput: (e) => { P.nombre = e.target.value; saveP(); } }),
       h('p.note', 'Sube el audio de tu podcast y la imagen de quien lo presenta. Sale un vídeo de esa persona hablando, con los labios sincronizados con la voz.'),
       h('h3', 'Audio'),
       h('button.row', { disabled: working, onclick: () => audIn.click() }, h('span', P.audio ? P.audio.name : 'Subir el audio', h('small', P.audio ? `${fmtTime(P.audio.duration)}${podAudio || P.audio.uploaded ? '' : ' · hay que volver a elegirlo'}` : 'MP3, M4A o WAV. Mejor solo voz, sin música de fondo.')), h('em', P.audio ? 'Cambiar' : 'Elegir')),
@@ -762,6 +817,7 @@ Use one to three characters. All characters are adults.`;
     const state = { new: 'Pendiente', running: 'Generando…', done: 'Hecho', error: 'Falló', blocked: 'No permitido' };
     body.replaceChildren(
       songIn, charIn,
+      h('input.inp', { type: 'text', placeholder: 'Nombre del proyecto', value: D.nombre || '', 'aria-label': 'Nombre del proyecto', oninput: (e) => { D.nombre = e.target.value; save(); } }),
       h('h3', 'Canción'),
       h('button.row', { disabled: working, onclick: () => songIn.click() }, h('span', D.song ? D.song.name : 'Subir la canción',
         h('small', D.song ? `${fmtTime(D.song.duration)}${audio || D.song.uploaded ? '' : ' · hay que volver a elegirla para montar'}` : 'MP3, M4A o WAV. Sin canción sale un vídeo mudo.')), h('em', D.song ? 'Cambiar' : 'Elegir')),
@@ -846,7 +902,9 @@ Use one to three characters. All characters are adults.`;
     const tab = (id, label) => h('button', { class: mode === id ? 'on' : '', onclick: () => { mode = id; store.set('videoMode', id); show(); } }, label);
     ctx.app.replaceChildren(
       h('header.bar', ctx.icoBtn('back', 'Volver', ctx.showCreate), h('h1', 'Vídeo')),
-      h('main', h('div.seg', { style: { margin: '10px 16px 0' } }, tab('clip', 'Videoclip'), tab('podcast', 'Podcast')), h('div.scroll', { id: 'videoBody', style: { flex: 1 } })));
+      h('main', h('div.seg', { style: { margin: '10px 16px 0' } }, tab('clip', 'Videoclip'), tab('podcast', 'Podcast')),
+        h('button.btn.ghost', { style: { margin: '8px 16px 0' }, onclick: proyectos }, 'Mis proyectos'),
+        h('div.scroll', { id: 'videoBody', style: { flex: 1 } })));
     paint();
   }
 

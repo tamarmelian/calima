@@ -119,6 +119,7 @@ const video = initVideo({
   app, prepare, model, icoBtn, sheet: (t, b) => sheet(t, b),
   limits: (text, hasRef) => checkLimits({ positive: text, negative: '', hasRef }),
   memoria: () => memoriaEnvio(),
+  download: async (id) => { const it = await itemsById([id]); if (!it.length) return false; await saveItems(it); return true; },
   view: () => view, setView: (v) => { view = v; }, showCreate: () => showCreate(),
   autosave: (items) => { if (S.autosave && !isIOS) saveItems(items).catch(() => {}); },
 });
