@@ -502,7 +502,7 @@ export function initVideo(ctx) {
       await ensureSong();
       busy = 'Escuchando la canción para sacar la letra…'; paint();
       const out = await runJob({ op: 'letra', voces: D.voz !== false, pid: D.id, name: audioName() }, 20 * 60000);
-      D.segs = (out.segments || []).map((x) => ({ a: x.start, b: x.end, t: x.text }));
+      D.segs = (out.segments || []).map((x) => ({ a: x.start, b: x.end, t: x.text, ...(x.words ? { w: x.words } : {}) }));
       D.lyrics = D.segs.length ? D.segs.map((x) => x.t).join('\n') : (out.text || '');
       save();
       busy = ''; paint();
@@ -614,7 +614,7 @@ Use one to three characters. All characters are adults.`;
   }
   const esCanvas = () => !D.auto.kind && D.kind === 'canvas';
   const montaje = () => ({ trans: esCanvas() ? 'fundido' : (D.trans || ''), efecto: D.fx || '', calidad: D.q || 0, fluido: !!D.smooth, vertical: D.ratio === '9:16', shot: tramo(), recorta: !!D.beat,
-    bucle: esCanvas() ? 8 : 0, letra_pos: esCanvas() ? '' : (D.lyr || ''), ia: esCanvas() ? null : mejoraIA() });
+    bucle: esCanvas() ? 8 : 0, letra_pos: esCanvas() ? '' : (D.lyr || ''), letra_modo: D.lyrStyle || '', norm: D.norm !== false, ia: esCanvas() ? null : mejoraIA() });
 
   /** Lo que tarda y cuesta, a ojo: un plano son unos dos minutos de gráfica de 24 GB. */
   const estimate = (n) => { const min = Math.round(n * 2 + 4); return `unos ${min < 60 ? min + ' min' : (Math.round(min / 6) / 10) + ' h'} de gráfica, alrededor de ${(min * 0.0125).toFixed(2)} $`; };
@@ -743,11 +743,11 @@ Use one to three characters. All characters are adults.`;
 
   /** Videoclip entero en la gráfica: letra, idea, guion, planos y montaje. */
   async function autopilot(keep) {
-    if ((caps.server || 0) < 11) {      // la gráfica se pone al día sola: no hay que ir a Ajustes
+    if ((caps.server || 0) < 12) {      // la gráfica se pone al día sola: no hay que ir a Ajustes
       busy = 'Poniendo al día la gráfica'; paint();
       try { await loadCaps(true); } catch { /* se avisa abajo */ }
       busy = ''; paint();
-      if ((caps.server || 0) < 11) return toast('La gráfica sigue con una versión antigua. Espera un par de minutos y prueba otra vez.', 7000);
+      if ((caps.server || 0) < 12) return toast('La gráfica sigue con una versión antigua. Espera un par de minutos y prueba otra vez.', 7000);
     }
     if (!llmName()) return toast('Falta el modelo de texto en el volumen.', 6000);
     if (!D.song && !D.idea.trim() && !D.lyrics.trim()) return toast('Sube la canción o cuenta de qué va.');
@@ -1355,6 +1355,8 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       D.song ? h('button.row', { disabled: working, onclick: () => { D.beatOn = !D.beatOn; save(); paint(); } }, h('span', 'Cortes al compás', h('small', D.beat ? `${D.beat.bpm} BPM: cada plano dura ${D.beat.golpes} golpes (${D.beat.shot.toFixed(2)} s) y cambia justo en el golpe.` : 'Detecta el tempo de la canción y hace que cada cambio de plano caiga en un golpe. Los planos salen algo más cortos.')), h('em', D.beatOn ? 'Sí' : 'No')) : null,
       h('button.row', { disabled: working, onclick: () => { D.rev = !D.rev; save(); paint(); } }, h('span', 'Revisar los planos antes de montar', h('small', 'Se para con todos los planos hechos y te enseña una hoja con un fotograma de cada uno: repites los que fallen y montas tú.')), h('em', D.rev ? 'Sí' : 'No')),
       h('div.row', h('span', 'Letra en pantalla', h('small', 'Lyric video: cada frase aparece cuando se canta')), sel([['', 'No'], ['abajo', 'Abajo'], ['centro', 'En el centro'], ['arriba', 'Arriba']], D.lyr || '', (v) => { D.lyr = v; })),
+      D.lyr ? h('div.row', h('span', 'Estilo de la letra', h('small', D.segs?.some((x) => x.w) ? 'Con el segundo exacto de cada palabra.' : 'Palabra a palabra queda clavado si sacas la letra del audio con esta versión.')), sel([['', 'Frase a frase'], ['palabra', 'Palabra a palabra, grande']], D.lyrStyle || '', (v) => { D.lyrStyle = v; })) : null,
+      D.song ? h('button.row', { disabled: working, onclick: () => { D.norm = D.norm === false; save(); paint(); } }, h('span', 'Volumen normalizado', h('small', 'Deja la canción al nivel que piden YouTube y Spotify (-14 LUFS), sin picos.')), h('em', D.norm !== false ? 'Sí' : 'No')) : null,
       D.lyr && !D.segs?.length ? h('p.note', 'Para poner la letra hacen falta sus tiempos: dale a «Sacar la letra del audio» más arriba, o deja que la saque el director al crear el videoclip.') : null,
       h('div.row', h('span', 'Mejora con IA', h('small', 'Escalador Real-ESRGAN y el doble de fotogramas (32 fps) en cada plano. Añade unos 4 minutos de gráfica por plano: úsalo para la versión final, no para pruebas.')), sel([['', 'No'], ['720', 'HD 720p'], ['1080', 'Full HD 1080p']], D.ia || '', (v) => { D.ia = v; })),
       D.ia ? null : h('div.row', h('span', 'Calidad', h('small', 'Escalado nítido al montar')), sel(QUAL, D.q, (v) => { D.q = Number(v); })),
