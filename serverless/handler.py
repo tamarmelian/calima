@@ -1144,6 +1144,15 @@ def _hoja(pid, nombres, salida="hoja.jpg"):
         return ""
 
 
+def _dur(path):
+    """Duración de un vídeo o audio en segundos (0 si no se puede leer)."""
+    try:
+        m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", subprocess.run([_ffmpeg(), "-i", path], capture_output=True, text=True, timeout=30).stderr)
+        return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)) if m else 0.0
+    except Exception:
+        return 0.0
+
+
 def _autoref(pid, clip, personaje):
     """El primer fotograma de un plano pasa a ser la imagen de referencia del personaje."""
     out = _pfile(pid, "autoref.jpg")
@@ -1387,15 +1396,34 @@ def op_director(inp, avisa=lambda d: None):
                     if isinstance(v, str) and "CALIMA_" in v:
                         node["inputs"][k] = (v.replace("CALIMA_IMG", image).replace("CALIMA_MOV", motion).replace("CALIMA_LOOK", look_en)
                                              .replace("CALIMA_NEG", solo_adultos).replace("CALIMA_AUD", tag + ".wav")
-                                             .replace("CALIMA_REF1", tag + "-ref1.jpg").replace("CALIMA_REF2", tag + "-ref2.jpg").replace("CALIMA_TAG", tag))
+                                             .replace("CALIMA_REF1", tag + "-ref1.jpg").replace("CALIMA_REF2", tag + "-ref2.jpg").replace("CALIMA_GUIA", tag + "-guia.mp4").replace("CALIMA_TAG", tag))
                     elif k in ("seed", "noise_seed") and isinstance(v, (int, float)) and not isinstance(v, bool):
                         node["inputs"][k] = s["seed"] % (2 ** 40)
             return run_prompt({"workflow": wf, "timeout": 1800, "save": {"pid": pid, "name": name(i)}, "solo_guardar": True, "audio_clips": cortes, "copias": copias})
         out = {}
+        # copiar el movimiento del artista: si subió un vídeo guía, los planos de baile lo siguen
+        guia = _pfile(pid, "movimiento.mp4")
+        tpl_mov = inp.get("plano_mov_ref") if (con_ref and isinstance(inp.get("plano_mov_ref"), dict)) else inp.get("plano_mov")
+        if act == "dance" and isinstance(tpl_mov, dict) and os.path.isfile(guia) and not s.get("sin_mov"):
+            trozo = os.path.join(COMFY, "input", tag + "-guia.mp4")
+            largo = _dur(guia)
+            desde = i * shot_len if largo >= (i + 1) * shot_len else ((i * shot_len) % max(0.1, largo - shot_len) if largo > shot_len + 0.2 else 0.0)
+            res_g = subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-ss", "%.3f" % desde, "-i", guia, "-an", "-vf", "fps=16,scale=-2:832:flags=area,tpad=stop_mode=clone:stop_duration=6",
+                                    "-frames:v", "81", "-c:v", "libx264", "-preset", "fast", "-crf", "14", "-pix_fmt", "yuv420p", trozo], capture_output=True, text=True, timeout=300)
+            if res_g.returncode == 0 and os.path.isfile(trozo):
+                paso("planos", "Generando el plano %d de %d (copia tu movimiento)" % (i + 1, total))
+                out = lanza(tpl_mov, [], con_ref if tpl_mov is inp.get("plano_mov_ref") else ())
+                try:
+                    os.remove(trozo)
+                except OSError:
+                    pass
+            if not out.get("saved"):
+                s["sin_mov"] = json.dumps(out.get("detail") or (res_g.stderr or "")[-200:] or "sin clip", ensure_ascii=False)[:200]
+                out = {}
         # los labios se mueven mejor oyendo solo la voz; la canción entera se pone luego en el montaje
         corte_voz = [{"pid": pid, "name": _voz(pid, audio) if inp.get("voces", True) else audio, "start": start + i * shot_len, "duration": shot_len, "as": tag + ".wav"}] if canta else []
         tpl_ref = inp.get("plano_voz_ref" if canta else "plano_ref")
-        if con_ref and isinstance(tpl_ref, dict) and not s.get("sin_ref"):
+        if con_ref and isinstance(tpl_ref, dict) and not s.get("sin_ref") and not out.get("saved"):
             out = lanza(tpl_ref, corte_voz, con_ref)
             if not out.get("saved"):                # si la referencia falla, el plano sale por el camino normal
                 s["sin_ref"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
@@ -1688,6 +1716,57 @@ def op_dictar(inp):
 # <<< DIRECTOR
 
 
+_CARPETAS = ("diffusion_models", "text_encoders", "vae", "clip_vision", "loras", "upscale_models", "frame_interpolation", "audio_encoders", "checkpoints")
+
+
+def op_bajar(inp):
+    """Descarga modelos al volumen desde Hugging Face (solo repos oficiales de ComfyUI y carpetas de modelos). Reanuda si se corta."""
+    import threading
+    t0 = time.time()
+    hechos, fallos, hilos = [], [], []
+
+    def baja(url, carpeta):
+        nombre = _safe(url.split("?")[0].rsplit("/", 1)[-1])
+        dst = os.path.join(COMFY, "models", carpeta, nombre)
+        try:
+            if os.path.isfile(dst) and os.path.getsize(dst) > 0:
+                hechos.append({"name": nombre, "ya": True, "size": os.path.getsize(dst)})
+                return
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            tmp = dst + ".part"
+            for _ in range(8):
+                ya = os.path.getsize(tmp) if os.path.isfile(tmp) else 0
+                req = urllib.request.Request(url, headers={"Range": "bytes=%d-" % ya, "User-Agent": "calima"})
+                try:
+                    with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "ab" if r.status == 206 else "wb") as fh:
+                        shutil.copyfileobj(r, fh, 8 << 20)
+                    break
+                except urllib.error.HTTPError as exc:
+                    if exc.code == 416:
+                        break
+                    time.sleep(3)
+                except Exception:
+                    time.sleep(3)
+            else:
+                raise RuntimeError("no pude terminar la descarga")
+            os.replace(tmp, dst)
+            hechos.append({"name": nombre, "size": os.path.getsize(dst)})
+        except Exception as exc:
+            fallos.append({"name": nombre, "error": str(exc)[:160]})
+    for it in (inp.get("files") or [])[:12]:
+        url, carpeta = str(it.get("url") or ""), str(it.get("dir") or "")
+        if not re.match(r"^https://huggingface\.co/(Comfy-Org|Kijai)/[\w.\-]+/resolve/main/[\w.\-/]+\.safetensors$", url) or carpeta not in _CARPETAS:
+            fallos.append({"name": url[-60:], "error": "origen o carpeta no permitidos"})
+            continue
+        h = threading.Thread(target=baja, args=(url, carpeta), daemon=True)
+        h.start()
+        hilos.append(h)
+    for h in hilos:
+        h.join()
+    libre = shutil.disk_usage(COMFY).free
+    return {"hechos": hechos, "fallos": fallos, "seconds": round(time.time() - t0, 1), "libre_gb": round(libre / 1e9, 1)}
+
+
 def op_nodo(inp):
     """Definición de nodos de ComfyUI por nombre (para comprobar entradas antes de montar un grafo)."""
     out = {}
@@ -1715,7 +1794,7 @@ def op_modelos(inp):
     return {"files": sorted(out, key=lambda x: x["path"])}
 
 
-OPS = {"voz": op_voz, "portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra}
+OPS = {"bajar": op_bajar, "voz": op_voz, "portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra}
 
 
 def handler(job):
@@ -1733,7 +1812,7 @@ def handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 12, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 13, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
