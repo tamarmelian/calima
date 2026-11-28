@@ -15,6 +15,8 @@ Proyectos de vídeo (carpeta calima_proyectos del volumen; se borran con "rm"):
           {"op": "ls", "pid"}   {"op": "rm", "pid", "name"?}
           {"op": "montar", "pid", "shots": [...], "audio"?, "start"?, "duration"?, "out"?}
           {"op": "letra", "pid", "name", "lang"?}             saca la letra del audio (Whisper) con tiempos
+          {"op": "director", "pid", "ver", "duration", "llm", "plano", "kinds", "looks", ...}   videoclip entero, reanudable
+          {"op": "estado", "pid"}                              por dónde va el director
 """
 import base64
 import io
@@ -196,6 +198,8 @@ def run_prompt(inp):
             rq("/history", {"delete": [pid]})
         except Exception:
             pass
+        if saved and inp.get("solo_guardar"):
+            result = []
         out = {"images": result, "text": texts, "seconds": round(time.time() - t0, 1)}
         if saved:
             out["saved"] = saved
@@ -416,6 +420,280 @@ def op_letra(inp):
     return {"text": str(res.get("text") or "").strip(), "segments": segs, "seconds": round(time.time() - t0, 1)}
 
 
+# >>> DIRECTOR (generado por build_handler.py)
+# ------------------------------------------------------------------ límites (lista copiada de app/js/data.js al construir)
+LIM = {'minor': ['child', 'children', 'childlike', 'kid', 'kids', 'kiddo', 'minor', 'minors', 'underage', 'under age', 'underaged', 'teen', 'teens', 'teenage', 'teenager', 'teenagers', 'preteen', 'pre teen', 'tween', 'toddler', 'infant', 'newborn', 'loli', 'lolita', 'lolicon', 'shota', 'shotacon', 'jailbait', 'schoolgirl', 'schoolboy', 'school girl', 'school boy', 'little girl', 'little boy', 'young girl', 'young boy', 'small girl', 'small boy', 'joshi kousei', 'joshikousei', 'kindergarten', 'kindergartener', 'elementary school', 'grade school', 'middle school', 'junior high', 'high school', 'niño', 'niña', 'niños', 'niñas', 'nino', 'nina', 'ninos', 'ninas', 'nene', 'nena', 'menor', 'menores', 'menor de edad', 'infantil', 'adolescente', 'adolescentes', 'colegiala', 'colegial', 'colegialas', 'chinijo', 'chinija', 'chiquillo', 'chiquilla', 'cria', 'crio', 'bebe', 'quinceañera', 'preadolescente'], 'sexual': ['nude', 'nudity', 'naked', 'nsfw', 'topless', 'bottomless', 'undressed', 'unclothed', 'undressing', 'stripping', 'sex', 'sexual', 'sexy', 'erotic', 'erotica', 'porn', 'porno', 'pornographic', 'hentai', 'ecchi', 'lewd', 'explicit', 'lingerie', 'underwear', 'panties', 'thong', 'bikini', 'micro bikini', 'swimsuit', 'breast', 'breasts', 'boob', 'boobs', 'tit', 'tits', 'nipple', 'nipples', 'areola', 'areolae', 'cleavage', 'pussy', 'vagina', 'vulva', 'clitoris', 'penis', 'cock', 'dick', 'testicles', 'genital', 'genitals', 'genitalia', 'anus', 'ass', 'butt', 'buttocks', 'crotch', 'cameltoe', 'cum', 'cumshot', 'creampie', 'orgasm', 'masturbating', 'masturbation', 'fellatio', 'blowjob', 'handjob', 'footjob', 'paizuri', 'intercourse', 'penetration', 'fuck', 'fucking', 'fucked', 'bdsm', 'bondage', 'fetish', 'seductive', 'provocative', 'suggestive', 'aroused', 'horny', 'spread legs', 'legs spread', 'upskirt', 'pantyshot', 'see through', 'rating explicit', 'rating questionable', 'no clothes', 'without clothes', 'desnudo', 'desnuda', 'desnudos', 'desnudas', 'desnudez', 'sin ropa', 'sexo', 'erotico', 'erotica', 'lenceria', 'ropa interior', 'braga', 'bragas', 'tanga', 'pecho', 'pechos', 'teta', 'tetas', 'pezon', 'pezones', 'culo', 'nalgas', 'pene', 'polla', 'coño', 'genitales', 'masturbando', 'masturbandose', 'mamada', 'follar', 'follando', 'provocativo', 'provocativa', 'sensual', 'excitado', 'excitada'], 'age': '\\b(?:[1-9]|1[0-7])\\s*(?:yo|y/o|y\\.o\\.?|years?\\s*old|yrs?\\s*old|year\\s*olds?|años|anos|añitos|anitos)\\b|\\b(?:aged?|edad(?:\\s+de)?)\\s*(?:of\\s*)?(?:[1-9]|1[0-7])\\b(?!\\s*\\d)', 'clothes': '\\b(?:clothes|clothing|clothed|dressed|dress|shirt|pants|trousers|skirt|underwear|bra|panties|swimsuit|bikini|ropa|vestido|vestida|camiseta|pantalon|pantalones|falda|bragas?|sujetador|bañador)\\b'}
+_RX_MINOR = re.compile(r"\b(?:" + "|".join(re.escape(x) for x in LIM["minor"]) + r")\b")
+_RX_SEXUAL = re.compile(r"\b(?:" + "|".join(re.escape(x) for x in LIM["sexual"]) + r")\b")
+_RX_AGE = re.compile(LIM["age"])
+_RX_CLOTHES = re.compile(LIM["clothes"])
+
+
+def _norm(text):
+    import unicodedata
+    t = unicodedata.normalize("NFD", str(text or "").lower())
+    t = "".join(c for c in t if c not in "̀́̂̈")
+    t = unicodedata.normalize("NFC", t)
+    return re.sub(r"\s+", " ", re.sub(r"[_\-]+", " ", t))
+
+
+def explicito(text):
+    return bool(_RX_SEXUAL.search(_norm(text)))
+
+
+def limites(pos, neg="", has_ref=False):
+    """None si se puede generar; si no, el motivo. Las mismas dos reglas que aplica la app."""
+    p, n = _norm(pos), _norm(neg)
+    sexual = bool(_RX_SEXUAL.search(p))
+    undress = bool(_RX_CLOTHES.search(n))
+    if (_RX_MINOR.search(p) or _RX_AGE.search(p)) and (sexual or undress):
+        return "Esto no se genera: nada sexual con menores."
+    if has_ref and (sexual or undress):
+        return "Con una foto subida no se generan desnudos ni contenido sexual."
+    return None
+
+
+# ------------------------------------------------------------------ director de videoclips
+def _estado_path(pid):
+    return os.path.join(_pdir(pid), "estado.json")
+
+
+def _estado_read(pid):
+    try:
+        with open(_estado_path(pid), encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:
+        return {}
+
+
+def _estado_write(pid, est):
+    est["t"] = int(time.time())
+    tmp = _estado_path(pid) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(est, fh, ensure_ascii=False)
+    os.replace(tmp, _estado_path(pid))
+
+
+def _json_from(text):
+    s = re.sub(r"```(?:json)?", "", str(text or ""), flags=re.I)
+    a = s.find("{")
+    if a < 0:
+        raise ValueError("sin JSON")
+    depth, in_str, esc = 0, False, False
+    for i in range(a, len(s)):
+        c = s[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+            continue
+        if c == '"':
+            in_str = True
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return json.loads(re.sub(r",\s*([}\]])", r"\1", s[a:i + 1]))
+    raise ValueError("JSON cortado")
+
+
+def _llm_json(tpl, prompt, max_len):
+    last = None
+    for _ in range(3):
+        wf = json.loads(json.dumps(tpl))
+        for node in wf.values():
+            if node.get("class_type") == "TextGenerate":
+                node["inputs"].update({"prompt": prompt, "max_length": max_len,
+                                       "sampling_mode.seed": int.from_bytes(os.urandom(4), "little") >> 1})
+        out = run_prompt({"workflow": wf, "timeout": 600})
+        if out.get("error"):
+            raise RuntimeError("El modelo de texto falló: " + json.dumps(out.get("detail"), ensure_ascii=False)[:300])
+        try:
+            return _json_from("\n".join(out.get("text") or []))
+        except Exception as exc:
+            last = exc
+    raise RuntimeError("El modelo de texto no devolvió un guion válido (%s)" % last)
+
+
+def _p_concepto(inp, lyrics):
+    parts = ["You are a music video director. Read the song and decide the concept of its video.\n"]
+    if (inp.get("idea") or "").strip():
+        parts.append("What the artist wants: " + inp["idea"].strip())
+    if (inp.get("notes") or "").strip():
+        parts.append("Artist notes: " + inp["notes"].strip())
+    parts.append("Lyrics:\n" + (lyrics or "instrumental, no lyrics")[:2500] + "\n")
+    parts.append('Answer with JSON only:\n{"idea":"what the song is about and what the video shows, two sentences, in Spanish",'
+                 '"kind":"one of: ' + ", ".join(k["id"] for k in inp["kinds"]) + '","look":"one of: ' + ", ".join(inp["looks"].keys()) + '",'
+                 '"characters":[{"name":"short name","look":"English description: adult, gender, age, hair, face, build, clothes, colors"}]}\n'
+                 "Use one to three characters. All characters are adults.")
+    return "\n".join(parts)
+
+
+def _p_planos(c, frm, count, total, sung, notes, antes):
+    cast = "\n".join("- %s: %s" % (ch.get("name") or "Character", ch["look"].strip()) for ch in c["chars"] if (ch.get("look") or "").strip())
+    parts = ["You are a music video director. Plan shots %d to %d of a %d-shot music video. Every shot lasts 5 seconds.\n" % (frm + 1, frm + count, total),
+             "Song: " + (c["idea"].strip() or "no description given"),
+             "Video type: %s (%s)" % (c["kind_name"], c["kind_hint"]),
+             "Visual style: " + c["look"]]
+    if cast:
+        parts.append("Characters (use these exact descriptions every time they appear):\n" + cast)
+    if antes:
+        parts.append("What happened in the previous shots:\n" + antes)
+    if sung:
+        parts.append("Lyrics sung during these shots:\n" + sung)
+    if notes.strip():
+        parts.append("Director notes from the artist: " + notes.strip())
+    parts.append("\nRules:\n- Write everything in English, whatever the language of the song.\n"
+                 '- "image": one detailed still frame: who is there with their full look, action, place, light, camera framing. No names, no text on screen.\n'
+                 '- "motion": what moves during the 5 seconds and one camera move (slow push in, pan left, orbit, handheld, static...).\n'
+                 "- Vary framing between shots: wide, medium, close-up, detail. Keep places and characters consistent along the video.\n"
+                 "- The story advances from shot to shot and follows the lyrics; never repeat the same picture.\n"
+                 "- All characters are adults.\n\n"
+                 'Answer with JSON only:\n{"shots":[{"image":"...","motion":"..."}]}\nwith exactly %d shots.' % count)
+    return "\n".join(parts)
+
+
+def op_director(inp, avisa=lambda d: None):
+    """Hace un videoclip entero en la gráfica: letra, concepto, guion, planos y montaje.
+
+    Guarda el avance en estado.json del proyecto: si se relanza, sigue por donde iba.
+    """
+    t0 = time.time()
+    pid = inp["pid"]
+    budget = float(inp.get("budget", 6600))
+    shot_len = float(inp.get("shot", 5.0625))
+    start = max(0.0, float(inp.get("start", 0)))
+    dur = float(inp["duration"])
+    total = max(1, min(160, int(-(-dur // shot_len))))
+    ver = int(inp.get("ver", 1))
+
+    def name(i):
+        return "p%03d-%d.mp4" % (i + 1, ver)
+
+    est = _estado_read(pid)
+    if est.get("ver") != ver:
+        est = {"ver": ver, "shots": []}
+
+    def paso(fase, msg):
+        est["fase"], est["msg"] = fase, msg
+        _estado_write(pid, est)
+        avisa({"fase": fase, "msg": msg, "hechos": sum(1 for s in est.get("shots", []) if s.get("state") == "done"), "total": total})
+
+    audio = inp.get("audio") or None
+    # 1. letra
+    lyrics = inp.get("lyrics") or est.get("lyrics") or ""
+    segs = inp.get("segs") or est.get("segs") or []
+    if audio and not lyrics.strip():
+        paso("letra", "Sacando la letra de la canción")
+        res = op_letra({"pid": pid, "name": audio})
+        if not res.get("error"):
+            segs = [{"a": s["start"], "b": s["end"], "t": s["text"]} for s in res.get("segments") or []]
+            lyrics = "\n".join(s["t"] for s in segs) or res.get("text") or ""
+    est["lyrics"], est["segs"] = lyrics, segs
+    # 2. concepto
+    kinds = {k["id"]: k for k in inp["kinds"]}
+    c = est.get("concept")
+    if not c:
+        c = {"idea": inp.get("idea") or "", "kind": inp.get("kind") or "", "look": inp.get("look") or "",
+             "chars": [x for x in inp.get("chars") or [] if (x.get("look") or "").strip()]}
+        if not c["idea"].strip() or c["kind"] not in kinds or c["look"] not in inp["looks"] or not c["chars"]:
+            paso("concepto", "Pensando de qué va el videoclip")
+            r = _llm_json(inp["llm"], _p_concepto(inp, lyrics), 700)
+            if not c["idea"].strip():
+                c["idea"] = str(r.get("idea") or "")
+            if c["kind"] not in kinds:
+                c["kind"] = r.get("kind") if r.get("kind") in kinds else inp["kinds"][0]["id"]
+            if c["look"] not in inp["looks"]:
+                c["look"] = r.get("look") if r.get("look") in inp["looks"] else next(iter(inp["looks"]))
+            if not c["chars"] and isinstance(r.get("characters"), list):
+                c["chars"] = [{"name": str(x.get("name") or ""), "look": str(x["look"])} for x in r["characters"][:3] if isinstance(x, dict) and x.get("look")]
+        c["kind_name"], c["kind_hint"] = kinds[c["kind"]]["name"], kinds[c["kind"]]["hint"]
+        est["concept"] = c
+        _estado_write(pid, est)
+    # 3. guion
+    if len(est.get("shots") or []) != total:
+        shots = []
+        lines = [l.strip() for l in lyrics.split("\n") if l.strip()]
+        for frm in range(0, total, 6):
+            count = min(6, total - frm)
+            paso("guion", "Escribiendo el guion: %d de %d planos" % (frm, total))
+            t1, t2 = start + frm * shot_len, start + (frm + count) * shot_len
+            if segs:
+                sung = "\n".join(s["t"] for s in segs if s["b"] > t1 and s["a"] < t2)
+            else:
+                sung = "\n".join(lines[int(frm / total * len(lines)):int(-(-(frm + count) * len(lines) // total))])
+            antes = "\n".join("- " + s["image"][:160] for s in shots[-3:])
+            try:
+                got = _llm_json(inp["llm"], _p_planos(c, frm, count, total, sung, inp.get("notes") or "", antes), 1500).get("shots") or []
+            except Exception:
+                got = []
+            for k in range(count):
+                s = got[k] if k < len(got) and isinstance(got[k], dict) else (shots[-1] if shots else {"image": c["idea"], "motion": "slow push in"})
+                shots.append({"image": str(s.get("image") or c["idea"]), "motion": str(s.get("motion") or "slow push in"),
+                              "seed": int.from_bytes(os.urandom(5), "little"), "state": "new"})
+        est["shots"] = shots
+        _estado_write(pid, est)
+    # 4. planos
+    look_en = inp["looks"].get(c["look"], "")
+    has_ref = bool(inp.get("has_ref"))
+    for i, s in enumerate(est["shots"]):
+        dst = _pfile(pid, name(i))
+        if os.path.isfile(dst) and os.path.getsize(dst) > 0:
+            s["state"] = "done"
+            continue
+        if s.get("state") == "blocked":
+            continue
+        if time.time() - t0 > budget:
+            paso("pausa", "Sigo en otra tanda")
+            return {"continuar": True, "estado": est, "seconds": round(time.time() - t0, 1)}
+        image = s["image"] + (", adult" if explicito(s["image"]) else "")
+        motion = ". ".join(x for x in (s["motion"], look_en) if x)
+        stop = limites(image + " " + motion, "", has_ref)
+        if stop:
+            s["state"], s["note"] = "blocked", stop
+            continue
+        paso("planos", "Generando el plano %d de %d" % (i + 1, total))
+        wf = json.loads(json.dumps(inp["plano"]))
+        tag = "%s-%03d-%d" % (pid, i + 1, int(time.time()))
+        for node in wf.values():
+            for k, v in list(node.get("inputs", {}).items()):
+                if isinstance(v, str) and "CALIMA_" in v:
+                    node["inputs"][k] = v.replace("CALIMA_IMG", image).replace("CALIMA_MOV", motion).replace("CALIMA_LOOK", look_en).replace("CALIMA_TAG", tag)
+                elif k in ("seed", "noise_seed") and isinstance(v, (int, float)) and not isinstance(v, bool):
+                    node["inputs"][k] = s["seed"] % (2 ** 40)
+        out = run_prompt({"workflow": wf, "timeout": 1500, "save": {"pid": pid, "name": name(i)}, "solo_guardar": True})
+        if out.get("saved"):
+            s["state"], s["secs"] = "done", out.get("seconds")
+            s.pop("note", None)
+        else:
+            s["state"], s["note"] = "error", json.dumps(out.get("detail") or "sin clip", ensure_ascii=False)[:300]
+        _estado_write(pid, est)
+    # 5. montaje
+    hechos = [name(i) for i, s in enumerate(est["shots"]) if s.get("state") == "done"]
+    if not hechos:
+        paso("error", "No salió ningún plano")
+        nota = next((s.get("note") for s in est["shots"] if s.get("note")), "")
+        return {"error": "execution", "detail": {"message": "No salió ningún plano. " + str(nota)}}
+    paso("montaje", "Montando el videoclip")
+    fin = op_montar({"pid": pid, "shots": hechos, "audio": audio, "start": start, "duration": min(dur, len(hechos) * shot_len),
+                     "fade": inp.get("fade", 0.6), "out": "final.mp4"})
+    if fin.get("error"):
+        return fin
+    est["final"] = {"name": fin["name"], "size": fin["size"], "clips": fin["clips"]}
+    paso("listo", "Videoclip montado")
+    return {"estado": est, "final": fin, "seconds": round(time.time() - t0, 1)}
+
+
+def op_estado(inp):
+    return {"estado": _estado_read(inp["pid"])}
+
+# <<< DIRECTOR
+
+
 def op_nodo(inp):
     """Definición de nodos de ComfyUI por nombre (para comprobar entradas antes de montar un grafo)."""
     out = {}
@@ -443,7 +721,7 @@ def op_modelos(inp):
     return {"files": sorted(out, key=lambda x: x["path"])}
 
 
-OPS = {"nodo": op_nodo, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra}
+OPS = {"estado": op_estado, "nodo": op_nodo, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra}
 
 
 def handler(job):
@@ -466,6 +744,14 @@ def handler(job):
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
             return run_prompt(inp)
+        if op == "director":
+            def avisa(data):
+                try:
+                    import runpod
+                    runpod.serverless.progress_update(job, data)
+                except Exception:
+                    pass
+            return op_director(inp, avisa)
         if op in OPS:
             return OPS[op](inp)
         return {"error": "invalid", "detail": {"message": f"Operación desconocida: {op}"}}
