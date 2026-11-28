@@ -437,7 +437,7 @@ Allowed values:
 - shot "cam": ${ids(CAMARAS)}
 - shot "act": sing, dance, none
 
-Answer with JSON only. Include ONLY the keys that must change:
+Answer with JSON only. Include ONLY the keys the user asked to change: never touch a setting they did not mention, and never list shots that do not exist in the current project. "idea" and "reply" are written in Spanish.
 {"nombre":"...","idea":"what the video shows, in Spanish","notes":"director notes in English, including any camera or framing wishes that apply to the whole video","kind":"...","look":"...","ratio":"...","span":"...","custom":15,"start":0,"lips":"...","dance":"...","trans":"...","fx":"...","q":0,"smooth":false,
 "shots":[{"n":3,"plano":"id","cam":"id","act":"none","image":"new still description in English, only if the user asked to change what is seen","motion":"new movement in English, only if asked"}],
 "reply":"one short sentence in Spanish telling the user what you set up, or answering their question about the project"}
