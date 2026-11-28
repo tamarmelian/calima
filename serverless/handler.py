@@ -469,6 +469,8 @@ def op_letra(inp):
             kw["language"] = str(inp["lang"])
         palabras = None
         try:        # palabra a palabra: así se sabe en qué segundos hay voz de verdad y cuándo mover los labios
+            if inp.get("rapido"):
+                raise RuntimeError("sin tiempos")
             palabras = asr(path, chunk_length_s=30, batch_size=8 if cuda else 1, return_timestamps="word", generate_kwargs=kw)
         except Exception:
             pass
@@ -1205,6 +1207,27 @@ def op_buscar(inp):
     """Nombres de nodos de ComfyUI que casan con un patrón (para saber qué hay instalado)."""
     rx = re.compile(str(inp.get("rx") or "."), re.I)
     return {"nodes": sorted(n for n in rq("/object_info", timeout=120) if rx.search(n))[:300]}
+
+
+def op_dictar(inp):
+    """Pasa a texto una nota de voz grabada en la app. El audio no sale de la gráfica y se borra al acabar."""
+    ext = re.sub(r"[^a-z0-9]", "", str(inp.get("ext") or "webm").lower())[:5] or "webm"
+    name = "voz-%s.%s" % (uuid.uuid4().hex[:10], ext)
+    path = _pfile("_voz", name)
+    try:
+        with open(path, "wb") as fh:
+            fh.write(base64.b64decode(inp.get("data") or ""))
+        if os.path.getsize(path) < 800:
+            return {"text": ""}
+        res = op_letra({"pid": "_voz", "name": name, "lang": inp.get("lang") or "es", "rapido": True})
+        if res.get("error"):
+            return res
+        return {"text": re.sub(r"\s+", " ", res.get("text") or "").strip(), "seconds": res.get("seconds")}
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 # <<< DIRECTOR
 
 
@@ -1235,7 +1258,7 @@ def op_modelos(inp):
     return {"files": sorted(out, key=lambda x: x["path"])}
 
 
-OPS = {"buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra}
+OPS = {"dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra}
 
 
 def handler(job):
@@ -1253,7 +1276,7 @@ def handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 6}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 7}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
