@@ -440,7 +440,7 @@ Use one to three characters. All characters are adults.`;
     const estado = { nombre: D.nombre || '', idea: D.idea, kind: D.auto.kind ? 'auto' : D.kind, look: D.auto.look ? 'auto' : D.look, ratio: D.ratio, span: D.span, custom: D.custom, start: D.start,
       lips: D.lips, dance: D.dance, trans: D.trans, fx: D.fx, q: D.q, smooth: D.smooth, song: D.song ? `${D.song.name}, ${Math.round(D.song.duration)} s` : 'none',
       shots: D.shots.slice(0, 40).map((x, i) => ({ n: i + 1, state: x.state, plano: x.plano || '', cam: x.cam || '', act: x.act || 'none', image: (x.image || '').slice(0, 80) })) };
-    const prompt = `You are the control brain of Calima, a private video studio app. The user tells you in Spanish what they want; you turn it into project settings and shot changes. You understand film language in Spanish and English (plano general, primer plano, contrapicado, travelling, plano secuencia, dron, cámara en mano, barrido...).
+    const prompt = `You are the creative director and control brain of Calima, a private video studio app. You think like a seasoned music video and advertising director: you care about the hook, rhythm, framing and a consistent look. The user tells you in Spanish what they want; you turn it into project settings and shot changes. You understand film language in Spanish and English (plano general, primer plano, contrapicado, travelling, plano secuencia, dron, cámara en mano, barrido...).
 
 Current project:
 ${JSON.stringify(estado)}
@@ -461,7 +461,7 @@ Allowed values:
 Answer with JSON only. Include ONLY the keys the user asked to change: never touch a setting they did not mention, and never list shots that do not exist in the current project. "idea" and "reply" are written in Spanish.
 {"nombre":"...","idea":"what the video shows, in Spanish","notes":"director notes in English, including any camera or framing wishes that apply to the whole video","kind":"...","look":"...","ratio":"...","span":"...","custom":15,"start":0,"lips":"...","dance":"...","trans":"...","fx":"...","q":0,"smooth":false,
 "shots":[{"n":3,"plano":"id","cam":"id","act":"none","image":"new still description in English, only if the user asked to change what is seen","motion":"new movement in English, only if asked"}],
-"reply":"one short sentence in Spanish telling the user what you set up, or answering their question about the project"}
+"reply":"one or two short sentences telling the user what you set up, or answering their question, with one concrete creative suggestion when it helps. Written in informal Spanish from the Canary Islands (words like chacho, mi niño, fuerte, ños; ustedes, never vosotros), warm and direct"}
 
 User: ${texto.trim()}`;
     busy = 'La IA está preparando el proyecto…'; paint();
@@ -507,7 +507,8 @@ User: ${texto.trim()}`;
       const fecha = (t) => new Date(t).toLocaleString('es-ES', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
       sh.body.append(
         h('button.btn', { onclick: () => { if (mode === 'podcast') { P = blankPod(); podAudio = null; podFoto = null; podThumb = null; store.set('podcast', P); } else { D = blank(); audio = null; thumbs.clear(); owns.clear(); store.set('video', D); } sh.close(); paint(); } }, mode === 'podcast' ? 'Podcast nuevo' : 'Videoclip nuevo'),
-        all.length ? null : h('p.note', 'Todavía no hay proyectos. Cada videoclip o podcast que empieces aparece aquí.'));
+        h('button.btn.ghost', { onclick: () => { sh.close(); stored(); } }, 'Ver los vídeos guardados en RunPod'),
+        all.length ? null : h('p.note', 'Todavía no hay proyectos en este dispositivo. Cada videoclip o podcast que empieces aparece aquí. Los que se hicieron desde otro sitio están en «Ver los vídeos guardados en RunPod».'));
       for (const p of all) {
         const d = p.data;
         const hechos = p.tipo === 'clip' ? `${(d.shots || []).filter((x) => x.state === 'done').length} de ${(d.shots || []).length} planos` : (d.final ? `${d.final.clips} tramos` : 'sin terminar');
@@ -1029,7 +1030,7 @@ User: ${texto.trim()}`;
     ctx.app.replaceChildren(
       h('header.bar', ctx.icoBtn('back', 'Volver', ctx.showCreate), h('h1', 'Vídeo')),
       h('main', h('div.seg', { style: { margin: '10px 16px 0' } }, tab('clip', 'Videoclip'), tab('podcast', 'Podcast')),
-        h('button.btn.ghost', { style: { margin: '8px 16px 0' }, onclick: proyectos }, 'Mis proyectos'),
+        h('button.btn', { style: { margin: '8px 16px 0' }, onclick: proyectos }, 'Mis proyectos: ver, descargar o editar'),
         h('div.scroll', { id: 'videoBody', style: { flex: 1 } })));
     paint();
   }
