@@ -481,6 +481,30 @@ def op_montar(inp):
         fuente = _fuente()
         ini = max(0.0, float(inp.get("start", 0)))
         ypos = {"centro": "(h-text_h)/2", "arriba": "h*0.12"}.get(str(inp.get("letra_pos")), "h*0.80-text_h/2")
+        if str(inp.get("letra_modo")) == "palabra":     # estilo short: cada palabra sale sola y grande justo cuando se canta
+            sueltas = []
+            for x in letra[:400]:
+                trozos = str(x["t"]).split()
+                w = x.get("w") if isinstance(x.get("w"), list) and len(x["w"]) == len(trozos) else None
+                for j, pal in enumerate(trozos):
+                    if w:
+                        a, b = float(w[j][1]), float(w[j][2])
+                    else:                           # sin tiempos por palabra: la frase se reparte a partes iguales
+                        paso_w = (float(x["b"]) - float(x["a"])) / max(1, len(trozos))
+                        a, b = float(x["a"]) + j * paso_w, float(x["a"]) + (j + 1) * paso_w
+                    sueltas.append([re.sub(r"^[¿¡\"'(]+|[.,;:!?\"')]+$", "", pal).upper(), a, b])
+            for j, (pal, a, b) in enumerate(sueltas):
+                fin_w = min(sueltas[j + 1][1], b + 0.6) if j + 1 < len(sueltas) else b + 0.4
+                t1, t2 = a - ini, max(fin_w, a + 0.12) - ini
+                if not pal or t2 <= 0 or (dur and t1 >= dur) or not fuente or len(textos) >= 900:
+                    continue
+                tf = os.path.join(folder, "letra%04d.txt" % j)
+                with open(tf, "w", encoding="utf-8") as fh:
+                    fh.write(pal)
+                textos.append(tf)
+                post.append("drawtext=fontfile='%s':textfile='%s':fontsize='min(h/9\\,w/%.2f)':fontcolor=white:borderw=5:bordercolor=black@0.9:shadowcolor=black@0.6:shadowx=3:shadowy=3:"
+                            "x=(w-text_w)/2:y=%s:enable='between(t,%.2f,%.2f)'" % (fuente, tf, max(3, len(pal)) * 0.72, ypos, max(0.0, t1), t2))
+            letra = []
         for k, x in enumerate(letra[:400]):
             t1, t2 = float(x["a"]) - ini, float(x["b"]) - ini
             if t2 <= 0 or (dur and t1 >= dur) or not fuente:
@@ -504,8 +528,13 @@ def op_montar(inp):
     cmd += ["-filter_complex", ";".join(grafo), "-map", "[v]"]
     if hay_audio:
         cmd += ["-map", "%d:a:0" % n_in, "-c:a", "aac", "-b:a", "192k", "-shortest"]
+        af = []
+        if inp.get("norm", True):                    # al nivel que piden YouTube y Spotify, sin picos
+            af.append("loudnorm=I=-14:TP=-1.5:LRA=11")
         if fade and dur and dur > fade * 3:
-            cmd += ["-af", f"afade=t=in:st=0:d={min(fade, 0.3)},afade=t=out:st={dur - fade:.3f}:d={fade}"]
+            af.append(f"afade=t=in:st=0:d={min(fade, 0.3)},afade=t=out:st={dur - fade:.3f}:d={fade}")
+        if af:
+            cmd += ["-af", ",".join(af), "-ar", "48000"]
     else:
         cmd += ["-an"]
     if dur:
@@ -592,6 +621,61 @@ def op_voz(inp):
     return {"name": nombre, "separada": nombre != inp["name"], "size": os.path.getsize(_pfile(inp["pid"], nombre)), "seconds": round(time.time() - t0, 1)}
 
 
+def _palabras(path, segs):
+    """Pone a cada frase el segundo exacto de cada palabra (alineado forzado MMS). Si algo falla, las frases quedan como estaban."""
+    try:
+        import unicodedata
+        os.environ.setdefault("TORCH_HOME", os.path.join(os.path.dirname(PROJ.rstrip("/")), "calima_modelos", "demucs"))
+        import numpy as np
+        import torch
+        import torchaudio
+        bundle = torchaudio.pipelines.MMS_FA
+        dev = "cuda" if torch.cuda.is_available() else "cpu"
+        modelo = bundle.get_model(with_star=False).to(dev)
+        tok, alinea = bundle.get_tokenizer(), bundle.get_aligner()
+
+        def limpia(w):
+            w = unicodedata.normalize("NFD", w.lower().replace("ñ", "n"))
+            return re.sub(r"[^a-z']", "", "".join(ch for ch in w if unicodedata.category(ch) != "Mn")).strip("'")
+        raw = subprocess.run([_ffmpeg(), "-loglevel", "error", "-i", path, "-ac", "1", "-ar", "16000", "-f", "f32le", "-"], capture_output=True, timeout=300).stdout
+        audio = torch.from_numpy(np.frombuffer(raw, np.float32).copy())
+        try:
+            for k, sg in enumerate(segs):
+                palabras = str(sg["text"]).split()
+                limpias = [limpia(w) for w in palabras]
+                utiles = [i for i, w in enumerate(limpias) if w]
+                if not utiles:
+                    continue
+                t1 = max(0.0, float(sg["start"]) - 0.35, float(segs[k - 1]["end"]) - 0.1 if k else 0.0)
+                t2 = min(len(audio) / 16000.0, float(sg["end"]) + 0.5)
+                trozo = audio[int(t1 * 16000):int(t2 * 16000)]
+                if len(trozo) < 3200:
+                    continue
+                try:
+                    with torch.inference_mode():
+                        emis, _ = modelo(trozo[None].to(dev))
+                        tramos = alinea(emis[0], tok([limpias[i] for i in utiles]))
+                except Exception:
+                    continue
+                paso = len(trozo) / emis.size(1) / 16000.0
+                ws = [None] * len(palabras)
+                for i, sp in zip(utiles, tramos):
+                    ws[i] = [palabras[i], round(t1 + sp[0].start * paso, 2), round(t1 + sp[-1].end * paso, 2)]
+                for i, w in enumerate(ws):          # números y signos sueltos: se pegan a la palabra de al lado
+                    if w is None:
+                        antes = next((ws[j][2] for j in range(i - 1, -1, -1) if ws[j]), round(t1, 2))
+                        ws[i] = [palabras[i], antes, antes + 0.25]
+                sg["words"] = ws
+                sg["start"], sg["end"] = round(ws[0][1], 2), round(max(ws[-1][2], ws[0][1] + 0.3), 2)
+        finally:
+            del modelo
+            if dev == "cuda":
+                torch.cuda.empty_cache()
+        return True
+    except Exception:
+        return False
+
+
 def op_letra(inp):
     """Transcribe la canción con Whisper. Devuelve el texto y las frases con su segundo de inicio y fin."""
     t0 = time.time()
@@ -651,7 +735,9 @@ def op_letra(inp):
                 a = float(a or 0)
                 b = float(b if b is not None else a + 4)
                 segs.append({"start": round(a, 2), "end": round(min(b, a + max(4.0, len(text.split()) * 0.9)), 2), "text": text})
-    return {"text": str(res.get("text") or "").strip(), "segments": segs, "voz": sola != inp["name"], "seconds": round(time.time() - t0, 1)}
+    exactas = bool(segs) and not inp.get("rapido") and _palabras(path, segs)
+    return {"text": str(res.get("text") or "").strip(), "segments": segs, "voz": sola != inp["name"], "palabras": bool(exactas and any(x.get("words") for x in segs)),
+            "seconds": round(time.time() - t0, 1)}
 
 
 # >>> DIRECTOR (generado por build_handler.py)
@@ -1126,7 +1212,7 @@ def op_director(inp, avisa=lambda d: None):
         paso("letra", "Sacando la letra de la canción")
         res = op_letra({"pid": pid, "name": audio, "voces": inp.get("voces", True)})
         if not res.get("error"):
-            segs = [{"a": s["start"], "b": s["end"], "t": s["text"]} for s in res.get("segments") or []]
+            segs = [dict({"a": s["start"], "b": s["end"], "t": s["text"]}, **({"w": s["words"]} if s.get("words") else {})) for s in res.get("segments") or []]
             lyrics = "\n".join(s["t"] for s in segs) or res.get("text") or ""
     est["lyrics"], est["segs"] = lyrics, segs
     # 2. concepto
@@ -1355,7 +1441,7 @@ def op_director(inp, avisa=lambda d: None):
     fin = op_montar({"pid": pid, "shots": hechos, "audio": audio, "start": start, "duration": min(dur, len(hechos) * shot_len),
                      "fade": inp.get("fade", 0.6), "out": "final.mp4", "shot": shot_len, "trans": inp.get("trans"), "efecto": inp.get("efecto"),
                      "calidad": inp.get("calidad"), "fluido": inp.get("fluido"), "vertical": inp.get("vertical"),
-                     "bucle": inp.get("bucle"), "letra_pos": inp.get("letra_pos"), "letra": est.get("segs") or [], "ia": inp.get("ia"),
+                     "bucle": inp.get("bucle"), "letra_pos": inp.get("letra_pos"), "letra_modo": inp.get("letra_modo"), "norm": inp.get("norm", True), "letra": est.get("segs") or [], "ia": inp.get("ia"),
                      "recorta": bool(est.get("compas", {}).get("shot"))})
     _gasto(est, t0)
     if fin.get("error"):
@@ -1647,7 +1733,7 @@ def handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 11, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 12, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
