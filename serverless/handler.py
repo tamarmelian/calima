@@ -26,6 +26,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -108,6 +109,14 @@ def run_prompt(inp):
             path = os.path.join(COMFY, "input", _safe(img.get("name")))
             with open(path, "wb") as fh:
                 fh.write(base64.b64decode(img.get("data") or ""))
+            written.append(path)
+        for cut in inp.get("audio_clips") or []:      # trozo de la canción para que un plano cante
+            src = _pfile(cut["pid"], cut["name"])
+            path = os.path.join(COMFY, "input", _safe(cut.get("as") or "voz.wav"))
+            res = subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-ss", str(max(0.0, float(cut.get("start", 0)))), "-t", str(float(cut.get("duration", 5))),
+                                  "-i", src, "-ac", "1", "-ar", "16000", path], capture_output=True, text=True, timeout=120)
+            if res.returncode != 0:
+                return {"error": "invalid", "detail": {"message": "No pude cortar el audio: " + (res.stderr or "")[-300:]}}
             written.append(path)
         try:
             pid = rq("/prompt", {"prompt": inp["workflow"], "client_id": uuid.uuid4().hex})["prompt_id"]
@@ -344,8 +353,14 @@ def op_montar(inp):
         cmd += ["-ss", str(max(0.0, float(inp.get("start", 0)))), "-i", audio, "-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac", "-b:a", "192k", "-shortest"]
     else:
         cmd += ["-map", "0:v:0", "-an"]
-    if inp.get("duration"):
-        cmd += ["-t", str(float(inp["duration"]))]
+    dur = float(inp["duration"]) if inp.get("duration") else None
+    if dur:
+        cmd += ["-t", str(dur)]
+    fade = max(0.0, min(3.0, float(inp.get("fade", 0))))
+    if fade and dur and dur > fade * 3:
+        cmd += ["-vf", f"fade=t=in:st=0:d={fade},fade=t=out:st={dur - fade:.3f}:d={fade}"]
+        if audio and os.path.isfile(audio):
+            cmd += ["-af", f"afade=t=in:st=0:d={min(fade, 0.3)},afade=t=out:st={dur - fade:.3f}:d={fade}"]
     cmd += ["-c:v", "libx264", "-preset", "medium", "-crf", str(int(inp.get("crf", 19))), "-pix_fmt", "yuv420p", "-movflags", "+faststart", out + ".tmp.mp4"]
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=1200)
     try:
@@ -355,7 +370,16 @@ def op_montar(inp):
     if res.returncode != 0 or not os.path.isfile(out + ".tmp.mp4"):
         return {"error": "execution", "detail": {"message": ("ffmpeg: " + (res.stderr or "falló")).strip()[-600:]}}
     os.replace(out + ".tmp.mp4", out)
-    return {"name": os.path.basename(out), "size": os.path.getsize(out), "clips": len(clips), "seconds": round(time.time() - t0, 1)}
+    poster = ""
+    try:      # fotograma para la miniatura de la galería
+        pj = out + ".jpg"
+        subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-ss", "1", "-i", out, "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "5", pj], capture_output=True, timeout=60)
+        with open(pj, "rb") as fh:
+            poster = base64.b64encode(fh.read()).decode("ascii")
+        os.remove(pj)
+    except Exception:
+        pass
+    return {"name": os.path.basename(out), "size": os.path.getsize(out), "clips": len(clips), "poster": poster, "seconds": round(time.time() - t0, 1)}
 
 
 def op_letra(inp):
@@ -392,7 +416,34 @@ def op_letra(inp):
     return {"text": str(res.get("text") or "").strip(), "segments": segs, "seconds": round(time.time() - t0, 1)}
 
 
-OPS = {"put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra}
+def op_nodo(inp):
+    """Definición de nodos de ComfyUI por nombre (para comprobar entradas antes de montar un grafo)."""
+    out = {}
+    for name in (inp.get("names") or [])[:16]:
+        try:
+            out[name] = rq("/object_info/" + urllib.parse.quote(str(name))).get(name)
+        except Exception as exc:
+            out[name] = {"error": str(exc)[:120]}
+    return {"nodes": out}
+
+
+def op_modelos(inp):
+    """Archivos grandes de la carpeta de modelos con su tamaño en GB."""
+    root = os.path.join(COMFY, "models")
+    out = []
+    for folder, _, files in os.walk(root, followlinks=True):
+        for f in files:
+            full = os.path.join(folder, f)
+            try:
+                size = os.path.getsize(full)
+            except OSError:
+                continue
+            if size > 50_000_000:
+                out.append({"path": os.path.relpath(full, root), "gb": round(size / 1e9, 2)})
+    return {"files": sorted(out, key=lambda x: x["path"])}
+
+
+OPS = {"nodo": op_nodo, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra}
 
 
 def handler(job):
