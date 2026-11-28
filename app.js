@@ -529,7 +529,7 @@ let picked = null;
 let galFilter = 'todo';
 async function showGallery() {
   view = 'gallery';
-  const todos = await gallery.all();
+  const todos = (await gallery.all()).filter((i) => i.kind !== 'personaje');
   const items = todos.filter((i) => galFilter === 'todo' || (galFilter === 'video') === (i.kind === 'video'));
   const cuenta = { todo: todos.length, imagen: todos.filter((i) => i.kind !== 'video').length, video: todos.filter((i) => i.kind === 'video').length };
   const sel = picked;

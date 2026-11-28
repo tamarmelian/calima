@@ -169,6 +169,62 @@ export function addS2V(g, src, { files, positive, w, hh, seed, prefix, audio, pr
   return g;
 }
 
+const BAILES = [['街舞', 'Urbano'], ['韩舞', 'K-pop'], ['拉丁舞', 'Latino'], ['古典舞', 'Clásico chino'], ['踢踏舞', 'Claqué']];
+const FUERZA = [['低', 'Suave'], ['中等', 'Media'], ['高', 'Alta'], ['最大', 'Máxima']];
+const DANCE_NEG = '色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走';
+/** Archivos del modelo que baila con la música (Wan-Dancer: uno planifica el baile, otro lo afina). */
+export function dancerFiles() {
+  const f = {
+    global: pick(caps.unets, /wan2\.2_dancer.*global/i), local: pick(caps.unets, /wan2\.2_dancer.*local/i), lora: pick(caps.loras, /lightx2v_I2V_14B_480p/i),
+    te: pick(caps.clipsSingle, /umt5_xxl/i), vae: pick(caps.vaes, /wan_2\.1_vae/i),
+  };
+  return Object.values(f).every(Boolean) ? { ...f, cv: 'clip_vision_h.safetensors' } : null;
+}
+
+/** Añade a un grafo una persona bailando al ritmo del audio: src es su imagen de cuerpo entero. Sale a 30 fps; la gráfica lo pasa luego al ritmo del resto. */
+export function addDancer(g, src, { files, w, hh, seed, prefix, audio, style = '街舞', amp = '高' }) {
+  const L = 149;
+  Object.assign(g, {
+    d_fit: { class_type: 'ImageScale', inputs: { image: src, upscale_method: 'lanczos', width: w, height: hh, crop: 'center' } },
+    d_cvl: { class_type: 'CLIPVisionLoader', inputs: { clip_name: files.cv } },
+    d_cv: { class_type: 'CLIPVisionEncode', inputs: { clip_vision: ['d_cvl', 0], image: ['d_fit', 0], crop: 'none' } },
+    d_te: { class_type: 'CLIPLoader', inputs: { clip_name: files.te, type: 'wan' } },
+    d_vae: { class_type: 'VAELoader', inputs: { vae_name: files.vae } },
+    d_au: { class_type: 'LoadAudio', inputs: { audio } },
+    d_ea: { class_type: 'WanDancerEncodeAudio', inputs: { audio: ['d_au', 0], video_frames: L, audio_inject_scale: 1 } },
+    d_txt: { class_type: 'StringConcatenate', inputs: { string_a: `一个人正在跳舞，舞蹈种类是${style}`, string_b: ['d_ea', 1], delimiter: ' ' } },
+    d_pos: { class_type: 'CLIPTextEncode', inputs: { clip: ['d_te', 0], text: ['d_txt', 0] } },
+    d_neg: { class_type: 'CLIPTextEncode', inputs: { clip: ['d_te', 0], text: DANCE_NEG } },
+    d_g: { class_type: 'UNETLoader', inputs: { unet_name: files.global, weight_dtype: 'default' } },
+    d_gl: { class_type: 'LoraLoaderModelOnly', inputs: { model: ['d_g', 0], lora_name: files.lora, strength_model: 3 } },
+    d_gs: { class_type: 'ModelSamplingSD3', inputs: { model: ['d_gl', 0], shift: 5 } },
+    d_gk: { class_type: 'SkipLayerGuidanceDiTSimple', inputs: { model: ['d_gs', 0], double_layers: '9', single_layers: '', start_percent: 0, end_percent: 1 } },
+    d_w1: { class_type: 'WanDancerVideo', inputs: { positive: ['d_pos', 0], negative: ['d_neg', 0], vae: ['d_vae', 0], clip_vision_output: ['d_cv', 0], clip_vision_output_ref: ['d_cv', 0], start_image: ['d_fit', 0], audio_encoder_output: ['d_ea', 0], width: w, height: hh, length: L } },
+    d_sig: { class_type: 'BasicScheduler', inputs: { model: ['d_gk', 0], scheduler: 'simple', steps: 6, denoise: 1 } },
+    d_noise: { class_type: 'RandomNoise', inputs: { noise_seed: seed } },
+    d_sel: { class_type: 'KSamplerSelect', inputs: { sampler_name: 'euler' } },
+    d_gd: { class_type: 'CFGGuider', inputs: { model: ['d_gk', 0], positive: ['d_w1', 0], negative: ['d_w1', 1], cfg: 1 } },
+    d_s1: { class_type: 'SamplerCustomAdvanced', inputs: { noise: ['d_noise', 0], guider: ['d_gd', 0], sampler: ['d_sel', 0], sigmas: ['d_sig', 0], latent_image: ['d_w1', 2] } },
+    d_cut: { class_type: 'LatentCutToBatch', inputs: { samples: ['d_s1', 0], dim: 't', slice_size: 1 } },
+    d_kf: { class_type: 'VAEDecode', inputs: { samples: ['d_cut', 0], vae: ['d_vae', 0] } },
+    d_pad: { class_type: 'WanDancerPadKeyframesList', inputs: { images: ['d_kf', 0], audio: ['d_au', 0], segment_length: L, num_segments: 1 } },
+    d_k0: { class_type: 'ImageFromBatch', inputs: { image: ['d_pad', 0], batch_index: 0, length: 1 } },
+    d_cv2: { class_type: 'CLIPVisionEncode', inputs: { clip_vision: ['d_cvl', 0], image: ['d_k0', 0], crop: 'none' } },
+    d_pos2: { class_type: 'CLIPTextEncode', inputs: { clip: ['d_te', 0], text: `一个人正在跳舞，舞蹈种类是${style},图像清晰程度高,人物动作幅度${amp}` } },
+    d_neg2: { class_type: 'ConditioningZeroOut', inputs: { conditioning: ['d_pos2', 0] } },
+    d_ea2: { class_type: 'WanDancerEncodeAudio', inputs: { audio: ['d_pad', 2], video_frames: L, audio_inject_scale: 1 } },
+    d_w2: { class_type: 'WanDancerVideo', inputs: { positive: ['d_pos2', 0], negative: ['d_neg2', 0], vae: ['d_vae', 0], clip_vision_output: ['d_cv2', 0], clip_vision_output_ref: ['d_cv', 0], start_image: ['d_pad', 0], mask: ['d_pad', 1], audio_encoder_output: ['d_ea2', 0], width: w, height: hh, length: L } },
+    d_l: { class_type: 'UNETLoader', inputs: { unet_name: files.local, weight_dtype: 'default' } },
+    d_ll: { class_type: 'LoraLoaderModelOnly', inputs: { model: ['d_l', 0], lora_name: files.lora, strength_model: 1.03 } },
+    d_sig2: { class_type: 'BasicScheduler', inputs: { model: ['d_ll', 0], scheduler: 'simple', steps: 6, denoise: 1 } },
+    d_s2: { class_type: 'SamplerCustom', inputs: { model: ['d_ll', 0], add_noise: true, noise_seed: seed, cfg: 1, positive: ['d_w2', 0], negative: ['d_w2', 1], sampler: ['d_sel', 0], sigmas: ['d_sig2', 0], latent_image: ['d_w2', 2] } },
+    d_dec: { class_type: 'VAEDecode', inputs: { samples: ['d_s2', 0], vae: ['d_vae', 0] } },
+    d_vid: { class_type: 'CreateVideo', inputs: { images: ['d_dec', 0], fps: 30, audio: ['d_au', 0] } },
+    d_save: { class_type: 'SaveVideo', inputs: { video: ['d_vid', 0], filename_prefix: prefix, format: 'mp4', codec: 'h264' } },
+  });
+  return g;
+}
+
 /** Añade a un grafo la animación de una imagen: src es la salida de imagen ([nodo, 0]). */
 export function addWan(g, src, { files, positive, w, hh, seed, prefix }) {
   Object.assign(g, {
@@ -293,6 +349,74 @@ export function initVideo(ctx) {
     busy = ''; paint();
   }
 
+  // ------------------------------------------------------------------ personajes guardados, cámara y creador
+  /** Abre la cámara del móvil o del ordenador, deja encuadrar y devuelve la foto. */
+  function camara(done) {
+    ctx.sheet('Hacer una foto', (sh) => {
+      let stream = null; let lado = 'user';
+      const v = h('video', { autoplay: true, playsInline: true, muted: true, style: { width: '100%', borderRadius: '12px', background: '#000', minHeight: '220px' } });
+      const parar = () => { if (stream) stream.getTracks().forEach((t) => t.stop()); stream = null; };
+      const abrir = async () => {
+        parar();
+        try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: lado, width: { ideal: 1280 }, height: { ideal: 1280 } }, audio: false }); v.srcObject = stream; }
+        catch { toast('No tengo permiso para usar la cámara. Dáselo a esta página en el navegador, o sube la foto desde la galería.', 8000); }
+      };
+      const vigia = setInterval(() => { if (!document.body.contains(v)) { parar(); clearInterval(vigia); } }, 800);
+      sh.body.append(v,
+        h('p.note', 'De cintura para arriba, mirando a la cámara y con buena luz. Tú mismo, o alguien que te haya dado permiso.'),
+        h('button.btn', { style: { background: 'var(--calima)' }, onclick: () => {
+          if (!v.videoWidth) return toast('La cámara todavía no está lista.');
+          const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
+          c.getContext('2d').drawImage(v, 0, 0);
+          c.toBlob((b) => { parar(); clearInterval(vigia); sh.close(); if (b) done(b); }, 'image/jpeg', 0.92);
+        } }, 'Capturar'),
+        h('button.btn.ghost', { onclick: () => { lado = lado === 'user' ? 'environment' : 'user'; abrir(); } }, 'Cambiar de cámara'));
+      abrir();
+    });
+  }
+  /** Personajes guardados en este dispositivo (con su imagen), para usarlos en cualquier proyecto. */
+  const pjAll = async () => (await gallery.all()).filter((i) => i.kind === 'personaje');
+  async function pjSave(c) {
+    const blob = c.ref && refs.get(c.ref)?.blob || (c.pj && await gallery.blob(c.pj));
+    if (!blob) return toast('Este personaje no tiene imagen todavía: créala, súbela o haz una foto.');
+    if (!String(c.name || '').trim()) return toast('Ponle nombre antes de guardarlo.');
+    const id = c.pj || 'pj-' + Date.now().toString(36);
+    let t = { thumb: null, w: 0, h: 0 };
+    try { t = await makeThumb(blob, 320); } catch { /* sin miniatura */ }
+    await gallery.put({ id, kind: 'personaje', created: Date.now(), name: c.name.trim(), look: c.look || '', upload: !!c.upload, mime: 'image/jpeg', thumb: t.thumb, pw: t.w, ph: t.h }, blob);
+    c.pj = id; save(); paint();
+    toast('Guardado en tus personajes.');
+  }
+  async function pjUse(p) {
+    const blob = await gallery.blob(p.id);
+    const ref = `ref-${p.id}.jpg`;
+    if (blob) refs.set(ref, { blob, url: URL.createObjectURL(blob) });
+    D.chars.push({ name: p.name, look: p.look || '', ...(p.upload ? { upload: true } : {}), ref, refUp: false, pj: p.id });
+    save(); paint();
+  }
+  /** Lista de personajes guardados: usar en este vídeo o borrar. */
+  async function pjSheet() {
+    const list = await pjAll();
+    ctx.sheet('Mis personajes', (sh) => {
+      sh.body.append(h('p.note', list.length ? 'Toca «Usar» para meterlo en este vídeo con su cara y su ropa.' : 'Todavía no has guardado ninguno. Crea un protagonista abajo (con foto, imagen subida o imagen hecha por la IA) y dale a «Guardar en mis personajes».'));
+      for (const p of list) {
+        sh.body.append(h('div.row',
+          p.thumb ? h('img', { src: URL.createObjectURL(p.thumb), alt: '', style: { width: '56px', height: '56px', objectFit: 'cover', borderRadius: '10px', marginRight: '10px' } }) : null,
+          h('span', p.name, h('small', (p.look || '').slice(0, 80))),
+          h('button.link', { onclick: () => { sh.close(); pjUse(p); } }, 'Usar'),
+          h('button.link.warn', { onclick: async () => { if (!confirm(`¿Borrar a «${p.name}» de tus personajes?`)) return; await gallery.remove([p.id]); sh.close(); pjSheet(); } }, 'Borrar')));
+      }
+    });
+  }
+  /** Las imágenes de los personajes guardados se recuperan del dispositivo al volver a abrir la app. */
+  async function refsDeGuardados() {
+    let cambio = false;
+    for (const c of D.chars) {
+      if (c.ref && !refs.has(c.ref) && c.pj) { const b = await gallery.blob(c.pj); if (b) { refs.set(c.ref, { blob: b, url: URL.createObjectURL(b) }); cambio = true; } }
+    }
+    if (cambio) paint();
+  }
+
   /** Crea con el modelo de imagen un retrato de referencia del personaje a partir de su descripción. */
   async function crearRef(c) {
     const m = ctx.model();
@@ -302,14 +426,16 @@ export function initVideo(ctx) {
     try {
       const st = { id: 'ref', name: 'Referencia', kind: 'art', tags: '{prompt}, character reference, upper body portrait, front view, looking at viewer, neutral expression, plain grey studio background, soft even light', nl: 'Character reference portrait of {prompt}. Upper body, front view, looking at the camera, neutral expression, plain grey studio background, soft even light.', neg: 'text, watermark, multiple people, cropped head, busy background' };
       const [iw, ih] = sizeFor('1:1', m.family);
-      const made = ctx.prepare(c.look.trim(), st, m, { w: iw, h: ih, seed: Math.floor(Math.random() * 2 ** 40), hasRef: false, prefix: 'calima/ref-' + Date.now().toString(36) });
+      const es = /[áéíóúñ¿¡]|\b(?:con|pelo|ojos|años|mujer|hombre|chaqueta|camiseta|vestido|barba|moreno|rubia?|alto|delgad[oa])\b/i.test(c.look) && llmName();
+      const made = ctx.prepare(es ? 'CALIMA_IMG' : c.look.trim(), st, m, { w: iw, h: ih, seed: Math.floor(Math.random() * 2 ** 40), hasRef: false, prefix: 'calima/ref-' + Date.now().toString(36) });
       if (made.stop) throw new Error(made.stop.message || made.stop);
-      const out = await runJob({ op: 'prompt', workflow: made.graph }, 15 * 60000);
+      const out = await runJob({ op: 'prompt', workflow: made.graph, ...(es ? { texto: { es: c.look.trim(), neg: '', mejorar: false, modo: 'tags', has_ref: false, llm: llmGraph({ llm: llmName(), prompt: 'x', maxLength: 300, seed: 1 }) } } : {}) }, 15 * 60000);
+      if (es && out.prompt_en) c.look = out.prompt_en;
       const img = (out.images || []).find((x) => /^image\//.test(x.mime));
       if (!img) throw new Error('La gráfica no devolvió la imagen.');
       const blob = await toJpeg(b64Blob(img.data, img.mime));
       if (c.ref) refs.delete(c.ref);
-      c.ref = `ref-${Date.now().toString(36)}.jpg`; c.refUp = false; delete c.upload;
+      c.ref = `ref-${Date.now().toString(36)}.jpg`; c.refUp = false; delete c.upload; delete c.pj;
       refs.set(c.ref, { blob, url: URL.createObjectURL(blob) });
       save();
     } catch (e) { toast(e.message || explain(e), 7000); }
@@ -433,9 +559,51 @@ Use one to three characters. All characters are adults.`;
     delete g[key];
     return addS2V(g, src, { files, positive: 'CALIMA_IMG. CALIMA_MOV', w, hh, seed: 1, prefix: 'calima/CALIMA_TAG', audio: 'CALIMA_AUD' });
   }
+  /** Plantilla de un plano que baila con la música: imagen de cuerpo entero (del modelo de imagen o de la referencia) y Wan-Dancer. */
+  function plantillaBaile(conRef) {
+    const files = dancerFiles();
+    if (!files) return null;
+    const [w, hh] = SIZES[D.ratio] || SIZES['16:9'];
+    const extra = { files, w, hh, seed: 1, prefix: 'calima/CALIMA_TAG', audio: 'CALIMA_AUD', style: D.dstyle || '街舞', amp: D.damp || '高' };
+    if (conRef) {
+      const base = plantillaRef(false);
+      if (!base) return null;
+      Object.keys(base).filter((k) => k.startsWith('w_')).forEach((k) => delete base[k]);
+      return addDancer(base, ['q_dec', 0], extra);
+    }
+    const m = ctx.model();
+    if (!m) return null;
+    const st = { id: 'video', name: 'Vídeo', kind: 'art', tags: 'full body, standing, {prompt}, CALIMA_LOOK', nl: 'Full body shot. {prompt}. CALIMA_LOOK.', neg: 'text, watermark, logo, split screen, collage, close-up, cropped legs, sitting, CALIMA_NEG' };
+    const [iw, ih] = sizeFor(D.ratio, m.family);
+    const made = ctx.prepare('CALIMA_IMG', st, m, { w: iw, h: ih, seed: 1, hasRef: false, prefix: 'calima/CALIMA_TAG-img' });
+    if (made.stop) return null;
+    const g = made.graph;
+    const key = Object.keys(g).find((k) => g[k].class_type === 'SaveImage');
+    if (!key) return null;
+    const src = g[key].inputs.images;
+    delete g[key];
+    return addDancer(g, src, extra);
+  }
+  /** Mejora con IA de cada plano antes de montar: escalado con Real-ESRGAN y el doble de fotogramas con RIFE. */
+  function mejoraIA() {
+    if (!D.ia) return null;
+    const alto = Number(D.ia);
+    const [w, hh] = { '16:9': [Math.round(alto * 16 / 9 / 2) * 2, alto], '9:16': [alto, Math.round(alto * 16 / 9 / 2) * 2], '1:1': [alto, alto] }[D.ratio] || [Math.round(alto * 16 / 9 / 2) * 2, alto];
+    return { id: `${alto}`, fps: 32, wf: {
+      m_in: { class_type: 'LoadVideo', inputs: { file: 'CALIMA_VID' } },
+      m_c: { class_type: 'GetVideoComponents', inputs: { video: ['m_in', 0] } },
+      m_ul: { class_type: 'UpscaleModelLoader', inputs: { model_name: 'RealESRGAN_x4plus.safetensors' } },
+      m_up: { class_type: 'ImageUpscaleWithModel', inputs: { upscale_model: ['m_ul', 0], image: ['m_c', 0] } },
+      m_sc: { class_type: 'ImageScale', inputs: { image: ['m_up', 0], upscale_method: 'lanczos', width: w, height: hh, crop: 'center' } },
+      m_rl: { class_type: 'FrameInterpolationModelLoader', inputs: { model_name: 'rife_v4.26.safetensors' } },
+      m_fi: { class_type: 'FrameInterpolate', inputs: { images: ['m_sc', 0], interp_model: ['m_rl', 0], multiplier: 2 } },
+      m_v: { class_type: 'CreateVideo', inputs: { images: ['m_fi', 0], fps: 32 } },
+      m_s: { class_type: 'SaveVideo', inputs: { video: ['m_v', 0], filename_prefix: 'calima/CALIMA_TAG', format: 'mp4', codec: 'h264' } },
+    } };
+  }
   const esCanvas = () => !D.auto.kind && D.kind === 'canvas';
   const montaje = () => ({ trans: esCanvas() ? 'fundido' : (D.trans || ''), efecto: D.fx || '', calidad: D.q || 0, fluido: !!D.smooth, vertical: D.ratio === '9:16', shot: SHOT,
-    bucle: esCanvas() ? 8 : 0, letra_pos: esCanvas() ? '' : (D.lyr || '') });
+    bucle: esCanvas() ? 8 : 0, letra_pos: esCanvas() ? '' : (D.lyr || ''), ia: esCanvas() ? null : mejoraIA() });
 
   /** Lo que tarda y cuesta, a ojo: un plano son unos dos minutos de gráfica de 24 GB. */
   const estimate = (n) => { const min = Math.round(n * 2 + 4); return `unos ${min < 60 ? min + ' min' : (Math.round(min / 6) / 10) + ' h'} de gráfica, alrededor de ${(min * 0.0125).toFixed(2)} $`; };
@@ -508,7 +676,8 @@ Use one to three characters. All characters are adults.`;
       op: 'director', pid: D.id, ver: D.ver, audio: D.song ? audioName() : null, start: D.start, duration: duration(), shot: SHOT,
       idea: D.idea, notes: D.director, kind: D.auto.kind ? '' : D.kind, look: D.auto.look ? '' : D.look, lyrics: D.lyrics, segs: D.segs || [],
       chars: D.chars.filter((c) => c.look.trim()).map((c) => ({ name: c.name, look: c.look, ...(c.ref && c.refUp ? { ref: c.ref } : {}) })), has_ref: D.chars.some((c) => c.upload),
-      plano_ref: plantillaRef(false), plano_voz_ref: D.song && D.lips !== 'no' ? plantillaRef(true) : null, fade: D.fade ? 0.6 : 0,
+      plano_ref: plantillaRef(false), plano_voz_ref: D.song && D.lips !== 'no' ? plantillaRef(true) : null,
+      plano_baile: D.song && D.dance !== 'no' ? plantillaBaile(false) : null, plano_baile_ref: D.song && D.dance !== 'no' ? plantillaBaile(true) : null, fade: D.fade ? 0.6 : 0,
       kinds: KINDS, looks: LOOK_EN, llm: llmGraph({ llm: llmName(), prompt: 'x', maxLength: 1200, seed: 1 }), plano: t.workflow,
       plano_voz: D.song && D.lips !== 'no' ? plantillaVoz() : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), planos: vocab(PLANOS), camaras: vocab(CAMARAS), places: (D.places || []).filter((x) => x.look.trim() && x.id.trim()), props: (D.props || []).filter((x) => x.look.trim() && x.id.trim()), palette: D.palette || '', ...montaje(),
     };
@@ -516,7 +685,7 @@ Use one to three characters. All characters are adults.`;
 
   /** Videoclip entero en la gráfica: letra, idea, guion, planos y montaje. */
   async function autopilot(keep) {
-    if ((caps.server || 0) < 8) return toast('La gráfica tiene una versión antigua. Ve a Ajustes, Actualizar la lista de modelos, y prueba otra vez.', 7000);
+    if ((caps.server || 0) < 9) return toast('La gráfica tiene una versión antigua. Ve a Ajustes, Actualizar la lista de modelos, y prueba otra vez.', 7000);
     if (!llmName()) return toast('Falta el modelo de texto en el volumen.', 6000);
     if (!D.song && !D.idea.trim() && !D.lyrics.trim()) return toast('Sube la canción o cuenta de qué va.');
     if (D.song && !D.asked && !keep) return preguntas(() => autopilot(false));
@@ -1103,14 +1272,17 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       h('button.row', { disabled: working, onclick: () => { D.fade = !D.fade; save(); paint(); } }, h('span', 'Fundido al empezar y al acabar'), h('em', D.fade ? 'Sí' : 'No')),
       D.song ? [h('h3', 'Labios y baile'),
         h('div.row', h('span', 'Cantar a cámara', h('small', 'Labios sincronizados con la voz')), sel(Object.entries(TRI), D.lips, (v) => { D.lips = v; D.asked = true; })),
-        h('div.row', h('span', 'Baile'), sel(Object.entries(TRI), D.dance, (v) => { D.dance = v; D.asked = true; }))] : null,
+        h('div.row', h('span', 'Baile', h('small', dancerFiles() ? 'Baila de verdad al ritmo de la canción' : 'Falta el modelo de baile: saldría solo indicado en el texto')), sel(Object.entries(TRI), D.dance, (v) => { D.dance = v; D.asked = true; })),
+        D.dance !== 'no' ? h('div.row', h('span', 'Estilo de baile'), sel(BAILES, D.dstyle || '街舞', (v) => { D.dstyle = v; })) : null,
+        D.dance !== 'no' ? h('div.row', h('span', 'Intensidad del baile'), sel(FUERZA, D.damp || '高', (v) => { D.damp = v; })) : null] : null,
       h('h3', 'Montaje'),
       h('div.row', h('span', 'Transición entre planos'), sel(TRANS, D.trans, (v) => { D.trans = v; })),
       h('div.row', h('span', 'Efecto'), sel(FX, D.fx, (v) => { D.fx = v; })),
       h('div.row', h('span', 'Letra en pantalla', h('small', 'Lyric video: cada frase aparece cuando se canta')), sel([['', 'No'], ['abajo', 'Abajo'], ['centro', 'En el centro'], ['arriba', 'Arriba']], D.lyr || '', (v) => { D.lyr = v; })),
       D.lyr && !D.segs?.length ? h('p.note', 'Para poner la letra hacen falta sus tiempos: dale a «Sacar la letra del audio» más arriba, o deja que la saque el director al crear el videoclip.') : null,
-      h('div.row', h('span', 'Calidad', h('small', 'Escalado nítido al montar')), sel(QUAL, D.q, (v) => { D.q = Number(v); })),
-      h('button.row', { disabled: working, onclick: () => { D.smooth = !D.smooth; save(); paint(); } }, h('span', 'Movimiento fluido (32 fps)', h('small', 'Calcula fotogramas intermedios. El montaje tarda bastante más.')), h('em', D.smooth ? 'Sí' : 'No')),
+      h('div.row', h('span', 'Mejora con IA', h('small', 'Escalador Real-ESRGAN y el doble de fotogramas (32 fps) en cada plano. Añade medio minuto largo de gráfica por plano.')), sel([['', 'No'], ['720', 'HD 720p'], ['1080', 'Full HD 1080p']], D.ia || '', (v) => { D.ia = v; })),
+      D.ia ? null : h('div.row', h('span', 'Calidad', h('small', 'Escalado nítido al montar')), sel(QUAL, D.q, (v) => { D.q = Number(v); })),
+      D.ia ? null : h('button.row', { disabled: working, onclick: () => { D.smooth = !D.smooth; save(); paint(); } }, h('span', 'Movimiento fluido (32 fps)', h('small', 'Calcula fotogramas intermedios. El montaje tarda bastante más.')), h('em', D.smooth ? 'Sí' : 'No')),
       D.shots.length && done ? h('p.note', 'Para cambiar transición, efecto o calidad de un videoclip ya rodado no hace falta generar nada: toca «Montar otra vez» abajo.') : null,
       h('textarea.inp', { placeholder: 'Notas para el director (opcional): referencias de películas, sitios, qué no quieres ver…', value: D.director, oninput: (e) => { D.director = e.target.value; save(); } }),
       h('h3', 'Protagonistas'),
@@ -1118,13 +1290,17 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       D.chars.map((c, i) => h('div', null,
         h('div.row', h('input', { type: 'text', value: c.name, placeholder: 'Nombre', 'aria-label': 'Nombre', style: { maxWidth: 'none', flex: 1 }, oninput: (e) => { c.name = e.target.value; save(); } }),
           h('button.link.warn', { onclick: () => { D.chars.splice(i, 1); save(); paint(); } }, 'Quitar')),
-        h('textarea.inp', { placeholder: 'Aspecto, en inglés: pelo, cara, ropa, colores…', value: c.look, oninput: (e) => { c.look = e.target.value; save(); } }),
+        h('textarea.inp', { placeholder: 'Aspecto: edad, pelo, cara, complexión, ropa y colores. En español vale si luego creas la imagen con la IA.', value: c.look, oninput: (e) => { c.look = e.target.value; save(); } }),
         c.ref && refs.get(c.ref) ? h('img', { src: refs.get(c.ref).url, alt: '', style: { width: '96px', height: '96px', objectFit: 'cover', borderRadius: '12px', margin: '6px 0' } }) : null,
         c.ref ? h('p.note', qwenFiles() ? (c.refUp || refs.has(c.ref) ? 'Con imagen de referencia: en cada plano se copian su cara y su ropa de esta imagen.' : 'La referencia se perdió al recargar: vuelve a crearla o súbela otra vez.') : 'Tiene imagen de referencia, pero falta el modelo que la usa o la lista de modelos está sin actualizar (Ajustes).') : null,
         c.upload ? null : h('button.btn.ghost', { disabled: working, onclick: () => crearRef(c) }, c.ref ? 'Crear otra imagen de referencia' : 'Crear imagen de referencia con la IA'),
+        c.ref && (refs.has(c.ref) || c.pj) ? h('button.btn.ghost', { disabled: working, onclick: () => pjSave(c) }, c.pj ? 'Actualizar en mis personajes' : 'Guardar en mis personajes') : null,
         c.upload ? h('p.note', 'Sacado de una imagen subida: sus planos no llevan desnudos ni contenido sexual.') : null)),
       h('button.btn.ghost', { disabled: working, onclick: () => { D.chars.push({ name: `Personaje${D.chars.length + 1}`, look: '' }); save(); paint(); } }, 'Añadir protagonista'),
-      h('button.btn.ghost', { disabled: working, onclick: () => charIn.click() }, 'Subir imagen de un protagonista'),
+      h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+        h('button.btn.ghost', { disabled: working, style: { flex: 1 }, onclick: () => camara((b) => describe(b)) }, 'Hacer una foto'),
+        h('button.btn.ghost', { disabled: working, style: { flex: 1 }, onclick: () => charIn.click() }, 'Subir imagen')),
+      h('button.btn.ghost', { disabled: working, onclick: pjSheet }, 'Mis personajes guardados'),
       h('h3', 'Ficha de consistencia'),
       h('p.note', 'Lugares, objetos y paleta del vídeo. Se pegan palabra por palabra en cada plano para que todo salga igual. Si lo dejas vacío, lo escribe la IA al empezar y luego puedes corregirlo aquí.'),
       [['places', 'Lugar', 'Nombre corto, una palabra', 'Cómo es, en inglés: calle, luz, materiales…'], ['props', 'Objeto', 'Nombre corto, una palabra', 'Cómo es, en inglés: forma, color, material…']].map(([key, label, ph1, ph2]) => [
@@ -1171,6 +1347,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     D.shots.forEach((s, i) => { if (s.state === 'running' && !running) s.state = 'new'; if (s.own && !owns.has(i)) delete s.own; });
     if (D.job) follow();
     if (P.job) podFollow();
+    refsDeGuardados();
     const tab = (id, label) => h('button', { class: mode === id ? 'on' : '', onclick: () => { mode = id; store.set('videoMode', id); show(); } }, label);
     ctx.app.replaceChildren(
       h('header.bar', ctx.icoBtn('back', 'Volver', ctx.showCreate), h('h1', 'Vídeo')),
