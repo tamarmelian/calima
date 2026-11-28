@@ -226,6 +226,45 @@ export function addDancer(g, src, { files, w, hh, seed, prefix, audio, style = '
 }
 
 /** Añade a un grafo la animación de una imagen: src es la salida de imagen ([nodo, 0]). */
+export function animateFiles() {
+  const f = { unet: pick(caps.unets, /wan_animate_2/i), lora: pick(caps.loras, /lightx2v_I2V_14B_480p_cfg_step_distill/i), te: pick(caps.clipsSingle, /umt5_xxl/i),
+    vae: pick(caps.vaes, /Wan2_1_VAE_bf16/i) || pick(caps.vaes, /wan_2\.1_vae/i) };
+  return Object.values(f).every(Boolean) ? f : null;
+}
+/** Anima la imagen copiando el movimiento del vídeo guía (CALIMA_GUIA): Wan Animate 2 lee el vídeo directamente, sin esqueletos intermedios. */
+export function addAnimate(g, src, { files, positive, w, hh, seed, prefix }) {
+  Object.assign(g, {
+    a_fit: { class_type: 'ImageScale', inputs: { image: src, upscale_method: 'lanczos', width: w, height: hh, crop: 'center' } },
+    a_lv: { class_type: 'LoadVideo', inputs: { file: 'CALIMA_GUIA' } },
+    a_vc: { class_type: 'GetVideoComponents', inputs: { video: ['a_lv', 0] } },
+    a_pose: { class_type: 'ImageScale', inputs: { image: ['a_vc', 0], upscale_method: 'area', width: w, height: hh, crop: 'center' } },
+    a_p0: { class_type: 'ImageFromBatch', inputs: { image: ['a_pose', 0], batch_index: 0, length: 1 } },
+    a_un: { class_type: 'UNETLoader', inputs: { unet_name: files.unet, weight_dtype: 'default' } },
+    a_lo: { class_type: 'LoraLoaderModelOnly', inputs: { model: ['a_un', 0], lora_name: files.lora, strength_model: 1 } },
+    a_ca: { class_type: 'WanAnimate2Cache', inputs: { model: ['a_lo', 0], device: 'gpu', dtype: 'int8' } },
+    a_ms: { class_type: 'ModelSamplingSD3', inputs: { model: ['a_ca', 0], shift: 5 } },
+    a_te: { class_type: 'CLIPLoader', inputs: { clip_name: files.te, type: 'wan' } },
+    a_pos: { class_type: 'CLIPTextEncode', inputs: { clip: ['a_te', 0], text: positive } },
+    a_neg: { class_type: 'CLIPTextEncode', inputs: { clip: ['a_te', 0], text: NEG } },
+    a_pp: { class_type: 'CLIPTextEncode', inputs: { clip: ['a_te', 0], text: 'The person copies the movement of the driving video exactly, background stationary' } },
+    a_cvl: { class_type: 'CLIPVisionLoader', inputs: { clip_name: 'clip_vision_h.safetensors' } },
+    a_cv: { class_type: 'CLIPVisionEncode', inputs: { clip_vision: ['a_cvl', 0], image: ['a_fit', 0], crop: 'none' } },
+    a_cvp: { class_type: 'CLIPVisionEncode', inputs: { clip_vision: ['a_cvl', 0], image: ['a_p0', 0], crop: 'none' } },
+    a_vae: { class_type: 'VAELoader', inputs: { vae_name: files.vae } },
+    a_w2v: { class_type: 'WanAnimate2ToVideo', inputs: { positive: ['a_pos', 0], negative: ['a_neg', 0], vae: ['a_vae', 0], reference_image: ['a_fit', 0], pose_video: ['a_pose', 0],
+      clip_vision_output: ['a_cv', 0], positive_pose: ['a_pp', 0], clip_vision_output_pose: ['a_cvp', 0], width: w, height: hh, length: FRAMES, batch_size: 1, video_frame_offset: 0,
+      pose_strength: 1, pose_start_percent: 0, pose_end_percent: 1, reference_image_strength: 1 } },
+    a_sig: { class_type: 'BasicScheduler', inputs: { model: ['a_ca', 0], scheduler: 'simple', steps: 6, denoise: 1 } },
+    a_ks: { class_type: 'KSamplerSelect', inputs: { sampler_name: 'lcm' } },
+    a_k: { class_type: 'SamplerCustom', inputs: { model: ['a_ms', 0], add_noise: true, noise_seed: seed, cfg: 1, positive: ['a_w2v', 0], negative: ['a_w2v', 1], sampler: ['a_ks', 0], sigmas: ['a_sig', 0], latent_image: ['a_w2v', 2] } },
+    a_tr: { class_type: 'TrimVideoLatent', inputs: { samples: ['a_k', 0], trim_amount: ['a_w2v', 3] } },
+    a_dec: { class_type: 'VAEDecode', inputs: { samples: ['a_tr', 0], vae: ['a_vae', 0] } },
+    a_vid: { class_type: 'CreateVideo', inputs: { images: ['a_dec', 0], fps: FPS } },
+    a_save: { class_type: 'SaveVideo', inputs: { video: ['a_vid', 0], filename_prefix: prefix, format: 'mp4', codec: 'h264' } },
+  });
+  return g;
+}
+
 export function addWan(g, src, { files, positive, w, hh, seed, prefix }) {
   Object.assign(g, {
     w_fit: { class_type: 'ImageScale', inputs: { image: src, upscale_method: 'lanczos', width: w, height: hh, crop: 'center' } },
@@ -353,8 +392,14 @@ export function initVideo(ctx) {
       const up = await uploadRef(jpg, `pj-${Date.now().toString(36)}.jpg`);
       const refName = `ref-${Date.now().toString(36)}.jpg`;
       refs.set(refName, { blob: jpg, url: URL.createObjectURL(jpg) });
-      const look = (await ask('Describe this character for an image generator in one English sentence: gender, apparent age (adult), hair, face, body build, clothes, colors. Only the description.', 220, up)).replace(/\s+/g, ' ').trim();
-      D.chars.push({ name: `Personaje${D.chars.length + 1}`, look, upload: true, ref: refName, refUp: false });
+      // Ficha del personaje en JSON y en inglés: es lo que se pega en cada plano junto con la imagen de referencia.
+      const raw = await ask('Look at this person and write a character sheet for an image generator. ENGLISH only, short phrases. Answer with JSON only:\n{"gender":"man or woman","age":"apparent age, always adult","hair":"","facial_hair":"","face":"shape, eyebrows, nose, lips","eyes":"","skin":"","build":"","distinctive":"marks, tattoos, glasses, or empty","clothes":"what is worn, or empty if not visible"}', 400, up);
+      let ficha = null;
+      try { ficha = parseJson(raw); } catch { /* texto libre */ }
+      const look = ficha && typeof ficha === 'object'
+        ? ['adult ' + (ficha.gender || 'person'), ficha.age, ficha.hair, ficha.facial_hair, ficha.face, ficha.eyes && ficha.eyes + ' eyes', ficha.skin && ficha.skin + ' skin', ficha.build, ficha.distinctive, ficha.clothes].filter((x) => x && String(x).trim()).join(', ').replace(/\s+/g, ' ')
+        : raw.replace(/\s+/g, ' ').trim();
+      D.chars.push({ name: `Personaje${D.chars.length + 1}`, look, upload: true, ref: refName, refUp: false, ...(ficha && typeof ficha === 'object' ? { ficha } : {}) });
       save();
     } catch (e) { toast(e.message || explain(e), 6000); }
     busy = ''; paint();
@@ -571,6 +616,24 @@ Use one to three characters. All characters are adults.`;
     return addS2V(g, src, { files, positive: 'CALIMA_IMG. CALIMA_MOV', w, hh, seed: 1, prefix: 'calima/CALIMA_TAG', audio: 'CALIMA_AUD' });
   }
   /** Plantilla de un plano que baila con la música: imagen de cuerpo entero (del modelo de imagen o de la referencia) y Wan-Dancer. */
+  function plantillaMov(conRef) {
+    const files = animateFiles();
+    if (!files || !D.mov?.uploaded) return null;
+    const [w, hh] = SIZES[D.ratio] || SIZES['16:9'];
+    const extra = { files, positive: 'CALIMA_IMG', w, hh, seed: 1, prefix: 'calima/CALIMA_TAG' };
+    if (conRef) {
+      const base = plantillaRef(false);
+      if (!base) return null;
+      Object.keys(base).filter((k) => k.startsWith('w_')).forEach((k) => delete base[k]);
+      return addAnimate(base, ['q_dec', 0], extra);
+    }
+    const t = plantilla();
+    if (t.stop) return null;
+    const g = t.workflow;
+    const src = g.w_fit.inputs.image;
+    Object.keys(g).filter((k) => k.startsWith('w_')).forEach((k) => delete g[k]);
+    return addAnimate(g, src, extra);
+  }
   function plantillaBaile(conRef) {
     const files = dancerFiles();
     if (!files) return null;
@@ -596,20 +659,43 @@ Use one to three characters. All characters are adults.`;
     return addDancer(g, src, extra);
   }
   /** Mejora con IA de cada plano antes de montar: escalado con Real-ESRGAN y el doble de fotogramas con RIFE. */
+  const seedFiles = () => { const f = { unet: pick(caps.unets, /seedvr2_3b/i) || pick(caps.unets, /seedvr2/i), vae: pick(caps.vaes, /seedvr2_ema_vae/i) }; return f.unet && f.vae ? f : null; };
   function mejoraIA() {
     if (!D.ia) return null;
     const alto = Number(D.ia);
     const [w, hh] = { '16:9': [Math.round(alto * 16 / 9 / 2) * 2, alto], '9:16': [alto, Math.round(alto * 16 / 9 / 2) * 2], '1:1': [alto, alto] }[D.ratio] || [Math.round(alto * 16 / 9 / 2) * 2, alto];
+    const fin = {
+      m_rl: { class_type: 'FrameInterpolationModelLoader', inputs: { model_name: 'rife_v4.26.safetensors' } },
+      m_fi: { class_type: 'FrameInterpolate', inputs: { images: ['m_sc', 0], interp_model: ['m_rl', 0], multiplier: 2 } },
+      m_v: { class_type: 'CreateVideo', inputs: { images: ['m_fi', 0], fps: 32 } },
+      m_s: { class_type: 'SaveVideo', inputs: { video: ['m_v', 0], filename_prefix: 'calima/CALIMA_TAG', format: 'mp4', codec: 'h264' } },
+    };
+    const sv = D.iaEng !== 'esrgan' ? seedFiles() : null;
+    if (sv) {      // SeedVR2: restaurador pensado para vídeo, mira varios fotogramas a la vez y no parpadea
+      const up = (n) => Math.ceil(n / 16) * 16;
+      return { id: `sv${alto}`, fps: 32, wf: {
+        m_in: { class_type: 'LoadVideo', inputs: { file: 'CALIMA_VID' } },
+        m_c: { class_type: 'GetVideoComponents', inputs: { video: ['m_in', 0] } },
+        m_pre0: { class_type: 'ImageScale', inputs: { image: ['m_c', 0], upscale_method: 'lanczos', width: up(w), height: up(hh), crop: 'center' } },
+        m_pre: { class_type: 'SeedVR2Preprocess', inputs: { resized_images: ['m_pre0', 0] } },
+        m_vl: { class_type: 'VAELoader', inputs: { vae_name: sv.vae } },
+        m_enc: { class_type: 'VAEEncodeTiled', inputs: { pixels: ['m_pre', 0], vae: ['m_vl', 0], tile_size: 512, overlap: 128, temporal_size: 64, temporal_overlap: 8 } },
+        m_un: { class_type: 'UNETLoader', inputs: { unet_name: sv.unet, weight_dtype: 'default' } },
+        m_cond: { class_type: 'SeedVR2Conditioning', inputs: { model: ['m_un', 0], vae_conditioning: ['m_enc', 0] } },
+        m_k: { class_type: 'KSampler', inputs: { model: ['m_un', 0], positive: ['m_cond', 0], negative: ['m_cond', 1], latent_image: ['m_enc', 0], seed: 7, steps: 1, cfg: 1, sampler_name: 'euler', scheduler: 'simple', denoise: 1 } },
+        m_dec: { class_type: 'VAEDecodeTiled', inputs: { samples: ['m_k', 0], vae: ['m_vl', 0], tile_size: 512, overlap: 128, temporal_size: 64, temporal_overlap: 8 } },
+        m_post: { class_type: 'SeedVR2PostProcessing', inputs: { images: ['m_dec', 0], original_resized_images: ['m_pre0', 0], color_correction_method: 'none' } },
+        m_sc: { class_type: 'ImageScale', inputs: { image: ['m_post', 0], upscale_method: 'lanczos', width: w, height: hh, crop: 'center' } },
+        ...fin,
+      } };
+    }
     return { id: `${alto}`, fps: 32, wf: {
       m_in: { class_type: 'LoadVideo', inputs: { file: 'CALIMA_VID' } },
       m_c: { class_type: 'GetVideoComponents', inputs: { video: ['m_in', 0] } },
       m_ul: { class_type: 'UpscaleModelLoader', inputs: { model_name: 'RealESRGAN_x4plus.safetensors' } },
       m_up: { class_type: 'ImageUpscaleWithModel', inputs: { upscale_model: ['m_ul', 0], image: ['m_c', 0] } },
       m_sc: { class_type: 'ImageScale', inputs: { image: ['m_up', 0], upscale_method: 'lanczos', width: w, height: hh, crop: 'center' } },
-      m_rl: { class_type: 'FrameInterpolationModelLoader', inputs: { model_name: 'rife_v4.26.safetensors' } },
-      m_fi: { class_type: 'FrameInterpolate', inputs: { images: ['m_sc', 0], interp_model: ['m_rl', 0], multiplier: 2 } },
-      m_v: { class_type: 'CreateVideo', inputs: { images: ['m_fi', 0], fps: 32 } },
-      m_s: { class_type: 'SaveVideo', inputs: { video: ['m_v', 0], filename_prefix: 'calima/CALIMA_TAG', format: 'mp4', codec: 'h264' } },
+      ...fin,
     } };
   }
   const esCanvas = () => !D.auto.kind && D.kind === 'canvas';
@@ -737,17 +823,17 @@ Use one to three characters. All characters are adults.`;
       plano_ref: plantillaRef(false), plano_voz_ref: D.song && D.lips !== 'no' ? plantillaRef(true) : null,
       plano_baile: D.song && D.dance !== 'no' ? plantillaBaile(false) : null, plano_baile_ref: D.song && D.dance !== 'no' ? plantillaBaile(true) : null, fade: D.fade ? 0.6 : 0,
       kinds: KINDS, looks: LOOK_EN, llm: llmGraph({ llm: llmName(), prompt: 'x', maxLength: 1200, seed: 1 }), plano: t.workflow,
-      plano_voz: D.song && D.lips !== 'no' ? plantillaVoz() : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), planos: vocab(PLANOS), camaras: vocab(CAMARAS), places: (D.places || []).filter((x) => x.look.trim() && x.id.trim()), props: (D.props || []).filter((x) => x.look.trim() && x.id.trim()), palette: D.palette || '', ...montaje(), shot: SHOT, revisar: !!D.rev, compas: !!D.beatOn && !!D.song, voces: D.voz !== false, auto_ref: D.autoRef !== false && !!qwenFiles(),
+      plano_voz: D.song && D.lips !== 'no' ? plantillaVoz() : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), planos: vocab(PLANOS), camaras: vocab(CAMARAS), places: (D.places || []).filter((x) => x.look.trim() && x.id.trim()), props: (D.props || []).filter((x) => x.look.trim() && x.id.trim()), palette: D.palette || '', ...montaje(), shot: SHOT, revisar: !!D.rev, compas: !!D.beatOn && !!D.song, plano_mov: D.song && D.dance !== 'no' ? plantillaMov(false) : null, plano_mov_ref: D.song && D.dance !== 'no' ? plantillaMov(true) : null, voces: D.voz !== false, auto_ref: D.autoRef !== false && !!qwenFiles(),
     };
   }
 
   /** Videoclip entero en la gráfica: letra, idea, guion, planos y montaje. */
   async function autopilot(keep) {
-    if ((caps.server || 0) < 12) {      // la gráfica se pone al día sola: no hay que ir a Ajustes
+    if ((caps.server || 0) < 13) {      // la gráfica se pone al día sola: no hay que ir a Ajustes
       busy = 'Poniendo al día la gráfica'; paint();
       try { await loadCaps(true); } catch { /* se avisa abajo */ }
       busy = ''; paint();
-      if ((caps.server || 0) < 12) return toast('La gráfica sigue con una versión antigua. Espera un par de minutos y prueba otra vez.', 7000);
+      if ((caps.server || 0) < 13) return toast('La gráfica sigue con una versión antigua. Espera un par de minutos y prueba otra vez.', 7000);
     }
     if (!llmName()) return toast('Falta el modelo de texto en el volumen.', 6000);
     if (!D.song && !D.idea.trim() && !D.lyrics.trim()) return toast('Sube la canción o cuenta de qué va.');
@@ -1289,6 +1375,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     const sel = (opts, value, set) => h('select', { disabled: working, 'aria-label': 'Elegir', onchange: (e) => { set(e.target.value); save(); paint(); } }, opts.map(([v, t]) => h('option', { value: v, selected: String(v) === String(value) }, t)));
     const songIn = h('input', { type: 'file', accept: 'audio/*', hidden: true, onchange: () => pickSong(songIn.files[0]) });
     const charIn = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: () => { if (charIn.files[0]) describe(charIn.files[0]); } });
+    let movIn;
     const n = shotCount();
     const done = doneCount();
     const stale = D.shots.length && D.shots.length !== n;
@@ -1345,6 +1432,15 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       h('button.row', { disabled: working, onclick: () => { D.fade = !D.fade; save(); paint(); } }, h('span', 'Fundido al empezar y al acabar'), h('em', D.fade ? 'Sí' : 'No')),
       D.song ? [h('h3', 'Labios y baile'),
         h('div.row', h('span', 'Cantar a cámara', h('small', 'Labios sincronizados con la voz')), sel(Object.entries(TRI), D.lips, (v) => { D.lips = v; D.asked = true; })),
+        animateFiles() ? [movIn = h('input', { type: 'file', accept: 'video/*', hidden: true, onchange: async () => {
+          const f = movIn.files[0];
+          if (!f) return;
+          if (f.size > 300e6) return toast('Ese vídeo pesa demasiado. Recórtalo a menos de un minuto o bájale la calidad.', 7000);
+          try { busy = 'Subiendo tu vídeo de movimiento'; paint(); await putFile(f, 'movimiento.mp4', D.id, 'el vídeo'); D.mov = { name: f.name, size: f.size, uploaded: true }; save(); toast('Vídeo guía subido: los planos de baile copian ese movimiento.', 6000); } catch (e) { toast(e.message || explain(e), 7000); }
+          busy = ''; paint();
+        } }),
+          h('button.row', { disabled: working, onclick: () => movIn.click() }, h('span', 'Copiar mi movimiento', h('small', D.mov?.uploaded ? `${D.mov.name}. Los planos de baile copian lo que haces en ese vídeo. Si lo grabaste con la canción puesta, va sincronizado.` : 'Grábate bailando o actuando (de cuerpo entero, fondo despejado) y el personaje hace lo mismo en los planos de baile.')), h('em', D.mov?.uploaded ? 'Cambiar' : 'Subir')),
+          D.mov?.uploaded ? h('button.link.warn', { onclick: () => { D.mov = null; save(); paint(); } }, 'Quitar mi vídeo de movimiento') : null] : null,
         h('div.row', h('span', 'Baile', h('small', dancerFiles() ? 'Baila de verdad al ritmo de la canción' : 'Falta el modelo de baile: saldría solo indicado en el texto')), sel(Object.entries(TRI), D.dance, (v) => { D.dance = v; D.asked = true; })),
         h('button.row', { disabled: working, onclick: () => { D.voz = D.voz === false; save(); paint(); } }, h('span', 'Separar la voz de la música', h('small', caps.voces === false ? 'Falta instalarlo en el volumen: de momento usa la canción entera.' : 'La letra y los labios se sacan de la voz sola, sin instrumentos encima. En el vídeo suena la canción entera.')), h('em', D.voz !== false ? 'Sí' : 'No')),
         D.dance !== 'no' ? h('div.row', h('span', 'Estilo de baile'), sel(BAILES, D.dstyle || '街舞', (v) => { D.dstyle = v; })) : null,
@@ -1359,6 +1455,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       D.song ? h('button.row', { disabled: working, onclick: () => { D.norm = D.norm === false; save(); paint(); } }, h('span', 'Volumen normalizado', h('small', 'Deja la canción al nivel que piden YouTube y Spotify (-14 LUFS), sin picos.')), h('em', D.norm !== false ? 'Sí' : 'No')) : null,
       D.lyr && !D.segs?.length ? h('p.note', 'Para poner la letra hacen falta sus tiempos: dale a «Sacar la letra del audio» más arriba, o deja que la saque el director al crear el videoclip.') : null,
       h('div.row', h('span', 'Mejora con IA', h('small', 'Escalador Real-ESRGAN y el doble de fotogramas (32 fps) en cada plano. Añade unos 4 minutos de gráfica por plano: úsalo para la versión final, no para pruebas.')), sel([['', 'No'], ['720', 'HD 720p'], ['1080', 'Full HD 1080p']], D.ia || '', (v) => { D.ia = v; })),
+      D.ia && seedFiles() ? h('div.row', h('span', 'Motor de mejora', h('small', 'SeedVR2 restaura mirando varios fotogramas a la vez (caras y texturas más limpias, sin parpadeo). Real-ESRGAN va fotograma a fotograma.')), sel([['', 'SeedVR2 (vídeo)'], ['esrgan', 'Real-ESRGAN']], D.iaEng || '', (v) => { D.iaEng = v; })) : null,
       D.ia ? null : h('div.row', h('span', 'Calidad', h('small', 'Escalado nítido al montar')), sel(QUAL, D.q, (v) => { D.q = Number(v); })),
       D.ia ? null : h('button.row', { disabled: working, onclick: () => { D.smooth = !D.smooth; save(); paint(); } }, h('span', 'Movimiento fluido (32 fps)', h('small', 'Calcula fotogramas intermedios. El montaje tarda bastante más.')), h('em', D.smooth ? 'Sí' : 'No')),
       D.shots.length && done ? h('p.note', 'Para cambiar transición, efecto o calidad de un videoclip ya rodado no hace falta generar nada: toca «Montar otra vez» abajo.') : null,
@@ -1390,7 +1487,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         h('button.btn.ghost', { disabled: working, onclick: () => { D[key] = [...(D[key] || []), { id: '', look: '' }]; save(); paint(); } }, `Añadir ${label.toLowerCase()}`)]),
       h('input.inp', { type: 'text', placeholder: 'Paleta y luz, en inglés (opcional): teal shadows, warm orange lights…', value: D.palette || '', 'aria-label': 'Paleta', oninput: (e) => { D.palette = e.target.value; save(); } }),
       h('button.btn.ghost', { onclick: () => ctx.sheet('Ficha en JSON', (sh) => {
-        const txt = JSON.stringify({ idea: D.idea, tipo: D.kind, estilo: D.look, paleta: D.palette || '', personajes: D.chars.map((c) => ({ nombre: c.name, aspecto: c.look })), lugares: D.places || [], objetos: D.props || [],
+        const txt = JSON.stringify({ idea: D.idea, tipo: D.kind, estilo: D.look, paleta: D.palette || '', personajes: D.chars.map((c) => ({ nombre: c.name, aspecto: c.look, ...(c.ficha ? { ficha: c.ficha } : {}), referencia: c.ref ? 'con imagen' : 'sin imagen' })), lugares: D.places || [], objetos: D.props || [],
           planos: D.shots.map((x, i) => ({ n: i + 1, lugar: x.place || '', plano: x.plano || '', camara: x.cam || '', accion: x.act || 'none', imagen: x.image, movimiento: x.motion })) }, null, 2);
         sh.body.append(h('p.note', 'Todo lo que el director usa para mantener la consistencia, junto. Cópialo para guardarlo o usarlo en otro sitio.'),
           h('textarea.inp', { value: txt, readOnly: true, style: { minHeight: '320px', fontSize: '12px' }, 'aria-label': 'Ficha en JSON' }),
