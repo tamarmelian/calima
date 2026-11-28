@@ -517,7 +517,7 @@ function paintComposer() {
 function showCreate() {
   view = 'create';
   app.replaceChildren(
-    h('header.bar', h('span.mark', 'calima'), h('span.pod', h('i'), ''),
+    h('header.bar', h('span.mark', { style: { display: 'inline-flex', alignItems: 'center', gap: '8px' } }, h('img', { src: './marca.png', alt: '', width: 26, height: 26 }), 'calima'), h('span.pod', h('i'), ''),
       icoBtn('film', 'Videoclip', () => video.show()), icoBtn('book', 'Cómic', () => comic.show()), icoBtn('grid', 'Galería', showGallery), icoBtn('gear', 'Ajustes', showSettings)),
     h('main', h('div.stage'), h('div.under'), h('div.composer')),
   );
