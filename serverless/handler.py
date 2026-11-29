@@ -583,9 +583,13 @@ def op_montar(inp):
     trans = _TRANS.get(str(inp.get("trans") or ""), None)
     tam = set()
     for p in dict.fromkeys(clips):
-        m = re.search(r"Video:.*?\b(\d{3,4})x(\d{3,4})\b", subprocess.run([_ffmpeg(), "-i", p], capture_output=True, text=True, timeout=30).stderr or "")
+        info = subprocess.run([_ffmpeg(), "-i", p], capture_output=True, text=True, timeout=30).stderr or ""
+        m = re.search(r"Video:.*?\b(\d{3,4})x(\d{3,4})\b", info)
         if m:
             tam.add((int(m.group(1)), int(m.group(2))))
+        f = re.search(r"Video:.*?([\d.]+) fps", info)
+        if f and fps_out == 16 and 23 <= float(f.group(1)) <= 31:      # los planos de LTX van a 24: el montaje no los baja a 16
+            fps_out = 24
     igual = ""
     if len(tam) > 1:                            # planos de motores distintos: todos al tamaño del mayor, recortando lo que sobre
         gw, gh = max(tam, key=lambda t: t[0] * t[1])
@@ -2279,7 +2283,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 22, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 23, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
