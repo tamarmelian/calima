@@ -314,6 +314,25 @@ export function addLtx(g, src, { files, positive, w, hh, seed, prefix }) {
   return g;
 }
 
+/** Primer y último fotograma: sobre un grafo de addLtx, obliga a que el clip termine en la imagen `fin`. LTX inventa el camino entre las dos. */
+export function ltxUltimo(g, fin) {
+  const n = (c, i) => ({ class_type: c, inputs: i });
+  const { width: w, height: hh } = g.l_fit.inputs;
+  g.l_fitB = n('ImageScale', { image: fin, upscale_method: 'lanczos', width: w, height: hh, crop: 'center' });
+  g.l_preB = n('LTXVPreprocess', { image: ['l_fitB', 0], img_compression: 18 });
+  const guia = (lat) => n('LTXVAddGuide', { positive: ['l_cond', 0], negative: ['l_cond', 1], vae: ['l_vv', 0], latent: lat, image: ['l_preB', 0], frame_idx: -1, strength: 1 });
+  const guider = (gd) => n('LTXVDualCFGGuider', { model: g.l_g.inputs.model, positive: [gd, 0], negative: [gd, 1], video_cfg: 1, audio_cfg: 1 });
+  g.l_gd1 = guia(['l_i1', 0]); g.l_gA = guider('l_gd1');
+  g.l_c1.inputs.video_latent = ['l_gd1', 2]; g.l_k1.inputs.guider = ['l_gA', 0];
+  g.l_cr1 = n('LTXVCropGuides', { positive: ['l_gd1', 0], negative: ['l_gd1', 1], latent: ['l_sp1', 0] });
+  g.l_up.inputs.samples = ['l_cr1', 2];
+  g.l_gd2 = guia(['l_i2', 0]); g.l_gB = guider('l_gd2');
+  g.l_c2.inputs.video_latent = ['l_gd2', 2]; g.l_k2.inputs.guider = ['l_gB', 0];
+  g.l_cr2 = n('LTXVCropGuides', { positive: ['l_gd2', 0], negative: ['l_gd2', 1], latent: ['l_sp2', 0] });
+  g.l_dec.inputs.samples = ['l_cr2', 2];
+  return g;
+}
+
 /** Efectos de LTX sobre un plano ya rodado. Cada uno es un IC-LoRA: el clip entra como guía y el texto sigue la fórmula con la que se entrenó. CALIMA_DESC es la descripción del plano. */
 export const LTX_FX = [
   { id: 'noche', name: 'De día a noche', rx: /ic-lora-day-to-night/i, hint: 'Reilumina el plano como si fuera de noche, con el mismo encuadre y movimiento.',
@@ -1709,7 +1728,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
 
   // ------------------------------------------------------------------ vídeo suelto: de un texto, o de una imagen tuya, a un clip de 5 segundos. Sin canción ni guion.
   let L = Object.assign({ texto: '', ratio: '16:9' }, store.get('suelto', {}));
-  let sImg = null; let sBusy = '';
+  let sImg = null; let sFin = null; let sBusy = '';
   const saveS = () => store.set('suelto', L);
   function animar(blob) {
     if (sImg) URL.revokeObjectURL(sImg.url);
@@ -1746,6 +1765,11 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       const mov = text ? 'CALIMA_IMG' : 'The scene comes alive with natural, subtle motion; the camera slowly pushes in.';
       if (con) addLtx(g, src, { files: ltxFiles(), positive: 'Use the provided start image as the first frame. ' + mov, w, hh, seed, prefix });
       else addWan(g, src, { files: wanFiles(), positive: mov, w, hh, seed, prefix });
+      if (con && sImg && sFin) {      // primer y último fotograma: el clip acaba en la segunda imagen
+        const up2 = await uploadRef(await fitImage(sFin.blob, w, hh), `suelto-${sello}-fin.jpg`);
+        g.w_fin = { class_type: 'LoadImage', inputs: { image: up2.image } }; input.images.push(up2.file);
+        ltxUltimo(g, ['w_fin', 0]);
+      }
       input.workflow = g;
       if (text) {
         const llm = llmName();
@@ -1767,14 +1791,18 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     const con = !!ltxFiles();
     const libre = con && store.get('ltxLibre', false) && ltxLibreFiles();
     const imgIn = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: () => { if (imgIn.files[0]) { if (sImg) URL.revokeObjectURL(sImg.url); sImg = { blob: imgIn.files[0], url: URL.createObjectURL(imgIn.files[0]) }; paint(); } } });
+    const finIn = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: () => { if (finIn.files[0]) { if (sFin) URL.revokeObjectURL(sFin.url); sFin = { blob: finIn.files[0], url: URL.createObjectURL(finIn.files[0]) }; paint(); } } });
     const ta = h('textarea.inp', { id: 'sueltoTxt', placeholder: sImg ? 'Qué pasa en el vídeo: «gira la cabeza y sonríe, la cámara se acerca despacio»…' : 'Describe la escena y lo que ocurre: «un coche antiguo cruza un barranco al amanecer, levantando polvo, cámara siguiéndolo de lado»…',
       value: L.texto || '', style: { minHeight: '110px' }, disabled: working, oninput: (e) => { L.texto = e.target.value; saveS(); } });
-    body.replaceChildren(imgIn,
+    body.replaceChildren(imgIn, finIn,
       h('p.note', 'Un clip de 5 segundos a partir de un texto o de una imagen tuya. Sin canción ni guion: para escenas, pruebas, bucles o material para tus montajes.'),
       ta, h('div', { style: { display: 'flex', gap: '8px', margin: '8px 0' } }, micBtn(() => $('#sueltoTxt'))),
       h('button.row', { disabled: working, onclick: () => (sImg ? (URL.revokeObjectURL(sImg.url), sImg = null, paint()) : imgIn.click()) },
         sImg ? h('img', { src: sImg.url, alt: '', style: { width: '64px', height: '64px', objectFit: 'cover', borderRadius: '10px', marginRight: '12px' } }) : null,
         h('span', sImg ? 'Se anima esta imagen' : 'Partir de una imagen (opcional)', h('small', sImg ? 'Toca para quitarla y generar desde el texto.' : 'Si no pones ninguna, la imagen se crea a partir del texto y luego se anima.')), h('em', sImg ? 'Quitar' : 'Elegir')),
+      sImg && con ? h('button.row', { disabled: working, onclick: () => (sFin ? (URL.revokeObjectURL(sFin.url), sFin = null, paint()) : finIn.click()) },
+        sFin ? h('img', { src: sFin.url, alt: '', style: { width: '64px', height: '64px', objectFit: 'cover', borderRadius: '10px', marginRight: '12px' } }) : null,
+        h('span', sFin ? 'El vídeo acaba en esta imagen' : 'Imagen final (opcional)', h('small', sFin ? 'La IA inventa el camino entre la primera y la última. Toca para quitarla.' : 'Primer y último fotograma: para transiciones, transformaciones o un antes y después.')), h('em', sFin ? 'Quitar' : 'Elegir')) : null,
       h('h3', 'Formato'),
       h('div.seg', ['16:9', '9:16', '1:1'].map((x) => h('button', { class: x === L.ratio ? 'on' : '', disabled: working, onclick: () => { L.ratio = x; saveS(); paint(); } }, { '16:9': 'Horizontal', '9:16': 'Vertical', '1:1': 'Cuadrado' }[x]))),
       h('button.row', { disabled: working, onclick: () => { L.mejorar = L.mejorar === false; saveS(); paint(); } }, h('span', 'Que la IA mejore lo que escribo', h('small', 'Lo traduce al inglés y lo convierte en una descripción de cine. Apágalo para que se use tal cual.')), h('em', L.mejorar === false ? 'No' : 'Sí')),
