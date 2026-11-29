@@ -449,6 +449,21 @@ export function ltxFxGraph(fx, { files, lora, vertical, cuadrado, fuerza = 1 }) 
     g.x_bl = n('LTXVLaplacianPyramidBlend', { image_a: ['x_dec', 0], image_b: ['x_fit', 0], mask: ['x_fit', 1], trim_to_shortest: true, mask_low_res_dilation: 5 });
     g.x_v.inputs.images = ['x_bl', 0];
   }
+  if (fx.canny) {      // recrear: del vídeo solo se quedan los contornos, y LTX pinta encima lo que diga el texto siguiendo ese movimiento
+    g.x_n = n('ImageFromBatch', { image: ['x_fit', 0], batch_index: 0, length: N });
+    g.x_cn = n('Canny', { image: ['x_n', 0], low_threshold: 0.3, high_threshold: 0.7 });
+    g.x_gd.inputs.image = ['x_cn', 0];
+  }
+  if (fx.tracks) {      // dirigir el movimiento: parte de una imagen y las líneas dibujadas dicen por dónde se mueve cada cosa
+    delete g.x_in; delete g.x_c;
+    g.x_fit = n('ImageScale', { image: fx.src, upscale_method: 'lanczos', width: w, height: hh, crop: 'center' });
+    g.x_pre = n('LTXVPreprocess', { image: ['x_fit', 0], img_compression: 18 });
+    g.x_i2v = n('LTXVImgToVideoInplace', { vae: ['x_vv', 0], image: ['x_pre', 0], latent: ['x_lat', 0], strength: 1, bypass: false });
+    g.x_tr = n('LTXVDrawTracks', { tracks: fx.tracks, width: w, height: hh });
+    g.x_gd.inputs.latent = ['x_i2v', 0]; g.x_gd.inputs.image = ['x_tr', 0];
+    g.x_ad = n('LTXVAudioVAEDecode', { samples: ['x_sp', 1], audio_vae: ['x_va', 0] });
+    g.x_v.inputs.audio = ['x_ad', 0];
+  }
   return g;
 }
 /** LoRA de LTX que cambian cómo se mueve o se ve un plano al rodarlo. Cada uno con lo que pide su ficha: fuerza, palabra clave o mando de velocidad. */
@@ -965,7 +980,7 @@ Use one to three characters. All characters are adults.`;
     if (!files) return { stop: 'Faltan los modelos de vídeo. Actualiza la lista de modelos en Ajustes.' };
     if (!m) return { stop: 'Elige un modelo de imagen en la pantalla de crear.' };
     const [w, hh] = SIZES[D.ratio] || SIZES['16:9'];
-    const st = { id: 'video', name: 'Vídeo', kind: 'art', tags: '{prompt}, CALIMA_LOOK', nl: '{prompt}. CALIMA_LOOK.', neg: 'text, watermark, logo, split screen, collage, CALIMA_NEG' };
+    const st = { id: 'video', name: 'Vídeo', kind: 'art', tags: 'CALIMA_LOOK, {prompt}', nl: 'CALIMA_LOOK. {prompt}. Style: CALIMA_LOOK.', neg: 'text, watermark, logo, split screen, collage, CALIMA_NEG' };
     const [iw, ih] = sizeFor(D.ratio, m.family);
     const made = ctx.prepare('CALIMA_IMG', st, m, { w: iw, h: ih, seed: 1, hasRef: false, prefix: 'calima/CALIMA_TAG-img' });
     if (made.stop) return { stop: made.stop.message || made.stop };
@@ -985,7 +1000,7 @@ Use one to three characters. All characters are adults.`;
     const m = imgModel();
     if (!files || !m) return null;
     const [w, hh] = SIZES[D.ratio] || SIZES['16:9'];
-    const st = { id: 'video', name: 'Vídeo', kind: 'art', tags: '{prompt}, CALIMA_LOOK', nl: '{prompt}. CALIMA_LOOK.', neg: 'text, watermark, logo, split screen, collage, closed mouth, full body, wide shot, from behind, face far away, CALIMA_NEG' };
+    const st = { id: 'video', name: 'Vídeo', kind: 'art', tags: 'CALIMA_LOOK, {prompt}', nl: 'CALIMA_LOOK. {prompt}. Style: CALIMA_LOOK.', neg: 'text, watermark, logo, split screen, collage, closed mouth, full body, wide shot, from behind, face far away, CALIMA_NEG' };
     const [iw, ih] = sizeFor(D.ratio, m.family);
     const made = ctx.prepare('CALIMA_IMG', st, m, { w: iw, h: ih, seed: 1, hasRef: false, prefix: 'calima/CALIMA_TAG-img' });
     if (made.stop) return null;
@@ -1068,7 +1083,7 @@ Use one to three characters. All characters are adults.`;
     }
     const m = imgModel();
     if (!m) return null;
-    const st = { id: 'video', name: 'Vídeo', kind: 'art', tags: 'full body, standing, {prompt}, CALIMA_LOOK', nl: 'Full body shot. {prompt}. CALIMA_LOOK.', neg: 'text, watermark, logo, split screen, collage, close-up, cropped legs, sitting, CALIMA_NEG' };
+    const st = { id: 'video', name: 'Vídeo', kind: 'art', tags: 'CALIMA_LOOK, full body, standing, {prompt}', nl: 'CALIMA_LOOK. Full body shot. {prompt}. Style: CALIMA_LOOK.', neg: 'text, watermark, logo, split screen, collage, close-up, cropped legs, sitting, CALIMA_NEG' };
     const [iw, ih] = sizeFor(D.ratio, m.family);
     const made = ctx.prepare('CALIMA_IMG', st, m, { w: iw, h: ih, seed: 1, hasRef: false, prefix: 'calima/CALIMA_TAG-img' });
     if (made.stop) return null;
@@ -1894,12 +1909,35 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
   // ------------------------------------------------------------------ vídeo suelto: de un texto, o de una imagen tuya, a un clip de 5 segundos. Sin canción ni guion.
   let L = Object.assign({ texto: '', ratio: '16:9' }, store.get('suelto', {}));
   let sImg = null; let sFin = null; let sBusy = ''; let sAlfa = null;
+  let sTracks = [];      // líneas de movimiento dibujadas sobre la imagen (puntos de 0 a 1): por dónde se mueve cada cosa
+  /** Dibujar el movimiento: cada trazo es el camino que sigue lo que haya debajo de donde empieza. */
+  function dibujaMov() {
+    if (!sImg) return;
+    ctx.sheet('Dibujar el movimiento', (sh) => {
+      const cv = h('canvas', { width: 640, height: 360, style: { position: 'absolute', inset: 0, width: '100%', height: '100%', touchAction: 'none', cursor: 'crosshair' } });
+      const k = cv.getContext('2d'); let cur = null; const tr = sTracks.map((t) => t.slice());
+      const img = h('img', { src: sImg.url, alt: '', style: { width: '100%', display: 'block' }, onload: () => { cv.height = Math.round(640 * img.naturalHeight / img.naturalWidth); pinta(); } });
+      const COL = ['#ff7043', '#4fc3f7', '#aed581', '#ffd54f'];
+      const pinta = () => { k.clearRect(0, 0, cv.width, cv.height); [...tr, ...(cur ? [cur] : [])].forEach((t, i) => { if (t.length < 2) return; k.strokeStyle = COL[i % 4]; k.fillStyle = COL[i % 4]; k.lineWidth = 6; k.lineCap = 'round'; k.lineJoin = 'round'; k.beginPath(); t.forEach((p, j) => (j ? k.lineTo(p[0] * cv.width, p[1] * cv.height) : k.moveTo(p[0] * cv.width, p[1] * cv.height))); k.stroke(); const a = t[0]; const z = t[t.length - 1]; k.beginPath(); k.arc(a[0] * cv.width, a[1] * cv.height, 9, 0, 7); k.fill(); k.beginPath(); k.arc(z[0] * cv.width, z[1] * cv.height, 5, 0, 7); k.fill(); }); };
+      const pos = (e) => { const r = cv.getBoundingClientRect(); return [Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), Math.max(0, Math.min(1, (e.clientY - r.top) / r.height))]; };
+      cv.onpointerdown = (e) => { if (tr.length >= 4) return toast('Como mucho cuatro líneas: con más, el modelo se lía.'); e.preventDefault(); cv.setPointerCapture(e.pointerId); cur = [pos(e)]; };
+      cv.onpointermove = (e) => { if (!cur) return; const p = pos(e); const u = cur[cur.length - 1]; if (Math.hypot(p[0] - u[0], p[1] - u[1]) > 0.012) { cur.push(p); pinta(); } };
+      cv.onpointerup = cv.onpointercancel = () => { if (cur && cur.length > 2) tr.push(cur); cur = null; pinta(); };
+      sh.body.append(
+        h('p.note', 'Pon el dedo sobre lo que quieres que se mueva y arrástralo por donde debe ir: una persona, un coche, una nube. El punto gordo es dónde empieza. Hasta cuatro líneas; lo que no toques se queda más o menos quieto.'),
+        h('div', { style: { position: 'relative', borderRadius: '12px', overflow: 'hidden', lineHeight: 0 } }, img, cv),
+        h('div', { style: { display: 'flex', gap: '8px', marginTop: '10px' } },
+          h('button.btn.ghost', { style: { flex: 1, margin: 0 }, onclick: () => { tr.pop(); pinta(); } }, 'Deshacer'),
+          h('button.btn.ghost', { style: { flex: 1, margin: 0 }, onclick: () => { tr.length = 0; pinta(); } }, 'Borrar todo'),
+          h('button.btn', { style: { flex: 1, margin: 0, background: 'var(--calima)' }, onclick: () => { sTracks = tr; sh.close(); paint(); } }, 'Listo')));
+    });
+  }
   const conAlfa = () => !!ltxFiles() && !!lora(/ic-lora-alpha-gen/i);
   const JUEGO = ' Single subject centered with the entire body inside the frame, isolated on a plain flat dark gray studio background, no other objects, no ground shadows.';
   const saveS = () => store.set('suelto', L);
   function animar(blob, limpia) {      // limpia: imagen creada aquí desde texto, no sale de una foto subida
     if (sImg) URL.revokeObjectURL(sImg.url);
-    sImg = { blob, url: URL.createObjectURL(blob), clean: !!limpia };
+    sImg = { blob, url: URL.createObjectURL(blob), clean: !!limpia }; sTracks = [];
     mode = 'suelto'; store.set('videoMode', mode); show();
   }
   async function sueltoGo() {
@@ -1930,9 +1968,17 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         src = g[key].inputs.images; delete g[key];
       }
       const mov = text ? 'CALIMA_IMG' : 'The scene comes alive with natural, subtle motion; the camera slowly pushes in.';
-      if (con) addLtx(g, src, { files: ltxFiles(), positive: 'Use the provided start image as the first frame. ' + mov, w, hh, seed, prefix });
+      const guiado = con && sImg && sTracks.length && lora(/ic-lora-motion-track/i);
+      if (guiado) {      // con líneas de movimiento dibujadas: una sola pasada a 960×544 que sigue las líneas
+        const vertical = L.ratio === '9:16'; const cuadrado = L.ratio === '1:1';
+        const [tw, th] = cuadrado ? [768, 768] : vertical ? [576, 1024] : [1024, 576];      // múltiplos de 64: lo pide este LoRA
+        const denso = sTracks.map((t) => { const out = []; for (let i = 0; i < 121; i++) { const f = i / 120 * (t.length - 1); const a = t[Math.floor(f)]; const b = t[Math.min(t.length - 1, Math.floor(f) + 1)]; const k = f - Math.floor(f); out.push({ x: Math.round((a[0] + (b[0] - a[0]) * k) * tw), y: Math.round((a[1] + (b[1] - a[1]) * k) * th) }); } return out; });
+        const fxg = ltxFxGraph({ pos: 'Use the provided start image as the first frame. ' + mov, neg: '', tracks: JSON.stringify(denso), src, w: 1024, h: 576 }, { files: ltxFiles(), lora: lora(/ic-lora-motion-track/i), vertical, cuadrado });
+        fxg.x_s.inputs.filename_prefix = prefix; fxg.x_nz.inputs.noise_seed = seed;
+        Object.assign(g, fxg);
+      } else if (con) addLtx(g, src, { files: ltxFiles(), positive: 'Use the provided start image as the first frame. ' + mov, w, hh, seed, prefix });
       else addWan(g, src, { files: wanFiles(), positive: mov, w, hh, seed, prefix });
-      if (con && sImg && sFin) {      // primer y último fotograma: el clip acaba en la segunda imagen
+      if (con && sImg && sFin && !guiado) {      // primer y último fotograma: el clip acaba en la segunda imagen
         const up2 = await uploadRef(await fitImage(sFin.blob, w, hh), `suelto-${sello}-fin.jpg`);
         g.w_fin = { class_type: 'LoadImage', inputs: { image: up2.image } }; input.images.push(up2.file);
         ltxUltimo(g, ['w_fin', 0]);
@@ -1980,6 +2026,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     ['libre', 'Cambiar algo', 'Escribe el cambio: «ponle una chaqueta roja», «que sea de noche», «cámbiale el fondo por una playa»…'],
     ['quitar', 'Quitar algo', 'Pinta con el dedo lo que sobra y la IA lo borra y rellena con el fondo.'],
     ['recortar', 'Recortar objeto', 'Deja solo el objeto principal sobre blanco, sin fondo ni sombras. Va bien para sacar piezas para los juegos.'],
+    ['estilo', 'Cambiar de estilo', 'La misma imagen, redibujada en otro estilo. Elige cuál.'],
     ['pose', 'Copiar una pose', 'Elige otra imagen con la pose (un muñeco 3D, un dibujo o una foto) y tu personaje la copia sin cambiar de cara ni de ropa.'],
   ];
   const EDIT_GUIA = {
@@ -1987,6 +2034,10 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     recortar: 'Remove the background completely and place the main subject on a pure white background. Keep the subject exactly the same, with no shadows on the background.',
     pose: 'Make the person from image 1 take exactly the same body pose as the figure in image 2: same position of arms, legs, torso and head. Keep the face, hair, body, clothes and visual style of the person from image 1. Do not copy the look of the figure in image 2.',
   };
+  const EDIT_ESTILOS = [['anime', 'Anime', 'anime style with cel shading and clean lineart'], ['comic', 'Cómic', 'American comic-book style with bold ink outlines, halftone shading and flat saturated colors'],
+    ['3d', 'Animación 3D', 'a 3D animated film style: smooth stylized 3D render, soft global illumination, big expressive shapes'], ['acuarela', 'Acuarela', 'a soft watercolor painting on textured paper'],
+    ['pixel', 'Pixel art', '16-bit pixel art with a limited palette and crisp pixels'], ['plasti', 'Plastilina', 'claymation: handmade plasticine figures on a miniature set, fingerprints visible in the clay'],
+    ['lapiz', 'Boceto a lápiz', 'a detailed graphite pencil sketch on white paper'], ['plano', 'Manchas de color', null], ['foto', 'Foto realista', 'a realistic photograph with natural light, true-to-life skin and textures']];
   const EDIT_LORA = { quitar: /QIE2511_ObjectRemove/i };      // la pose también va sin LoRA: el de poses convierte las fotos en dibujo y no copia la postura      // recortar va mejor sin LoRA: el de extracción no despega a las personas del fondo
   async function editarImagen(blob, it) {
     if (!qwenFiles()) return toast('Para editar imágenes hace falta Qwen Image Edit en el volumen. Actualiza la lista de modelos en Ajustes.', 7000);
@@ -1996,7 +2047,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     const cw = 640; const ch = Math.round(cw * H / W);
     const fondo = document.createElement('canvas'); fondo.width = cw; fondo.height = ch; fondo.getContext('2d').drawImage(bmp, 0, 0, cw, ch);
     ctx.sheet('Editar la imagen', (sh) => {
-      let modo = 'libre'; let grosor = 46; let pintando = false; let ult = null; let hay = false; let pose = null;
+      let modo = 'libre'; let estiloId = 'anime'; let grosor = 46; let pintando = false; let ult = null; let hay = false; let pose = null;
       const capa = h('canvas', { width: cw, height: ch, style: { position: 'absolute', inset: 0, width: '100%', height: '100%', touchAction: 'none', cursor: 'crosshair' } });
       const k = capa.getContext('2d');
       const pos = (e) => { const r = capa.getBoundingClientRect(); return [(e.clientX - r.left) * cw / r.width, (e.clientY - r.top) * ch / r.height]; };
@@ -2009,7 +2060,9 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         h('div.seg', { style: { flex: 1 } }, [[22, 'Fino'], [46, 'Medio'], [90, 'Gordo']].map(([g, t]) => h('button', { class: g === grosor ? 'on' : '', onclick: (e) => { grosor = g; [...e.currentTarget.parentNode.children].forEach((b) => b.classList.toggle('on', b === e.currentTarget)); } }, t))),
         h('button.link', { onclick: () => { k.clearRect(0, 0, cw, ch); hay = false; } }, 'Borrar'));
       const poseBtn = h('button.btn.ghost', { style: { width: '100%', margin: '8px 0' }, onclick: () => { const f = h('input', { type: 'file', accept: 'image/*' }); f.onchange = () => { if (f.files[0]) { pose = f.files[0]; poseBtn.textContent = 'Pose elegida: ' + f.files[0].name.slice(0, 28); } }; f.click(); } }, 'Elegir la imagen de la pose');
+      const estilosBox = h('div.chips', { style: { margin: '8px 0 0', padding: 0, flexWrap: 'wrap', overflow: 'visible' } }, EDIT_ESTILOS.map(([v, t]) => h('button', { class: v === estiloId ? 'chip on' : 'chip', onclick: (e) => { estiloId = v; [...e.currentTarget.parentNode.children].forEach((b) => b.classList.toggle('on', b === e.currentTarget)); } }, t)));
       const pon = () => {
+        estilosBox.style.display = modo === 'estilo' ? 'flex' : 'none';
         const m = EDIT_MODOS.find((x) => x[0] === modo);
         nota.textContent = m[2] + (EDIT_LORA[modo] && !lora(EDIT_LORA[modo]) ? ' (Falta su LoRA en el volumen: se hace solo con el modelo y puede salir peor.)' : '');
         txt.style.display = modo === 'libre' ? '' : 'none'; pinceles.style.display = modo === 'quitar' ? 'flex' : 'none'; poseBtn.style.display = modo === 'pose' ? '' : 'none';
@@ -2019,7 +2072,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         h('div.seg', { style: { marginBottom: '8px', flexWrap: 'wrap' } }, EDIT_MODOS.map(([v, t]) => h('button', { class: v === modo ? 'on' : '', onclick: (e) => { modo = v; [...e.currentTarget.parentNode.children].forEach((b) => b.classList.toggle('on', b === e.currentTarget)); pon(); } }, t))),
         nota,
         h('div', { style: { position: 'relative', borderRadius: '12px', overflow: 'hidden', lineHeight: 0 } }, h('img', { src: fondo.toDataURL('image/jpeg', 0.85), alt: '', style: { width: '100%', display: 'block' } }), capa),
-        pinceles, poseBtn, txt,
+        pinceles, poseBtn, txt, estilosBox,
         h('button.btn', { style: { background: 'var(--calima)', width: '100%', marginTop: '8px' }, onclick: async () => {
           const text = txt.value.trim();
           if (modo === 'libre' && !text) return toast('Escribe qué quieres cambiar.');
@@ -2029,21 +2082,24 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
           if (modo === 'quitar') kk.drawImage(capa, 0, 0, W, H);
           const src = await new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.95));
           sh.close();
-          await editarGo({ modo, src, pose, text, W, H, it });
+          await editarGo({ modo, src, pose, text, W, H, it, estiloId });
         } }, 'Editar'));
       pon();
     });
   }
-  async function editarGo({ modo, src, pose, text, W, H, it }) {
+  async function editarGo({ modo, src, pose, text, W, H, it, estiloId }) {
     const q = qwenFiles(); const sello = Date.now().toString(36);
     const foto = !!(it.photo ?? it.ref) || !!pose;
     toast('Editando la imagen: un minuto o dos (más si la gráfica arranca en frío)…', 8000);
     try {
       const up = await uploadRef(src, `edit-${sello}.jpg`);
       const up2 = pose ? await uploadRef(await toJpeg(pose), `edit-${sello}-pose.jpg`) : null;
-      const la = EDIT_LORA[modo] ? lora(EDIT_LORA[modo]) : null;
+      const est = modo === 'estilo' ? EDIT_ESTILOS.find((x) => x[0] === estiloId) || EDIT_ESTILOS[0] : null;
+      const la = est ? (est[0] === 'plano' ? lora(/QIE2511_image2rakugaki/i) : null) : EDIT_LORA[modo] ? lora(EDIT_LORA[modo]) : null;
       const es = modo === 'libre' && llmName();
-      const guia = modo === 'libre' ? (es ? 'CALIMA_IMG' : text) + '. Keep everything else in the picture exactly the same.' : EDIT_GUIA[modo];
+      const guia = modo === 'libre' ? (es ? 'CALIMA_IMG' : text) + '. Keep everything else in the picture exactly the same.'
+        : est ? (est[0] === 'plano' ? 'Convert a detailed image into a flat abstract style using large, smooth color areas. Remove all lines and details, letting shapes blend softly. Focus on color and light balance rather than form accuracy' : `Redraw this whole picture as ${est[2]}. Keep the same composition, the same people with the same faces, poses and clothes, and the same background elements.`)
+        : EDIT_GUIA[modo];
       const img2 = up2 ? { image2: ['q_in2', 0] } : {};
       const g = {
         q_un: { class_type: 'UNETLoader', inputs: { unet_name: q.unet, weight_dtype: 'default' } },
@@ -2070,7 +2126,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       if (!img) throw new Error(out.detail?.message || 'La gráfica no devolvió la imagen.');
       const b = b64Blob(img.data, img.mime); const t = await makeThumb(b);
       const titulo = EDIT_MODOS.find((x) => x[0] === modo)[1];
-      const item = { id: `edit-${sello}`, created: Date.now(), name: `edit-${sello}.png`, prompt: modo === 'libre' ? text : `${titulo}: ${it.prompt || it.name || ''}`.slice(0, 300), styleName: 'Editada', mime: b.type || 'image/png', kind: 'image', thumb: t.thumb, pw: t.w, ph: t.h, photo: foto };
+      const item = { id: `edit-${sello}`, created: Date.now(), name: `edit-${sello}.png`, prompt: modo === 'libre' ? text : `${titulo}${est ? ' (' + est[1] + ')' : ''}: ${it.prompt || it.name || ''}`.slice(0, 300), styleName: 'Editada', mime: b.type || 'image/png', kind: 'image', thumb: t.thumb, pw: t.w, ph: t.h, photo: foto };
       await gallery.put(item, b); ctx.autosave?.([item]); ctx.onGallery?.();
       toast('Hecho: la imagen editada está en la galería.', 6000);
       return true;
@@ -2148,11 +2204,18 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
   let sVid = null;
   async function mejoraGo() {
     if (!sVid) return toast('Elige primero el vídeo.');
-    const modo = ['refine', 'foley'].includes(L.mejModo) ? L.mejModo : 'restore';
-    const lr = lora(modo === 'restore' ? /ic-lora-restore/i : modo === 'foley' ? /lora-foley/i : /ic-lora-refine-details/i);
+    const modo = ['refine', 'foley', 'recrea'].includes(L.mejModo) ? L.mejModo : 'restore';
+    const lr = lora(modo === 'restore' ? /ic-lora-restore/i : modo === 'foley' ? /lora-foley/i : modo === 'recrea' ? /ic-lora-union-control/i : /ic-lora-refine-details/i);
+    if (modo === 'recrea' && !(L.mejDesc || '').trim()) return toast('Escribe cómo quieres que se vea el vídeo nuevo.');
     if (!ltxFiles() || !lr) return toast('Falta LTX o su LoRA en el volumen. Actualiza la lista de modelos en Ajustes.', 7000);
     const sello = Date.now().toString(36); const pid = 'sueltos'; const name = `mio-${sello}.mp4`;
-    const g = modo === 'foley' ? ltxFoleyGraph({ files: ltxFiles(), lora: lr }) : ltxRefineGraph({ files: ltxFiles(), lora: lr, salida: 'FullHD' });
+    let g;
+    if (modo === 'recrea') {
+      const dim = await new Promise((ok) => { const v = document.createElement('video'); v.preload = 'metadata'; v.onloadedmetadata = () => { ok([v.videoWidth, v.videoHeight]); URL.revokeObjectURL(v.src); }; v.onerror = () => ok([16, 9]); v.src = URL.createObjectURL(sVid); setTimeout(() => ok([16, 9]), 8000); });
+      const r = dim[0] / dim[1];
+      g = ltxFxGraph({ pos: 'CALIMA_DESC', neg: 'outlines, line drawing, sketch, edge map, black background', canny: true, w: 1024, h: 576 },      // este LoRA trabaja con la referencia a la mitad: el tamaño tiene que ser múltiplo de 64
+        { files: ltxFiles(), lora: lr, vertical: r < 0.8, cuadrado: r >= 0.8 && r <= 1.25 });
+    } else g = modo === 'foley' ? ltxFoleyGraph({ files: ltxFiles(), lora: lr }) : ltxRefineGraph({ files: ltxFiles(), lora: lr, salida: 'FullHD' });
     if (modo === 'restore') {      // lo que pide la ficha del LoRA: baldosa de 960×544, describir la escena y prohibir los defectos
       g.r_ts.inputs.tile_size = 'qHD';
       g.r_pos.inputs.text = 'CALIMA_DESC. A clean, sharp, natural colour, high-resolution modern capture of the same shot, steady exposure, no damage.';
@@ -2161,17 +2224,17 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     sBusy = 'Subiendo el vídeo'; paint();
     try {
       await putFile(sVid, name, pid, 'el vídeo');
-      sBusy = modo === 'restore' ? 'Restaurando: unos 12 minutos por cada 5 segundos de vídeo' : modo === 'foley' ? 'Poniéndole sonido: unos 2 minutos por cada 5 segundos de vídeo' : 'Subiendo el detalle: unos 10 minutos por cada 5 segundos de vídeo'; paint();
+      sBusy = modo === 'recrea' ? 'Recreando el vídeo: unos 3 minutos por cada 5 segundos' : modo === 'restore' ? 'Restaurando: unos 12 minutos por cada 5 segundos de vídeo' : modo === 'foley' ? 'Poniéndole sonido: unos 2 minutos por cada 5 segundos de vídeo' : 'Subiendo el detalle: unos 10 minutos por cada 5 segundos de vídeo'; paint();
       let out = null;
       for (let intento = 0; intento < 6 && !out?.saved; intento++) {      // si la gráfica corta el trabajo, se relanza y sigue por el trozo que tocaba
-        try { out = await runJob({ op: 'mejora', pid, name, id: modo === 'restore' ? 'rest' : modo === 'foley' ? 'son' : 'ref', wf: g, desc: (L.mejDesc || '').trim(), trozos: modo === 'foley' ? 12 : 6, audio_nuevo: modo === 'foley' }, 3 * 3600000); }
+        try { out = await runJob({ op: 'mejora', pid, name, id: modo === 'restore' ? 'rest' : modo === 'foley' ? 'son' : modo === 'recrea' ? 'rec' : 'ref', wf: g, desc: (L.mejDesc || '').trim(), trozos: modo === 'foley' ? 12 : 6, audio_nuevo: modo === 'foley' }, 3 * 3600000); }
         catch (e) { if (intento === 5) throw e; }
         if (out?.error && out.error !== 'ia') throw new Error(out.detail?.message || 'La gráfica devolvió un error');
         if (out?.error === 'ia' && intento >= 2) throw new Error(out.detail?.message || 'No salió');
       }
       if (!out?.saved) throw new Error('La gráfica no devolvió el vídeo.');
       sBusy = 'Trayendo el vídeo'; paint();
-      await fetchFinal({ name: out.saved, size: out.size || 2e9 }, pid, { name: (sVid.name || 'video').replace(/\.\w+$/, '') + (modo === 'restore' ? '-restaurado' : modo === 'foley' ? '-sonido' : '-detalle'), prompt: (modo === 'restore' ? 'Restaurado: ' : modo === 'foley' ? 'Con efectos de sonido: ' : 'Más detalle: ') + (sVid.name || 'vídeo') });
+      await fetchFinal({ name: out.saved, size: out.size || 2e9 }, pid, { name: (sVid.name || 'video').replace(/\.\w+$/, '') + (modo === 'restore' ? '-restaurado' : modo === 'foley' ? '-sonido' : modo === 'recrea' ? '-recreado' : '-detalle'), prompt: (modo === 'restore' ? 'Restaurado: ' : modo === 'foley' ? 'Con efectos de sonido: ' : modo === 'recrea' ? 'Recreado: ' : 'Más detalle: ') + (sVid.name || 'vídeo') });
       if (out.recortado) toast(`Hecho solo el principio (${out.segundos} s): de momento hay un tope por vídeo.`, 9000);
       runJob({ op: 'rm', pid, name }).catch(() => {});
       sVid = null;
@@ -2187,7 +2250,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     const working = !!sBusy;
     const con = !!ltxFiles();
     const libre = con && store.get('ltxLibre', false) && ltxLibreFiles();
-    const imgIn = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: () => { if (imgIn.files[0]) { if (sImg) URL.revokeObjectURL(sImg.url); sImg = { blob: imgIn.files[0], url: URL.createObjectURL(imgIn.files[0]) }; paint(); } } });
+    const imgIn = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: () => { if (imgIn.files[0]) { if (sImg) URL.revokeObjectURL(sImg.url); sImg = { blob: imgIn.files[0], url: URL.createObjectURL(imgIn.files[0]) }; sTracks = []; paint(); } } });
     const finIn = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: () => { if (finIn.files[0]) { if (sFin) URL.revokeObjectURL(sFin.url); sFin = { blob: finIn.files[0], url: URL.createObjectURL(finIn.files[0]) }; paint(); } } });
     const vidIn = h('input', { type: 'file', accept: 'video/*', hidden: true, onchange: () => { if (vidIn.files[0]) { sVid = vidIn.files[0]; paint(); } } });
     const ta = h('textarea.inp', { id: 'sueltoTxt', placeholder: sImg ? 'Qué pasa en el vídeo: «gira la cabeza y sonríe, la cámara se acerca despacio»…' : 'Describe la escena y lo que ocurre: «un coche antiguo cruza un barranco al amanecer, levantando polvo, cámara siguiéndolo de lado»…',
@@ -2195,9 +2258,10 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     body.replaceChildren(imgIn, finIn, vidIn,
       h('p.note', 'Un clip de 5 segundos a partir de un texto o de una imagen tuya. Sin canción ni guion: para escenas, pruebas, bucles o material para tus montajes.'),
       ta, h('div', { style: { display: 'flex', gap: '8px', margin: '8px 0' } }, micBtn(() => $('#sueltoTxt'))),
-      h('button.row', { disabled: working, onclick: () => (sImg ? (URL.revokeObjectURL(sImg.url), sImg = null, paint()) : imgIn.click()) },
+      h('button.row', { disabled: working, onclick: () => (sImg ? (URL.revokeObjectURL(sImg.url), sImg = null, sTracks = [], paint()) : imgIn.click()) },
         sImg ? h('img', { src: sImg.url, alt: '', style: { width: '64px', height: '64px', objectFit: 'cover', borderRadius: '10px', marginRight: '12px' } }) : null,
         h('span', sImg ? 'Se anima esta imagen' : 'Partir de una imagen (opcional)', h('small', sImg ? (sImg.clean ? 'Creada en Calima: se anima tal cual, sea del tipo que sea. Toca para quitarla.' : 'Subida desde el dispositivo: con fotos de personas reales no se hace contenido sexual. Toca para quitarla.') : 'Si no pones ninguna, la imagen se crea a partir del texto y luego se anima.')), h('em', sImg ? 'Quitar' : 'Elegir')),
+      sImg && con && lora(/ic-lora-motion-track/i) ? h('button.row', { disabled: working, onclick: dibujaMov }, h('span', 'Dibujar el movimiento', h('small', sTracks.length ? `${sTracks.length} ${sTracks.length === 1 ? 'línea dibujada' : 'líneas dibujadas'}: lo que haya debajo las sigue. Con esto el clip sale a 576p y sin imagen final.` : 'Arrastra el dedo sobre la imagen para decir por dónde se mueve cada cosa.')), h('em', sTracks.length ? 'Cambiar' : 'Dibujar')) : null,
       sImg && con ? h('button.row', { disabled: working, onclick: () => (sFin ? (URL.revokeObjectURL(sFin.url), sFin = null, paint()) : finIn.click()) },
         sFin ? h('img', { src: sFin.url, alt: '', style: { width: '64px', height: '64px', objectFit: 'cover', borderRadius: '10px', marginRight: '12px' } }) : null,
         h('span', sFin ? 'El vídeo acaba en esta imagen' : 'Imagen final (opcional)', h('small', sFin ? 'La IA inventa el camino entre la primera y la última. Toca para quitarla.' : 'Primer y último fotograma: para transiciones, transformaciones o un antes y después.')), h('em', sFin ? 'Quitar' : 'Elegir')) : null,
@@ -2219,14 +2283,14 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       h('p.note', con ? `Se rueda con LTX-2.5${libre ? ' sin censura' : ''}, a 720p y con sonido.` : 'Se rueda con Wan 2.2 (LTX no está disponible).'),
       working ? h('div.vivo', h('div.vivo-h', h('i.pulso'), h('strong', sBusy)), h('p.note', 'Puedes dejar la app abierta en segundo plano; al acabar aparece en la galería.'))
         : h('button.btn', { style: { background: 'var(--calima)', width: '100%', margin: '10px 0 0' }, onclick: sueltoGo }, sImg ? 'Animar la imagen' : 'Crear el vídeo'),
-      con && (lora(/ic-lora-restore/i) || lora(/ic-lora-refine-details/i) || lora(/lora-foley/i)) ? [
+      con && (lora(/ic-lora-restore/i) || lora(/ic-lora-refine-details/i) || lora(/lora-foley/i) || lora(/ic-lora-union-control/i)) ? [
         h('h3', 'Mejorar un vídeo tuyo'),
         h('p.note', 'Para metraje viejo, grabaciones malas o vídeos pequeños: la IA lo rehace en Full HD plano a plano. Tarda (unos 12 minutos de gráfica por cada 5 segundos) y de momento hace como mucho los primeros 30 segundos.'),
         h('button.row', { disabled: working, onclick: () => vidIn.click() }, h('span', sVid ? sVid.name : 'Elegir el vídeo', h('small', sVid ? `${(sVid.size / 1e6).toFixed(1)} MB` : 'Del móvil o del ordenador.')), h('em', sVid ? 'Cambiar' : 'Elegir')),
-        h('div.seg', [['restore', 'Restaurar'], ['refine', 'Más detalle'], ['foley', 'Ponerle sonido']].filter(([k]) => lora(k === 'restore' ? /ic-lora-restore/i : k === 'foley' ? /lora-foley/i : /ic-lora-refine-details/i)).map(([k, t]) => h('button', { class: (L.mejModo || 'restore') === k ? 'on' : '', disabled: working, onclick: () => { L.mejModo = k; saveS(); paint(); } }, t))),
-        h('p.note', (L.mejModo || 'restore') === 'restore' ? 'Restaurar: quita compresión, rayas, parpadeo y tonos sepia, y da color y nitidez. Para cine viejo, VHS o vídeos de internet.' : L.mejModo === 'foley' ? 'Ponerle sonido: para vídeo mudo. La IA mira la imagen y le pone efectos de sonido sincronizados, sin música ni voces. Hasta un minuto de vídeo, a unos 2 minutos de gráfica por cada 5 segundos. La imagen no se toca.' : 'Más detalle: para vídeo que ya está limpio pero se ve blando o pequeño.'),
-        (L.mejModo || 'restore') !== 'refine' ? h('textarea.inp', { placeholder: L.mejModo === 'foley' ? 'Qué se oye, mejor en inglés: «footsteps on gravel, a door slams, distant traffic». Si lo dejas vacío, la IA se guía solo por la imagen.' : 'Describe la escena, mejor en inglés: época, sitio, luz, quién sale y de qué color son las cosas. La IA colorea y reconstruye a partir de esto.', value: L.mejDesc || '', style: { minHeight: '70px' }, disabled: working, oninput: (e) => { L.mejDesc = e.target.value; saveS(); } }) : null,
-        h('button.btn', { disabled: working || !sVid, style: { width: '100%' }, onclick: mejoraGo }, (L.mejModo || 'restore') === 'restore' ? 'Restaurar el vídeo' : L.mejModo === 'foley' ? 'Ponerle sonido' : 'Subirle el detalle'),
+        h('div.seg', [['restore', 'Restaurar'], ['refine', 'Más detalle'], ['foley', 'Ponerle sonido'], ['recrea', 'Recrear']].filter(([k]) => lora(k === 'restore' ? /ic-lora-restore/i : k === 'foley' ? /lora-foley/i : k === 'recrea' ? /ic-lora-union-control/i : /ic-lora-refine-details/i)).map(([k, t]) => h('button', { class: (L.mejModo || 'restore') === k ? 'on' : '', disabled: working, onclick: () => { L.mejModo = k; saveS(); paint(); } }, t))),
+        h('p.note', L.mejModo === 'recrea' ? 'Recrear: del vídeo se copian solo las formas y el movimiento, y la IA pinta encima lo que escribas. Para convertir una grabación tuya en otra cosa: tú andando por casa pasa a ser un astronauta en una nave. Sale a 576p, unos 3 minutos de gráfica por cada 5 segundos.' : (L.mejModo || 'restore') === 'restore' ? 'Restaurar: quita compresión, rayas, parpadeo y tonos sepia, y da color y nitidez. Para cine viejo, VHS o vídeos de internet.' : L.mejModo === 'foley' ? 'Ponerle sonido: para vídeo mudo. La IA mira la imagen y le pone efectos de sonido sincronizados, sin música ni voces. Hasta un minuto de vídeo, a unos 2 minutos de gráfica por cada 5 segundos. La imagen no se toca.' : 'Más detalle: para vídeo que ya está limpio pero se ve blando o pequeño.'),
+        (L.mejModo || 'restore') !== 'refine' ? h('textarea.inp', { placeholder: L.mejModo === 'recrea' ? 'Cómo se ve el vídeo nuevo, mejor en inglés: quién sale, dónde, con qué luz y en qué estilo. «An astronaut in a white suit walking through a spaceship corridor, blue neon light, cinematic».' : L.mejModo === 'foley' ? 'Qué se oye, mejor en inglés: «footsteps on gravel, a door slams, distant traffic». Si lo dejas vacío, la IA se guía solo por la imagen.' : 'Describe la escena, mejor en inglés: época, sitio, luz, quién sale y de qué color son las cosas. La IA colorea y reconstruye a partir de esto.', value: L.mejDesc || '', style: { minHeight: '70px' }, disabled: working, oninput: (e) => { L.mejDesc = e.target.value; saveS(); } }) : null,
+        h('button.btn', { disabled: working || !sVid, style: { width: '100%' }, onclick: mejoraGo }, L.mejModo === 'recrea' ? 'Recrear el vídeo' : (L.mejModo || 'restore') === 'restore' ? 'Restaurar el vídeo' : L.mejModo === 'foley' ? 'Ponerle sonido' : 'Subirle el detalle'),
       ] : null);
   }
 
