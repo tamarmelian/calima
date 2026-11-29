@@ -1075,6 +1075,32 @@ Use one to three characters. All characters are adults.`;
     ctx.onGallery?.();
   }
 
+  /** Guion gráfico: una miniatura de cada plano ya rodado, pedida al servidor (las guarda al lado del clip). */
+  let minisPide = false; let minisT = 0; let minisH = -1;
+  async function minisCarga(total) {
+    const n = total || D.shots.length;
+    if (!n || minisPide || Date.now() - minisT < 40000) return;
+    const faltan = [];
+    for (let i = 0; i < n; i++) if (!thumbs.has(i) && (total || D.shots[i]?.state === 'done')) faltan.push(clipName(i, D.ver));
+    if (!faltan.length) return;
+    minisPide = true; minisT = Date.now();
+    try {
+      const out = await runJob({ op: 'minis', pid: D.id, names: faltan.slice(0, 80) }, 4 * 60000);
+      for (const [name, b64] of Object.entries(out.minis || {})) {
+        const m = name.match(/^p(\d+)/);
+        if (m) thumbs.set(Number(m[1]) - 1, URL.createObjectURL(b64Blob(b64, 'image/jpeg')));
+      }
+      paint();
+    } catch { /* sin miniaturas: el guion gráfico sale con los huecos */ }
+    minisPide = false;
+  }
+  /** Tira de planos con su fotograma: los hechos con imagen, los que faltan en gris. */
+  function tira(total, hechos) {
+    return h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(72px, 1fr))', gap: '6px', margin: '10px 0 4px' } }, Array.from({ length: total }, (_, i) =>
+      h('div', { style: { position: 'relative', aspectRatio: D.ratio === '9:16' ? '9/16' : D.ratio === '1:1' ? '1' : '16/9', borderRadius: '8px', overflow: 'hidden', background: 'var(--ceniza)', border: i === hechos ? '2px solid var(--calima)' : '1px solid var(--linea)' } },
+        thumbs.get(i) ? h('img', { src: thumbs.get(i), alt: '', style: { width: '100%', height: '100%', objectFit: 'cover', display: 'block' } }) : null,
+        h('span', { style: { position: 'absolute', left: '4px', bottom: '3px', fontSize: '10px', color: '#fff', textShadow: '0 1px 2px #000', opacity: thumbs.get(i) ? 1 : 0.5 } }, String(i + 1)))));
+  }
   /** El director a la vista: qué paso lleva, cuáles ha terminado y cuánto queda, en cristiano. */
   const FASES = [['letra', 'Escuchar la canción y sacar la letra'], ['concepto', 'Decidir la idea, el estilo y los personajes'], ['guion', 'Escribir el guion, plano a plano'],
     ['planos', 'Rodar los planos'], ['supervision', 'Revisar que todo cuadre'], ['montaje', 'Montar el vídeo']];
@@ -1088,7 +1114,8 @@ Use one to three characters. All characters are adults.`;
         h('i', i < idx ? '✓' : String(i + 1)),
         h('div', h('span', t),
           i === idx ? h('small', prog.msg + (k === 'planos' && prog.total ? ` · quedan ${estimate(prog.total - prog.hechos).split(',')[0]}` : '')) : null,
-          i === idx && k === 'planos' && prog.total ? h('div.barra', h('b', { style: { width: Math.max(3, pct) + '%' } })) : null))),
+          i === idx && k === 'planos' && prog.total ? h('div.barra', h('b', { style: { width: Math.max(3, pct) + '%' } })) : null,
+          i === idx && k === 'planos' && prog.total ? tira(prog.total, prog.hechos) : null))),
       h('p.note', 'Trabaja sola en RunPod: puedes bloquear el móvil o cerrar la app y volver luego.'),
       D.job ? h('button.btn.ghost', { onclick: cancel }, 'Parar') : null);
   }
@@ -1120,7 +1147,10 @@ Use one to three characters. All characters are adults.`;
           if (e.status === 404) { st = { status: 'GONE' }; } else { await new Promise((r) => setTimeout(r, 6000)); continue; }
         }
         if (st.status === 'IN_QUEUE') { prog = { msg: 'Esperando una gráfica libre', hechos: 0, total: shotCount() }; }
-        else if (st.status === 'IN_PROGRESS') { if (st.output?.msg) prog = st.output; }
+        else if (st.status === 'IN_PROGRESS') {
+          if (st.output?.msg) prog = st.output;
+          if (prog?.fase === 'planos' && prog.hechos && prog.hechos !== minisH) { minisH = prog.hechos; minisCarga(prog.total); }      // el guion gráfico se va llenando según salen los planos
+        }
         else {
           let out = st.output || {};
           if (st.status !== 'COMPLETED') {      // caducó o falló: miro lo que dejó hecho en el volumen
@@ -2176,9 +2206,16 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         h('button.btn', { disabled: working || !done, onclick: editor }, 'Editor: reordenar, recortar y rótulos'),
         D.final ? h('p.note', `Montado con ${D.final.clips} planos. Está en la galería.`) : null,
         h('h3', 'Planos'),
-        D.shots.map((s, i) => h('button.row', { onclick: () => shotSheet(i) },
-          thumbs.get(i) ? h('img', { src: thumbs.get(i), alt: '', style: { width: '64px', height: '40px', objectFit: 'cover', borderRadius: '6px', marginRight: '10px' } }) : null,
-          h('span', `${i + 1}. ${fmtTime(i * tramo())}${s.act === 'sing' ? ' · canta' : s.act === 'dance' ? ' · baila' : ''}`, h('small', s.own ? 'Imagen tuya' : [s.motor, s.rev ? `nota ${s.rev.nota}${s.retoma ? ' (retoma)' : ''}` : '', s.place, PLANOS.find((x) => x[0] === s.plano && x[0])?.[1], CAMARAS.find((x) => x[0] === s.cam && x[0])?.[1], s.image.slice(0, 70)].filter(Boolean).join(' · '))), h('em', state[s.state] || s.state))),
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '10px', margin: '6px 0 12px' } }, D.shots.map((s, i) => h('button', { onclick: () => shotSheet(i),
+          style: { textAlign: 'left', color: 'inherit', background: 'var(--ceniza)', border: '1px solid var(--linea)', borderRadius: '12px', overflow: 'hidden', padding: 0 } },
+          h('div', { style: { position: 'relative', aspectRatio: '16/9', background: 'var(--picon)', display: 'grid', placeItems: 'center' } },
+            thumbs.get(i) ? h('img', { src: thumbs.get(i), alt: '', loading: 'lazy', style: { position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' } }) : h('small', { style: { color: 'var(--polvo)' } }, state[s.state] || s.state),
+            h('span', { style: { position: 'absolute', left: '6px', top: '6px', background: 'rgba(0,0,0,.65)', color: '#fff', borderRadius: '8px', padding: '1px 7px', fontSize: '11px' } }, `${i + 1} · ${fmtTime(i * tramo())}`),
+            s.act === 'sing' || s.act === 'dance' ? h('span', { style: { position: 'absolute', right: '6px', top: '6px', background: 'var(--calima)', color: '#20170a', borderRadius: '8px', padding: '1px 7px', fontSize: '11px', fontWeight: 600 } }, s.act === 'sing' ? 'canta' : 'baila') : null,
+            s.rev ? h('span', { style: { position: 'absolute', right: '6px', bottom: '6px', background: 'rgba(0,0,0,.65)', color: s.rev.nota >= 7 ? '#9fe870' : '#ffb347', borderRadius: '8px', padding: '1px 7px', fontSize: '11px' } }, `nota ${s.rev.nota}`) : null),
+          h('div', { style: { padding: '7px 9px 9px' } },
+            h('small', { style: { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', fontSize: '12px', lineHeight: 1.35, color: 'var(--cal)' } }, s.own ? 'Imagen tuya' : s.image),
+            h('small', { style: { display: 'block', marginTop: '3px', fontSize: '11px', color: s.state === 'error' || s.state === 'blocked' ? 'var(--oxido)' : 'var(--polvo)' } }, [state[s.state] || s.state, s.motor, PLANOS.find((x) => x[0] === s.plano && x[0])?.[1]].filter(Boolean).join(' · ')))))),
         h('button.btn.ghost', { disabled: working, onclick: sync }, 'Comprobar planos ya hechos'),
         h('button.btn.ghost', { disabled: working, onclick: wipe }, 'Borrar el proyecto de RunPod'),
         h('button.btn.ghost', { disabled: working, onclick: () => { if (confirm('¿Empezar un videoclip nuevo? Se pierde el guion actual.')) { D = blank(); audio = null; thumbs.clear(); owns.clear(); save(); paint(); } } }, 'Videoclip nuevo'),
@@ -2191,7 +2228,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     D.shots.forEach((s, i) => { if (s.state === 'running' && !running) s.state = 'new'; if (s.own && !owns.has(i)) delete s.own; });
     if (D.job) follow();
     if (P.job) podFollow();
-    refsDeGuardados(); pjCarga();
+    refsDeGuardados(); pjCarga(); minisCarga();
     const tab = (id, label) => h('button', { class: mode === id ? 'on' : '', onclick: () => { mode = id; store.set('videoMode', id); show(); } }, label);
     ctx.app.replaceChildren(
       h('header.bar', ctx.icoBtn('back', 'Volver', ctx.showCreate), h('h1', 'Vídeo')),
