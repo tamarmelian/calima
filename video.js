@@ -1949,6 +1949,40 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     sBusy = ''; busy = ''; paint();
   }
 
+  // ------------------------------------------------------------------ mejorar un vídeo tuyo: restaurar metraje viejo o subirle detalle, entero, a trozos de 5 segundos
+  let sVid = null;
+  async function mejoraGo() {
+    if (!sVid) return toast('Elige primero el vídeo.');
+    const modo = L.mejModo === 'refine' ? 'refine' : 'restore';
+    const lr = lora(modo === 'restore' ? /ic-lora-restore/i : /ic-lora-refine-details/i);
+    if (!ltxFiles() || !lr) return toast('Falta LTX o su LoRA en el volumen. Actualiza la lista de modelos en Ajustes.', 7000);
+    const sello = Date.now().toString(36); const pid = 'sueltos'; const name = `mio-${sello}.mp4`;
+    const g = ltxRefineGraph({ files: ltxFiles(), lora: lr, salida: 'FullHD' });
+    if (modo === 'restore') {      // lo que pide la ficha del LoRA: baldosa de 960×544, describir la escena y prohibir los defectos
+      g.r_ts.inputs.tile_size = 'qHD';
+      g.r_pos.inputs.text = 'CALIMA_DESC. A clean, sharp, natural colour, high-resolution modern capture of the same shot, steady exposure, no damage.';
+      g.r_neg.inputs.text = 'blocky compression, banding, mosquito noise, ringing, blurry, smeared, ghosting, low resolution, scratches, dirt, flicker';
+    }
+    sBusy = 'Subiendo el vídeo'; paint();
+    try {
+      await putFile(sVid, name, pid, 'el vídeo');
+      sBusy = modo === 'restore' ? 'Restaurando: unos 12 minutos por cada 5 segundos de vídeo' : 'Subiendo el detalle: unos 10 minutos por cada 5 segundos de vídeo'; paint();
+      let out = null;
+      for (let intento = 0; intento < 6 && !out?.saved; intento++) {      // si la gráfica corta el trabajo, se relanza y sigue por el trozo que tocaba
+        try { out = await runJob({ op: 'mejora', pid, name, id: modo === 'restore' ? 'rest' : 'ref', wf: g, desc: (L.mejDesc || '').trim(), trozos: 6 }, 3 * 3600000); }
+        catch (e) { if (intento === 5) throw e; }
+        if (out?.error && out.error !== 'ia') throw new Error(out.detail?.message || 'La gráfica devolvió un error');
+        if (out?.error === 'ia' && intento >= 2) throw new Error(out.detail?.message || 'No salió');
+      }
+      if (!out?.saved) throw new Error('La gráfica no devolvió el vídeo.');
+      sBusy = 'Trayendo el vídeo'; paint();
+      await fetchFinal({ name: out.saved, size: out.size || 2e9 }, pid, { name: (sVid.name || 'video').replace(/\.\w+$/, '') + (modo === 'restore' ? '-restaurado' : '-detalle'), prompt: (modo === 'restore' ? 'Restaurado: ' : 'Más detalle: ') + (sVid.name || 'vídeo') });
+      if (out.recortado) toast(`Hecho solo el principio (${out.segundos} s): de momento el tope es de 30 segundos por vídeo.`, 9000);
+      runJob({ op: 'rm', pid, name }).catch(() => {});
+      sVid = null;
+    } catch (e) { toast(e.message || explain(e), 9000); }
+    sBusy = ''; busy = ''; paint();
+  }
   async function bajaAlfa(nombre, size, mime) {
     sBusy = 'Bajando ' + nombre; paint();
     try { const b = await getFile(nombre, size, sAlfa.pid); await saveFiles([new File([b], nombre, { type: mime })]); } catch (e) { toast(e.message || explain(e), 7000); }
@@ -1960,9 +1994,10 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     const libre = con && store.get('ltxLibre', false) && ltxLibreFiles();
     const imgIn = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: () => { if (imgIn.files[0]) { if (sImg) URL.revokeObjectURL(sImg.url); sImg = { blob: imgIn.files[0], url: URL.createObjectURL(imgIn.files[0]) }; paint(); } } });
     const finIn = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: () => { if (finIn.files[0]) { if (sFin) URL.revokeObjectURL(sFin.url); sFin = { blob: finIn.files[0], url: URL.createObjectURL(finIn.files[0]) }; paint(); } } });
+    const vidIn = h('input', { type: 'file', accept: 'video/*', hidden: true, onchange: () => { if (vidIn.files[0]) { sVid = vidIn.files[0]; paint(); } } });
     const ta = h('textarea.inp', { id: 'sueltoTxt', placeholder: sImg ? 'Qué pasa en el vídeo: «gira la cabeza y sonríe, la cámara se acerca despacio»…' : 'Describe la escena y lo que ocurre: «un coche antiguo cruza un barranco al amanecer, levantando polvo, cámara siguiéndolo de lado»…',
       value: L.texto || '', style: { minHeight: '110px' }, disabled: working, oninput: (e) => { L.texto = e.target.value; saveS(); } });
-    body.replaceChildren(imgIn, finIn,
+    body.replaceChildren(imgIn, finIn, vidIn,
       h('p.note', 'Un clip de 5 segundos a partir de un texto o de una imagen tuya. Sin canción ni guion: para escenas, pruebas, bucles o material para tus montajes.'),
       ta, h('div', { style: { display: 'flex', gap: '8px', margin: '8px 0' } }, micBtn(() => $('#sueltoTxt'))),
       h('button.row', { disabled: working, onclick: () => (sImg ? (URL.revokeObjectURL(sImg.url), sImg = null, paint()) : imgIn.click()) },
@@ -1988,7 +2023,16 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
           sAlfa.webm ? h('button.btn.ghost', { style: { flex: 1 }, onclick: () => bajaAlfa(sAlfa.webm, sAlfa.webm_size, 'video/webm') }, 'Bajar WebM con alfa') : null)) : null,
       h('p.note', con ? `Se rueda con LTX-2.5${libre ? ' sin censura' : ''}, a 720p y con sonido.` : 'Se rueda con Wan 2.2 (LTX no está disponible).'),
       working ? h('div.vivo', h('div.vivo-h', h('i.pulso'), h('strong', sBusy)), h('p.note', 'Puedes dejar la app abierta en segundo plano; al acabar aparece en la galería.'))
-        : h('button.btn', { style: { background: 'var(--calima)', width: '100%', margin: '10px 0 0' }, onclick: sueltoGo }, sImg ? 'Animar la imagen' : 'Crear el vídeo'));
+        : h('button.btn', { style: { background: 'var(--calima)', width: '100%', margin: '10px 0 0' }, onclick: sueltoGo }, sImg ? 'Animar la imagen' : 'Crear el vídeo'),
+      con && (lora(/ic-lora-restore/i) || lora(/ic-lora-refine-details/i)) ? [
+        h('h3', 'Mejorar un vídeo tuyo'),
+        h('p.note', 'Para metraje viejo, grabaciones malas o vídeos pequeños: la IA lo rehace en Full HD plano a plano. Tarda (unos 12 minutos de gráfica por cada 5 segundos) y de momento hace como mucho los primeros 30 segundos.'),
+        h('button.row', { disabled: working, onclick: () => vidIn.click() }, h('span', sVid ? sVid.name : 'Elegir el vídeo', h('small', sVid ? `${(sVid.size / 1e6).toFixed(1)} MB` : 'Del móvil o del ordenador.')), h('em', sVid ? 'Cambiar' : 'Elegir')),
+        h('div.seg', [['restore', 'Restaurar'], ['refine', 'Más detalle']].filter(([k]) => lora(k === 'restore' ? /ic-lora-restore/i : /ic-lora-refine-details/i)).map(([k, t]) => h('button', { class: (L.mejModo || 'restore') === k ? 'on' : '', disabled: working, onclick: () => { L.mejModo = k; saveS(); paint(); } }, t))),
+        h('p.note', (L.mejModo || 'restore') === 'restore' ? 'Restaurar: quita compresión, rayas, parpadeo y tonos sepia, y da color y nitidez. Para cine viejo, VHS o vídeos de internet.' : 'Más detalle: para vídeo que ya está limpio pero se ve blando o pequeño.'),
+        (L.mejModo || 'restore') === 'restore' ? h('textarea.inp', { placeholder: 'Describe la escena, mejor en inglés: época, sitio, luz, quién sale y de qué color son las cosas. La IA colorea y reconstruye a partir de esto.', value: L.mejDesc || '', style: { minHeight: '70px' }, disabled: working, oninput: (e) => { L.mejDesc = e.target.value; saveS(); } }) : null,
+        h('button.btn', { disabled: working || !sVid, style: { width: '100%' }, onclick: mejoraGo }, (L.mejModo || 'restore') === 'restore' ? 'Restaurar el vídeo' : 'Subirle el detalle'),
+      ] : null);
   }
 
   function paintPod(body) {
