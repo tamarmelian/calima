@@ -1,7 +1,7 @@
 // Calima: estilos, familias de modelos, tamaños y límites de contenido.
 // Todo lo de este archivo son datos y funciones puras (sin DOM ni red).
 
-export const VERSION = '3.30.0';
+export const VERSION = '3.31.0';
 
 // ---------------------------------------------------------------- familias
 // mode: 'tags' = etiquetas separadas por comas, 'nl' = frases en lenguaje natural.
@@ -424,6 +424,10 @@ DEFAULT_STYLES.push(
 // ------------------------------------------------------------ qué modelo usar
 // Para qué va mejor cada checkpoint conocido. Se muestra en la lista de modelos.
 const MODEL_INFO = [
+  [/qwen.?image(?!.*edit)/, { adult: false, best: 'Máxima calidad, piel real y rótulos bien escritos', note: 'El de más detalle de todos y el único que escribe bien carteles y texto. Tarda uno o dos minutos por imagen. Escríbele frases, no etiquetas. Lleva los LoRA SamsungCam y NiceGirls.' }],
+  [/chroma/, { adult: true, best: 'Artístico, fotográfico y sin censura', note: 'Más suelto y con aire de foto analógica. No viene censurado. Escríbele frases largas y dile lo que no quieres en el negativo.' }],
+  [/pornworks.*pony/, { adult: true, best: 'Adultos, foto realista (base Pony)', note: 'Especializado en contenido explícito con aspecto de foto. Admite los LoRA de Pony. Recién instalado: aún sin probar aquí.' }],
+  [/pornworks/, { adult: true, best: 'Adultos, foto realista explícita', note: 'Especializado en contenido explícito con aspecto de foto (base SDXL). Recién instalado: aún sin probar aquí.' }],
   [/cyber.?realistic.*pony/, { adult: true, best: 'Adultos, foto realista', note: 'El mejor para empezar con contenido adulto: desnudo y explícito con aspecto de foto. También terror realista.' }],
   [/big.?asp/, { adult: true, best: 'Adultos, foto (experimental)', note: 'El más explícito y fotográfico, pero acierta una de cada ocho. Escribe frases, no etiquetas.' }],
   [/noob/, { adult: true, best: 'Adultos en anime, y gore', note: 'El mejor para anime explícito y para sangre o terror en anime. Entiende etiquetas de Danbooru.' }],

@@ -558,9 +558,10 @@ export function initVideo(ctx) {
   const blank = () => ({
     id: 'v' + Date.now().toString(36), ver: 0, segs: null, idea: '', lyrics: '', director: '', kind: 'historia', look: 'Cine', ratio: '16:9',
     span: 'full', custom: 60, start: 0, fade: true, auto: { kind: true, look: true }, job: null, song: null, chars: [], shots: [], final: null,
-    lips: 'auto', dance: 'auto', asked: false, trans: 'fundido', fx: '', q: 0, smooth: false, places: [], props: [], palette: '',
+    lips: 'auto', dance: 'auto', asked: false, trans: 'fundido', fx: '', q: 0, smooth: false, places: [], props: [], palette: '', motor: 'ltx',
   });
   let D = Object.assign(blank(), store.get('video', {}));
+  if (D.motor === undefined && !D.shots.length) D.motor = 'ltx';      // LTX-2.5 es el motor de partida; Wan queda como alternativa (y entra solo si LTX no está en el volumen)
   D.auto = D.auto || { kind: false, look: false };
   D = Object.assign({ lips: 'auto', dance: 'auto', asked: false, trans: 'fundido', fx: '', q: 0, smooth: false, places: [], props: [], palette: '' }, D);
   // Cada videoclip y cada podcast es un proyecto: se guarda solo y se puede volver a abrir para cambiarlo.
@@ -2121,7 +2122,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       h('button.row', { disabled: working, onclick: () => songIn.click() }, h('span', D.song ? D.song.name : 'Subir la canción',
         h('small', D.song ? `${fmtTime(D.song.duration)}${audio || D.song.uploaded ? '' : ' · hay que volver a elegirla para montar'}` : 'MP3, M4A o WAV. Sin canción sale un vídeo mudo.')), h('em', D.song ? 'Cambiar' : 'Elegir')),
       h('h3', 'Duración'),
-      seg(['full', '30', 'custom'], D.span, (v) => { D.span = v; }, (v) => ({ full: D.song ? 'Canción entera' : '30 s', 30: '30 s', custom: 'A medida' }[v])),
+      seg(D.song ? ['full', '30', 'custom'] : ['full', 'custom'], D.span === '30' && !D.song ? 'full' : D.span, (v) => { D.span = v; }, (v) => ({ full: D.song ? 'Canción entera' : '30 segundos', 30: '30 segundos', custom: 'A medida' }[v])),
       D.span === 'custom' ? h('div.row', h('span', 'Segundos'), h('input', { type: 'number', min: 5, max: 600, value: D.custom, 'aria-label': 'Segundos', oninput: (e) => { D.custom = Number(e.target.value) || 30; save(); }, onchange: paint })) : null,
       D.song && D.span !== 'full' ? h('div.row', h('span', 'Empieza en el segundo', h('small', 'Para coger el estribillo, por ejemplo')), h('input', { type: 'number', min: 0, max: Math.floor(D.song.duration), value: D.start, 'aria-label': 'Segundo de inicio', oninput: (e) => { D.start = Math.max(0, Number(e.target.value) || 0); save(); }, onchange: paint })) : null,
       h('p.note', `${fmtTime(duration())} de vídeo: ${n} planos de 5 segundos.`),
@@ -2155,7 +2156,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       !D.auto.look && /Anime|Chibi|Manga/.test(D.look) && m && !/noob|illustrious|anim|pony(?!.*realis)/i.test(m.name) ? h('p.note', 'Para los estilos de anime sale mucho mejor con NoobAI o Illustrious: cámbialo en la pantalla de Imagen.') : null,
       D.auto.look ? null : h('div.chips', { style: { margin: '0', padding: '0 0 6px' } }, LOOKS.map((l) => h('button', { class: l === D.look ? 'chip on' : 'chip', disabled: working, onclick: () => { D.look = l; save(); paint(); } }, l))),
       ltxFiles() ? [h('h3', 'Motor de vídeo'),
-        h('div.row', h('span', 'Planos que no cantan', h('small', D.motor === 'ltx' ? 'LTX-2.5: sale a 720p y con movimiento más rico. Los planos que cantan siguen con el modelo de labios.' : 'Wan 2.2: el de siempre, 480p.')), sel([['', 'Wan 2.2'], ['ltx', 'LTX-2.5 (nuevo)']], D.motor || '', (v) => { D.motor = v; })),
+        h('div.row', h('span', 'Planos que no cantan', h('small', D.motor === 'ltx' ? 'LTX-2.5: sale a 720p y con movimiento más rico. Los planos que cantan siguen con el modelo de labios.' : 'Wan 2.2: el de siempre, 480p.')), sel([['ltx', 'LTX-2.5 (recomendado)'], ['', 'Wan 2.2']], D.motor || '', (v) => { D.motor = v; })),
         D.motor === 'ltx' && ltxLibreFiles() ? h('button.row', { disabled: working, onclick: () => { store.set('ltxLibre', !store.get('ltxLibre', false)); paint(); } }, h('span', 'NSFW (contenido adulto)', h('small', 'Activado: los vídeos se ruedan con la versión sin censura de LTX, que no suaviza ni bloquea desnudos, sangre o violencia. Se queda así para todos los proyectos hasta que lo cambies.')), h('em', { style: store.get('ltxLibre', false) ? { color: 'var(--calima)', fontWeight: 700 } : null }, store.get('ltxLibre', false) ? 'ACTIVADO' : 'Desactivado')) : null,
         D.motor === 'ltx' && D.song ? h('button.row', { disabled: working, onclick: () => { D.lipsLtx = D.lipsLtx === false; save(); paint(); } }, h('span', 'Los planos que cantan, también con LTX', h('small', 'La boca sigue la voz con el propio LTX-2.5 y el plano sale a 720p como los demás. Si lo quitas, cantan con el modelo de labios de Wan, a 480p.')), h('em', D.lipsLtx !== false ? 'Sí' : 'No')) : null,
         qwenImg() ? h('div.row', h('span', 'Imagen de cada plano', h('small', 'Qwen-Image da más detalle, piel más real y escribe bien los rótulos, pero cada plano tarda casi el doble (unos 5 minutos en vez de 3, porque la gráfica va cambiando de modelo). Los retratos de referencia de los personajes se hacen siempre con Qwen-Image.')), sel([['', 'El modelo de Crear (rápido)'], ['qwen', 'Qwen-Image (máxima calidad, lento)']], D.imgMotor || '', (v) => { D.imgMotor = v || null; })) : null,

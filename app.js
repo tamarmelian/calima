@@ -552,7 +552,7 @@ function paintComposer() {
     h('div.tools',
       h('button.tool', { onclick: formatSheet }, h('b', S.ratio === 'orig' ? 'Original' : S.ratio), count > 1 ? `×${count}` : null),
       ref ? null : h('button.tool', { onclick: pickRef }, 'Referencia'),
-      h('button.tool', { onclick: poseSheet, style: S.pose ? { color: 'var(--calima)' } : null }, S.pose ? poseName().slice(0, 16) || 'Postura' : 'Postura'),
+      h('button.tool', { onclick: poseSheet, style: S.pose ? { color: 'var(--calima)' } : null }, S.pose ? 'Postura ✓' : 'Postura'),
       typeof micBtn === 'function' ? (() => { const b = micBtn(() => $('#prompt')); b.className = 'tool'; return b; })() : null,
       h('button.tool', { 'aria-pressed': S.improve ? 'true' : 'false', style: S.improve ? { color: 'var(--calima)' } : null, onclick: () => { S.improve = !S.improve; persist(); paintComposer(); toast(S.improve ? 'La IA convertirá lo que escribas en un prompt profesional.' : 'Se envía lo que escribas, solo traducido si está en español.', 4000); } }, S.improve ? 'Mejorar: sí' : 'Mejorar'),
       h('button.tool', { onclick: tuneSheet, 'aria-label': 'Modelo y ajustes' }, wf ? wf.name : (m ? `${short(m.name).replace(/[_-]?v?\d[\w.]*$/i, '').slice(0, 18)}${modelInfo(m.name)?.adult ? ' · NSFW' : ''}` : 'Elegir modelo')),
