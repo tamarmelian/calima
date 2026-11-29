@@ -1985,9 +1985,9 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
   const EDIT_GUIA = {
     quitar: 'Completely remove the masked object. Fill the area using only the background by extending surrounding textures, colors, and patterns. Preserve any elements behind the masked object, such as people or objects, ensuring they are fully visible. The result should look as if the masked object never existed. No traces, outlines, or new objects. Only continue the existing background.',
     recortar: 'Remove the background completely and place the main subject on a pure white background. Keep the subject exactly the same, with no shadows on the background.',
-    pose: 'Use Image 2 as a reference for pose, composition, and facial expression, loosely following its pose, gesture, camera angle, framing, and expression, then replace the character entirely with the character from Image 1, applying the art style, facial features, hairstyle, and outfit design of Image 1, ensuring the final image looks like the character from Image 1 inspired by the pose and expression of Image 2.',
+    pose: 'Make the person from image 1 take exactly the same body pose as the figure in image 2: same position of arms, legs, torso and head. Keep the face, hair, body, clothes and visual style of the person from image 1. Do not copy the look of the figure in image 2.',
   };
-  const EDIT_LORA = { quitar: /QIE2511_ObjectRemove/i, pose: /QIE2511_3Dpose2Chara_V/i };      // recortar va mejor sin LoRA: el de extracción no despega a las personas del fondo
+  const EDIT_LORA = { quitar: /QIE2511_ObjectRemove/i };      // la pose también va sin LoRA: el de poses convierte las fotos en dibujo y no copia la postura      // recortar va mejor sin LoRA: el de extracción no despega a las personas del fondo
   async function editarImagen(blob, it) {
     if (!qwenFiles()) return toast('Para editar imágenes hace falta Qwen Image Edit en el volumen. Actualiza la lista de modelos en Ajustes.', 7000);
     let bmp; try { bmp = await loadBitmap(blob); } catch { return toast('No pude abrir esa imagen.'); }

@@ -1,7 +1,7 @@
 // Calima: modo cómic. Un modelo de texto del pod escribe el guion (páginas, viñetas, diálogos),
 // el modelo de imagen dibuja cada viñeta y la app monta las páginas con sus bocadillos.
-import { sizeFor, ratioOf, FAMILIES } from './data.js';
-import { $, h, toast, store, gallery, loadBitmap, makeThumb, toJpeg } from './core.js';
+import { sizeFor, ratioOf, FAMILIES, composePrompt, checkLimits } from './data.js';
+import { $, h, toast, store, gallery, loadBitmap, makeThumb, toJpeg, fitImage } from './core.js';
 import { caps, uploadRef, short, explain } from './runpod.js';
 
 const PAGE_W = 1240;
@@ -57,14 +57,14 @@ export function describePrompt(mode) {
   return `Look at the character in this image. Write ${lookRule(mode)}. Describe only what is visible. Do not mention the background, the art style or the pose. Answer with the description only.`;
 }
 
-export function outlinePrompt({ idea, pages, chars, mode, adult }) {
+export function outlinePrompt({ idea, pages, chars, mode, adult, sexo }) {
   const given = chars.filter((c) => c.name && c.look.trim()).map((c) => `- ${c.name}: ${c.look}`).join('\n');
   return `You are a professional comic book writer. Plan a ${pages}-page comic from this idea (the idea may be in Spanish):
 """${idea}"""
 ${given ? `Use these characters, keeping their names. Their descriptions may be in Spanish and may mix personality with appearance: use the personality in the story, and write their "look" yourself in English, visual only, faithful to what is said and inventing the visual details that are missing:\n${given}\nYou may add at most two more characters if the story needs them.` : 'Invent two to four main characters.'}
 Rules:
 - All characters are adults.
-- ${adult ? 'This is a comic for adults: violence, gore, nudity and adult themes are allowed when the idea asks for them.' : 'Keep it suitable for a general audience: no nudity and no sexual content.'}
+- ${adult ? `This is a comic for adults: violence, gore, nudity and adult themes are allowed when the idea asks for them.${sexo ? ' The author wants an erotic story: sexual tension and sex scenes between the adult characters are part of the plot, with a real story around them.' : ' Do not make sex the subject of the story.'}` : 'Keep it suitable for a general audience: no nudity and no sexual content.'}
 - Keep every character as the kind of being the idea says (a cat stays a cat, a demon goat stays a demon goat, a robot stays a robot). Do not turn animals or creatures into humans; describe them as that creature.
 - "look" is ${lookRule(mode)}. It must stay identical through the whole comic.
 - "summary" is one sentence in Spanish saying what happens on that page. The story needs a clear beginning, a turn and an ending on the last page.
@@ -73,22 +73,25 @@ Answer with JSON only, no extra text, in exactly this shape:
 The "pages" array must have exactly ${pages} items, each an object with a "summary".`;
 }
 
-export function pagePrompt({ script, index, panels, mode }) {
-  const cast = script.characters.map((c) => c.name).join(', ');
+export function pagePrompt({ script, index, panels, mode, adult, sexo }) {
+  const cast = script.characters.map((c) => `- ${c.name}: ${c.look}`).join('\n');
   const plan = script.pages.map((p, i) => `${i + 1}. ${p.summary}`).join('\n');
   const scene = mode === 'tags'
     ? 'a comma-separated list of short English visual tags: what each character is doing, their expression, the setting, lighting and mood. Do not describe hair or clothes (they are added automatically). No names.'
-    : 'one or two English sentences describing what is visible: who does what, expressions, setting, lighting and mood. Refer to characters by role (the woman, the old man), not by name, and do not describe hair or clothes.';
-  return `You are a professional comic book writer. Comic title: "${script.title}". Characters: ${cast}.
+    : 'one or two English sentences describing what is visible: who does what, expressions, setting, lighting and mood. Never write the names: call each character by what it IS in two or three words taken from its description (the orange cat, the silver-haired woman, the robot), and never turn an animal or creature into a person. Do not describe hair or clothes.';
+  return `You are a professional comic book writer. Comic title: "${script.title}".
+Characters (use these exact names in "who" and in dialogue):
+${cast}
 Page plan:
 ${plan}
 Write page ${index + 1} as exactly ${panels} panels that tell: "${script.pages[index].summary}"
+${adult ? `This is a comic for adults.${sexo ? ' Erotic scenes between the adult characters are allowed when the page plan asks for them.' : ''}` : 'General audience: no nudity and no sexual content.'}
 For each panel give:
 - "shot": one of "wide shot", "medium shot", "close-up", "extreme close-up", "low angle shot", "high angle shot", "over the shoulder shot". Vary them.
 - "scene": ${scene}
-- "who": array with the names of the characters visible in the panel (at most two; use [] for scenery).
+- "who": array with the exact names of the characters visible in the panel, copied from the list above (at most two; use [] for scenery).
 - "caption": a short narration box in Spanish, or "" if not needed.
-- "dialogue": array of at most two lines, each {"who":"Name","text":"line in Spanish, under 14 words"}. Use [] for silent panels.
+- "dialogue": array of at most two lines, each {"who":"exact name","text":"line in Spanish, under 14 words"}. Use [] for silent panels.
 Answer with JSON only, in exactly this shape:
 {"panels":[{"shot":"...","scene":"...","who":["Name"],"caption":"...","dialogue":[{"who":"Name","text":"..."}]}]}
 The "panels" array must have exactly ${panels} items. Each panel shows a different moment.`;
@@ -208,7 +211,7 @@ export function comicScore(m, adult, isAdult) {
 
 // ------------------------------------------------------------------------ interfaz
 export function initComic(ctx) {
-  const D = Object.assign({ idea: '', pages: 5, panels: 'auto', styleId: 'americano', chars: [], script: null, modelo: '', adulto: false }, store.get('comic', {}));
+  const D = Object.assign({ idea: '', pages: 5, panels: 'auto', styleId: 'americano', chars: [], script: null, modelo: '', adulto: false, sexo: false, consist: 'alta' }, store.get('comic', {}));
   if (!COMIC_STYLES.some((s) => s.id === D.styleId)) D.styleId = 'americano';
   const save = () => store.set('comic', D);
   const waiting = new Map();   // pid -> { res, rej } de trabajos de texto
@@ -223,6 +226,35 @@ export function initComic(ctx) {
   /** El modelo con el que se dibuja: el que elijas o, en automático, el mejor de tu volumen para cómic según sea para adultos o no. */
   const modelo = () => lista().find((m) => m.name === D.modelo) || mejor();
   const mode = () => ((FAMILIES[modelo()?.family] || FAMILIES.sdxl).mode === 'tags' ? 'tags' : 'nl');
+  // Consistencia alta: cada personaje se dibuja una vez (o se coge su imagen guardada) y todas sus viñetas las pinta Qwen Edit copiándolo de ahí.
+  const qe = () => {
+    const pick = (l, rx) => (l || []).find((n) => rx.test(n));
+    const f = { unet: pick(caps.unets, /qwen_image_edit_2511/i) || pick(caps.unets, /qwen_image_edit/i), lora: pick(caps.loras, /Qwen-Image-Edit-2511-Lightning-4steps/i), te: pick(caps.clipsSingle, /qwen_2\.5_vl_7b/i), vae: pick(caps.vaes, /qwen_image_vae/i) };
+    return Object.values(f).every(Boolean) ? f : null;
+  };
+  const alta = () => D.consist === 'alta' && !!qe();
+  const nombreDe = (script, n) => { const k = String(n || '').trim().toLowerCase(); const c = script.characters.find((x) => x.name.trim().toLowerCase() === k) || script.characters.find((x) => k && (x.name.toLowerCase().includes(k) || k.includes(x.name.toLowerCase()))); return c ? c.name : ''; };
+  function grafoRef({ files, refs, positive, w, hh, seed, prefix }) {
+    const ims = Object.fromEntries(refs.map((r, i) => [`image${i + 1}`, [`q_in${i + 1}`, 0]]));
+    const g = {
+      q_un: { class_type: 'UNETLoader', inputs: { unet_name: files.unet, weight_dtype: 'default' } },
+      q_lo: { class_type: 'LoraLoaderModelOnly', inputs: { model: ['q_un', 0], lora_name: files.lora, strength_model: 1 } },
+      q_ms: { class_type: 'ModelSamplingAuraFlow', inputs: { model: ['q_lo', 0], shift: 3.1 } },
+      q_cn: { class_type: 'CFGNorm', inputs: { model: ['q_ms', 0], strength: 1 } },
+      q_te: { class_type: 'CLIPLoader', inputs: { clip_name: files.te, type: 'qwen_image' } },
+      q_vae: { class_type: 'VAELoader', inputs: { vae_name: files.vae } },
+      q_pos: { class_type: 'TextEncodeQwenImageEditPlus', inputs: { clip: ['q_te', 0], vae: ['q_vae', 0], ...ims, prompt: positive } },
+      q_neg: { class_type: 'TextEncodeQwenImageEditPlus', inputs: { clip: ['q_te', 0], vae: ['q_vae', 0], ...ims, prompt: '' } },
+      q_posm: { class_type: 'FluxKontextMultiReferenceLatentMethod', inputs: { conditioning: ['q_pos', 0], reference_latents_method: 'index_timestep_zero' } },
+      q_negm: { class_type: 'FluxKontextMultiReferenceLatentMethod', inputs: { conditioning: ['q_neg', 0], reference_latents_method: 'index_timestep_zero' } },
+      q_lat: { class_type: 'EmptySD3LatentImage', inputs: { width: w, height: hh, batch_size: 1 } },
+      q_k: { class_type: 'KSampler', inputs: { model: ['q_cn', 0], seed, steps: 4, cfg: 1, sampler_name: 'euler', scheduler: 'simple', positive: ['q_posm', 0], negative: ['q_negm', 0], latent_image: ['q_lat', 0], denoise: 1 } },
+      q_dec: { class_type: 'VAEDecode', inputs: { samples: ['q_k', 0], vae: ['q_vae', 0] } },
+      q_sv: { class_type: 'SaveImage', inputs: { images: ['q_dec', 0], filename_prefix: prefix } },
+    };
+    refs.forEach((r, i) => { g[`q_in${i + 1}`] = { class_type: 'LoadImage', inputs: { image: r.name } }; });
+    return g;
+  }
   const estilo = () => { const st = COMIC_STYLES.find((s) => s.id === D.styleId) || COMIC_STYLES[0]; return D.adulto ? st : { ...st, neg: st.neg + ', nsfw, nude, nudity, explicit, cleavage' }; };
 
   async function ask(prompt, opts = {}) {
@@ -258,21 +290,21 @@ export function initComic(ctx) {
     if (!D.idea.trim()) return toast('Cuenta de qué va el cómic.');
     busy = 'Escribiendo la historia…'; paint();
     try {
-      const outline = await askJson(outlinePrompt({ idea: D.idea, pages: D.pages, chars: D.chars, mode: mode(), adult: D.adulto }), 1400);
+      const outline = await askJson(outlinePrompt({ idea: D.idea, pages: D.pages, chars: D.chars, mode: alta() ? 'nl' : mode(), adult: D.adulto, sexo: D.adulto && D.sexo }), 1400);
       if (!Array.isArray(outline.pages) || !outline.pages.length) throw new Error('El guion salió vacío. Prueba otra vez.');
       const uploads = new Set(D.chars.filter((c) => c.upload).map((c) => c.name.trim().toLowerCase()));
       const script = {
         title: String(outline.title || 'Cómic'),
-        characters: (outline.characters || []).map((c) => ({ name: String(c.name), look: String(c.look || ''), upload: uploads.has(String(c.name).trim().toLowerCase()) })),
+        characters: (outline.characters || []).map((c) => { const mio = D.chars.find((x) => x.name.trim().toLowerCase() === String(c.name).trim().toLowerCase()); return { name: String(c.name), look: String(c.look || ''), upload: uploads.has(String(c.name).trim().toLowerCase()), ...(mio?.pj ? { pj: mio.pj } : {}) }; }),
         pages: outline.pages.slice(0, D.pages).map((p) => ({ summary: String(typeof p === 'string' ? p : (p.summary || '')), panels: [] })),
       };
       let n = 0;
       const pagina = async (p, i) => {
         const count = D.panels === 'auto' ? AUTO_COUNTS[i % AUTO_COUNTS.length] : Number(D.panels);
-        const res = await askJson(pagePrompt({ script, index: i, panels: count, mode: mode() }), 1500);
+        const res = await askJson(pagePrompt({ script, index: i, panels: count, mode: alta() ? 'nl' : mode(), adult: D.adulto, sexo: D.adulto && D.sexo }), 1500);
         p.panels = (res.panels || []).slice(0, 6).map((x) => ({
-          shot: String(x.shot || 'medium shot'), scene: String(x.scene || ''), who: Array.isArray(x.who) ? x.who.map(String) : [],
-          caption: String(x.caption || ''), dialogue: Array.isArray(x.dialogue) ? x.dialogue.filter((d) => d && d.text).map((d) => ({ who: String(d.who || ''), text: String(d.text) })) : [],
+          shot: String(x.shot || 'medium shot'), scene: String(x.scene || ''), who: [...new Set((Array.isArray(x.who) ? x.who : []).map((n) => nombreDe(script, n)).filter(Boolean))],
+          caption: String(x.caption || ''), dialogue: Array.isArray(x.dialogue) ? x.dialogue.filter((d) => d && d.text).map((d) => ({ who: nombreDe(script, d.who) || String(d.who || ''), text: String(d.text) })) : [],
         }));
         busy = `Escribiendo el guion: página ${++n} de ${script.pages.length}`; paint();
       };
@@ -292,12 +324,31 @@ export function initComic(ctx) {
   async function draw() {
     const m = modelo();
     if (!m) return toast('No veo modelos de imagen en el volumen. Actualiza la lista en Ajustes.');
-    const st = estilo();
     const sc = D.script;
     const id = Date.now().toString(36);
-    const seed = Math.floor(Math.random() * 2 ** 40);
-    run = { id, total: 0, done: 0, images: new Map(), pending: new Map(), grafos: new Map(), title: sc.title, pages: sc.pages.length, saved: 0 };
+    run = { id, total: 0, done: 0, images: new Map(), pending: new Map(), grafos: new Map(), refs: new Map(), refPend: new Map(), seed: Math.floor(Math.random() * 2 ** 40), title: sc.title, pages: sc.pages.length, saved: 0 };
+    if (!alta()) return vinetas();
+    // Primero, una imagen de cada personaje: la suya guardada si viene de «Mis personajes», o una hoja nueva en el estilo del cómic.
+    const st = estilo(); const usados = new Set(sc.pages.flatMap((p) => p.panels.flatMap((x) => x.who)));
+    busy = 'Dibujando a los personajes para que salgan iguales en todas las viñetas…'; paint();
+    for (const c of sc.characters.filter((x) => usados.has(x.name))) {
+      if (c.pj) { try { const b = await gallery.blob(c.pj); if (b) { run.refs.set(c.name, await fitImage(b, 896, 1152)); continue; } } catch { /* se dibuja de nuevo */ } }
+      // Todo el cómic lo pinta el mismo modelo (Qwen Edit, 4 pasos): así la gráfica no pierde minutos cambiando de modelo entre viñetas.
+      const made = composePrompt({ prompt: `character reference sheet, full body, standing in a neutral pose, front view, plain light grey background, ${c.look}`, negative: '', style: st, family: 'qwen', modelName: qe().unet, quality: false, hasRef: false });
+      if (checkLimits({ positive: made.positive, negative: made.negative, hasRef: false })) continue;
+      try { const job = await ctx.jobs.submit(grafoRef({ files: qe(), refs: [], positive: made.positive, w: 896, hh: 1152, seed: run.seed + 7, prefix: `calima/comic-${id}-ref` }), { comic: { id, ref: c.name } }); run.refPend.set(job.pid, c.name); } catch (e) { toast(explain(e), 6000); }
+    }
+    if (!run.refPend.size) return vinetas();
+    paint();
+  }
+
+  /** Manda todas las viñetas. Con consistencia alta, las que llevan personajes las pinta Qwen Edit copiándolos de su imagen. */
+  async function vinetas() {
+    const m = modelo(); const st = estilo(); const sc = D.script; const id = run.id; const files = alta() ? qe() : null;
     const looks = Object.fromEntries(sc.characters.map((c) => [c.name, c]));
+    const b64 = (blob) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = rej; r.readAsDataURL(blob); });
+    const refB64 = new Map();
+    for (const [n, b] of run.refs) { try { refB64.set(n, await b64(await toJpeg(b))); } catch { /* sin esa referencia */ } }
     busy = 'Mandando las viñetas a la gráfica…'; paint();
     for (const [pi, page] of sc.pages.entries()) {
       const slots = slotsFor(page.panels.length);
@@ -306,15 +357,29 @@ export function initComic(ctx) {
         // Los nombres propios no le dicen nada al modelo de imagen: se quitan y entra el aspecto del personaje.
         const names = sc.characters.map((c) => c.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).filter(Boolean);
         const scene = names.length ? panel.scene.replace(new RegExp(`\\b(?:${names.join('|')})(?:'s)?\\b`, 'gi'), '').replace(/\s+,/g, ',').replace(/\s{2,}/g, ' ').trim() : panel.scene;
-        const text = [panel.shot, scene, ...cast.map((c) => c.look)].filter(Boolean).join(', ');
-        const [w, hh] = sizeFor(ratioOf(slots[qi].w, slots[qi].h), m.family);
-        const key = `${pi}-${qi}`;
-        const made = ctx.prepare(text, st, m, { w, h: hh, seed: seed + pi * 10 + qi, hasRef: cast.some((c) => c.upload), prefix: `calima/comic-${id}-${pi + 1}-${qi + 1}` });
-        if (made.stop) { panel.blocked = true; continue; }
+        const key = `${pi}-${qi}`; const hasRef = cast.some((c) => c.upload);
+        const seed = run.seed + pi * 10 + qi; const prefix = `calima/comic-${id}-${pi + 1}-${qi + 1}`;
+        const conRef = files ? cast.filter((c) => refB64.has(c.name)) : [];
+        let graph; let extra;
+        if (files) {
+          const [w, hh] = sizeFor(ratioOf(slots[qi].w, slots[qi].h), 'qwen');
+          const refs = conRef.map((c, i) => ({ name: `comic-${id}-r${i + 1}-${c.name.toLowerCase().replace(/[^a-z0-9]+/g, '')}.jpg`, data: refB64.get(c.name) }));
+          const quien = conRef.length === 2 ? 'The character in image 1 and the character in image 2 appear together, each keeping exactly its own face, body, colors, clothes and drawing style from its reference image. New picture, not a character sheet: ' : conRef.length === 1 ? 'The character in the reference image appears, keeping exactly the same face, body, colors, clothes and drawing style. New picture, not a character sheet: ' : '';
+          const made = composePrompt({ prompt: [panel.shot, scene, ...cast.map((c) => c.look)].filter(Boolean).join(', '), negative: '', style: st, family: 'qwen', modelName: files.unet, quality: false, hasRef });
+          if (checkLimits({ positive: made.positive, negative: made.negative, hasRef })) { panel.blocked = true; continue; }
+          graph = grafoRef({ files, refs, positive: `${quien}${made.positive}${conRef.length ? ' Full scene with its background, no plain grey backdrop.' : ''}`, w, hh, seed, prefix });
+          if (refs.length) extra = { images: refs };
+        } else {
+          const [w, hh] = sizeFor(ratioOf(slots[qi].w, slots[qi].h), m.family);
+          const made = ctx.prepare([panel.shot, scene, ...cast.map((c) => c.look)].filter(Boolean).join(', '), st, m, { w, h: hh, seed, hasRef, prefix });
+          if (made.stop) { panel.blocked = true; continue; }
+          graph = made.graph;
+        }
         delete panel.blocked;
         try {
-          const job = await ctx.jobs.submit(made.graph, { comic: { id, page: pi, panel: qi } });
-          run.pending.set(job.pid, key); run.total++; run.grafos.set(key, { graph: made.graph, meta: { comic: { id, page: pi, panel: qi } }, veces: 0 });
+          const meta = { comic: { id, page: pi, panel: qi } };
+          const job = await ctx.jobs.submit(graph, meta, null, extra);
+          run.pending.set(job.pid, key); run.total++; run.grafos.set(key, { graph, meta, extra, veces: 0 });
         } catch (e) { toast(explain(e), 6000); }
       }
     }
@@ -342,13 +407,19 @@ export function initComic(ctx) {
   }
 
   function settle(pid, blob) {
+    if (run && run.refPend.has(pid)) {
+      const n = run.refPend.get(pid); run.refPend.delete(pid);
+      if (blob) run.refs.set(n, blob);
+      if (!run.refPend.size) vinetas();
+      return;
+    }
     if (!run || !run.pending.has(pid)) return;
     const key = run.pending.get(pid);
     const g = run.grafos.get(key);
     if (!blob && g && g.veces < 1) {            // una viñeta fallida se manda otra vez antes de darla por perdida
       g.veces++;
       const r = run;
-      ctx.jobs.submit(g.graph, g.meta).then((job) => { if (run === r) { r.pending.delete(pid); r.pending.set(job.pid, key); } }).catch(() => { g.veces = 9; settle(pid, null); });
+      ctx.jobs.submit(g.graph, g.meta, null, g.extra).then((job) => { if (run === r) { r.pending.delete(pid); r.pending.set(job.pid, key); } }).catch(() => { g.veces = 9; settle(pid, null); });
       return;
     }
     run.pending.delete(pid);
@@ -366,6 +437,20 @@ export function initComic(ctx) {
       } else paint();
     };
     after();
+  }
+
+  /** Tu reparto guardado (el mismo de los vídeos): eliges a quién meter en el cómic y entra con su imagen y su aspecto. */
+  async function misPersonajes() {
+    const lista = (await gallery.all()).filter((i) => i.kind === 'personaje');
+    if (!lista.length) return toast('Aún no tienes personajes guardados. Guarda uno desde la galería con «Personaje».', 6000);
+    ctx.sheet('Mis personajes', (sh) => {
+      sh.body.append(h('p.note', 'Toca a quien quieras meter en el cómic.'),
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '10px' } }, lista.map((p) => h('button', { style: { textAlign: 'center', color: 'inherit' }, onclick: () => {
+          if (D.chars.some((c) => c.pj === p.id)) return toast('Ya está en el cómic.');
+          D.chars.push({ name: p.name || 'Personaje', look: p.look || '', pj: p.id, upload: !!p.upload }); save(); sh.close(); paint();
+          if (!String(p.look || '').trim()) toast('A este personaje le falta el aspecto escrito: descríbelo en su casilla.', 6000);
+        } }, p.thumb ? h('img', { src: URL.createObjectURL(p.thumb), alt: '', style: { width: '100%', aspectRatio: '3 / 4', objectFit: 'cover', borderRadius: '12px', display: 'block' } }) : null, h('small', { style: { display: 'block', marginTop: '4px' } }, p.name || 'Personaje')))));
+    });
   }
 
   function paint() {
@@ -386,6 +471,12 @@ export function initComic(ctx) {
       h('h3', 'Contenido'),
       h('div.seg', [[false, 'Para todos'], [true, 'Adultos (NSFW)']].map(([v, t]) => h('button', { class: v === D.adulto ? 'on' : '', disabled: working, onclick: () => { D.adulto = v; save(); paint(); } }, t))),
       h('p.note', D.adulto ? 'El guion puede llevar violencia, gore y desnudos si la historia lo pide, y se dibuja con un modelo sin censura. Los personajes sacados de una foto subida siguen sin desnudos.' : 'Sin desnudos ni contenido sexual: el guion se escribe para todos los públicos y el dibujo lo evita.'),
+      D.adulto ? h('label.row', h('span', 'Guion de temática sexual', h('small', D.sexo ? 'El guionista escribe una historia erótica entre los personajes adultos.' : 'Adulto por violencia, lenguaje o desnudos sueltos, pero el sexo no es el tema.')), h('input.sw', { type: 'checkbox', checked: D.sexo, disabled: working, onchange: (e) => { D.sexo = e.target.checked; save(); paint(); } })) : null,
+      h('h3', 'Personajes iguales en todas las viñetas'),
+      h('div.seg', [['alta', 'Alta'], ['normal', 'Normal']].map(([v, t]) => h('button', { class: v === D.consist ? 'on' : '', disabled: working, onclick: () => { D.consist = v; save(); paint(); } }, t))),
+      h('p.note', D.consist === 'alta'
+        ? (qe() ? `Lo mejor que hay en tu volumen para esto: se dibuja primero a cada personaje y luego Qwen Edit lo copia en cada viñeta, con la misma cara, el mismo cuerpo y la misma ropa. Todo el cómic lo pinta Qwen Edit, así que el modelo de abajo solo cuenta en Normal.${D.adulto ? ' Ojo: Qwen Edit es recatado; para escenas explícitas la consistencia Normal con un modelo sin censura da más libertad y menos parecido.' : ''}` : 'Falta Qwen Image Edit en el volumen (o la lista de modelos está sin actualizar): de momento se dibuja en Normal.')
+        : 'Cada viñeta se dibuja solo con la descripción escrita: más rápido, pero la cara y la ropa bailan de una viñeta a otra.'),
       h('h3', 'Modelo de imagen'),
       h('label.row', h('span', auto ? 'Automático' : 'Elegido a mano', h('small', m ? `Se dibuja con ${short(m.name)}${auto ? ': el mejor de tu volumen para este cómic' : ''}.` : 'No veo modelos de imagen: actualiza la lista en Ajustes.')),
         h('select', { disabled: working, 'aria-label': 'Modelo de imagen', onchange: (e) => { D.modelo = e.target.value; save(); paint(); } },
@@ -397,10 +488,12 @@ export function initComic(ctx) {
         h('div.row', h('input', { type: 'text', value: c.name, 'aria-label': 'Nombre', style: { maxWidth: 'none', flex: 1 }, oninput: (e) => { c.name = e.target.value; save(); } }),
           h('button.link.warn', { onclick: () => { D.chars.splice(i, 1); save(); paint(); } }, 'Quitar')),
         h('textarea.inp', { placeholder: 'Cómo es: aspecto y carácter, en español o en inglés. El guionista lo pasa a lo que entiende el modelo de imagen.', value: c.look, oninput: (e) => { c.look = e.target.value; save(); } }),
+        c.pj ? h('p.note', 'De tus personajes guardados: con consistencia Alta sale con su misma imagen en todas las viñetas.') : null,
         c.upload ? h('p.note', 'Sacado de una imagen subida: sus viñetas no llevan desnudos ni contenido sexual.') : null)),
       file,
       h('button.btn.ghost', { disabled: working, onclick: () => { D.chars.push({ name: '', look: '' }); save(); paint(); } }, 'Añadir personaje'),
       h('button.btn.ghost', { disabled: working, onclick: () => file.click() }, 'Subir imagen de un personaje'),
+      h('button.btn.ghost', { disabled: working, onclick: misPersonajes }, 'Usar uno de mis personajes guardados'),
       h('div', { style: { height: '14px' } }),
       working ? h('p.note', { style: { color: 'var(--calima)' } }, busy) : null,
       h('button.btn', { disabled: working, onclick: write }, sc ? 'Reescribir el guion' : 'Escribir el guion'),

@@ -126,7 +126,7 @@ const video = initVideo({
 });
 
 const comic = initComic({
-  app, jobs, prepare, model, styles: () => styles, icoBtn, models: () => models().usable, adult: (m) => !!modelInfo(m.name)?.adult,
+  app, jobs, prepare, model, styles: () => styles, icoBtn, models: () => models().usable, adult: (m) => !!modelInfo(m.name)?.adult, sheet: (t, b) => sheet(t, b),
   familyMode: () => (FAMILIES[model()?.family] || FAMILIES.sdxl).mode,
   view: () => view, setView: (v) => { view = v; },
   showCreate: () => showCreate(), showGallery: () => showGallery(),
@@ -581,10 +581,11 @@ async function showGallery() {
   view = 'gallery';
   const todos = (await gallery.all()).filter((i) => i.kind !== 'personaje');
   const q = galBusca.trim().toLowerCase();
-  const items = todos.filter((i) => (galFilter === 'todo' || (galFilter === 'fav' ? i.vote === 1 : (galFilter === 'video') === (i.kind === 'video')))
+  const cat = (i) => (i.kind === 'video' ? 'video' : /^comic-/.test(i.id) || i.styleName === 'Cómic' ? 'comic' : /^edit-/.test(i.id) || i.styleName === 'Editada' ? 'edit' : 'imagen');
+  const items = todos.filter((i) => (galFilter === 'todo' || (galFilter === 'fav' ? i.vote === 1 : cat(i) === galFilter))
     && (!q || [i.prompt, i.promptEn, i.name, i.styleName, i.model].some((t) => String(t || '').toLowerCase().includes(q))))
     .sort((a, b) => (galOrden === 'viejo' ? 1 : -1) * ((a.created || 0) - (b.created || 0)));
-  const cuenta = { todo: todos.length, imagen: todos.filter((i) => i.kind !== 'video').length, video: todos.filter((i) => i.kind === 'video').length, fav: todos.filter((i) => i.vote === 1).length };
+  const cuenta = { todo: todos.length, fav: todos.filter((i) => i.vote === 1).length }; for (const k of ['imagen', 'comic', 'edit', 'video']) cuenta[k] = todos.filter((i) => cat(i) === k).length;
   const sel = picked;
   const head = h('header.bar', icoBtn('back', 'Volver', () => { picked = null; showCreate(); }),
     h('h1', sel ? `${sel.size} elegidas` : 'Galería'),
@@ -598,7 +599,7 @@ async function showGallery() {
   const chosen = () => items.filter((i) => sel.has(i.id));
   // Lo que está en el servidor y todavía no en este dispositivo: sale solo, con su miniatura, y se abre con un toque.
   let remotos = null;
-  if (typeof video !== 'undefined' && video.servidor && galFilter !== 'imagen' && !sel && configured()) {
+  if (typeof video !== 'undefined' && video.servidor && !['imagen', 'comic', 'edit'].includes(galFilter) && !sel && configured()) {
     const cache = video.servidorCache();
     const fresco = cache && Date.now() - cache.at < 10 * 60000;
     if (!fresco && !galPide && Date.now() - galFallo > 60000) {      // una sola petición a la vez: antes se repintaba la galería en bucle mientras el servidor contestaba y no dejaba ni deslizar
@@ -622,7 +623,7 @@ async function showGallery() {
   const antes = veniaDeAqui ? app.querySelector('.scroll')?.scrollTop || 0 : 0;      // al repintar no se pierde por dónde ibas
   requestAnimationFrame(() => { const sc = app.querySelector('.scroll'); if (sc && antes) sc.scrollTop = antes; });
   app.replaceChildren(head, h('main',
-    h('div.chips', { style: { padding: '8px 16px 0', flexWrap: 'wrap', overflow: 'visible' } }, [['todo', 'Todo'], ['imagen', 'Imágenes'], ['video', 'Vídeos'], ['fav', 'Favoritas']].map(([k, t]) => h('button', { class: galFilter === k ? 'chip on' : 'chip', onclick: () => { galFilter = k; picked = null; showGallery(); } }, `${t} (${cuenta[k]})`)),
+    h('div.chips', { style: { padding: '8px 16px 0', flexWrap: 'wrap', overflow: 'visible' } }, [['todo', 'Todo'], ['imagen', 'Imágenes'], ['comic', 'Cómics'], ['edit', 'Editadas'], ['video', 'Vídeos'], ['fav', 'Favoritas']].filter(([k]) => cuenta[k] || ['todo', 'imagen', 'video'].includes(k) || galFilter === k).map(([k, t]) => h('button', { class: galFilter === k ? 'chip on' : 'chip', onclick: () => { galFilter = k; picked = null; showGallery(); } }, `${t} (${cuenta[k]})`)),
       typeof video !== 'undefined' && video.personajes ? h('button', { class: 'chip', onclick: () => video.personajes() }, 'Personajes') : null,
       h('button', { class: 'chip', onclick: () => { galOrden = galOrden === 'viejo' ? 'nuevo' : 'viejo'; showGallery(); } }, galOrden === 'viejo' ? 'Antiguas primero' : 'Recientes primero'),
       typeof video !== 'undefined' && video.stored ? h('button', { class: 'chip', onclick: () => video.stored() }, 'Traer vídeos de RunPod') : null),
