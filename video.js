@@ -409,6 +409,13 @@ export function ltxIngGraph({ files, lora, ratio }) {
     i_s: n('SaveVideo', { video: ['i_v', 0], filename_prefix: 'calima/CALIMA_TAG', format: 'mp4', codec: 'h264' }),
   };
 }
+/** Subida de calidad con LTX (LoRA Refine Details, fusión por baldosas): rehace el detalle fino de un plano ya rodado y lo deja en Full HD o 4K. Es el flujo oficial de una pasada. */
+export function ltxRefineGraph({ files, lora, salida }) {
+  const g = JSON.parse("{ \"r_te\": { \"class_type\": \"CLIPLoader\", \"inputs\": { \"clip_name\": \"gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors\", \"type\": \"ltxv\", \"device\": \"default\" } }, \"r_pos\": { \"class_type\": \"CLIPTextEncode\", \"inputs\": { \"clip\": [ \"r_te\", 0 ], \"text\": \"Sharp cinematic footage, fine skin texture, crisp detail, natural film grain, clean edges, rich contrast.\" } }, \"r_neg\": { \"class_type\": \"CLIPTextEncode\", \"inputs\": { \"clip\": [ \"r_te\", 0 ], \"text\": \"blurry, soft, smeared, low resolution, compression artifacts, oversharpened, haloing\" } }, \"r_cond\": { \"class_type\": \"LTXVConditioning\", \"inputs\": { \"positive\": [ \"r_pos\", 0 ], \"negative\": [ \"r_neg\", 0 ], \"frame_rate\": 24 } }, \"r_un\": { \"class_type\": \"UNETLoader\", \"inputs\": { \"unet_name\": \"ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors\", \"weight_dtype\": \"default\" } }, \"r_lo\": { \"class_type\": \"LTXICLoRALoaderModelOnly\", \"inputs\": { \"model\": [ \"r_un\", 0 ], \"lora_name\": \"ltx-2.5-22b-ic-lora-refine-details-1.0.safetensors\", \"strength_model\": 1 } }, \"r_vv\": { \"class_type\": \"VAELoader\", \"inputs\": { \"vae_name\": \"ltx-2.5-video-vae-bf16.safetensors\" } }, \"r_in\": { \"class_type\": \"LoadVideo\", \"inputs\": { \"file\": \"CALIMA_VID\" } }, \"r_c\": { \"class_type\": \"GetVideoComponents\", \"inputs\": { \"video\": [ \"r_in\", 0 ] } }, \"r_n\": { \"class_type\": \"ImageFromBatch\", \"inputs\": { \"image\": [ \"r_c\", 0 ], \"batch_index\": 0, \"length\": 121 } }, \"r_ts\": { \"class_type\": \"LTXVGetTilingSizes\", \"inputs\": { \"image\": [ \"r_n\", 0 ], \"width\": 1920, \"height\": 1080, \"frame_count\": 121, \"tile_size\": \"HD\", \"initial_canvas_size\": \"FullHD\", \"output_size\": \"FullHD\" } }, \"r_fit\": { \"class_type\": \"ImageScale\", \"inputs\": { \"image\": [ \"r_n\", 0 ], \"upscale_method\": \"lanczos\", \"width\": [ \"r_ts\", 4 ], \"height\": [ \"r_ts\", 5 ], \"crop\": \"disabled\" } }, \"r_lat\": { \"class_type\": \"EmptyLTXVLatentVideo\", \"inputs\": { \"width\": [ \"r_ts\", 4 ], \"height\": [ \"r_ts\", 5 ], \"length\": 121, \"batch_size\": 1 } }, \"r_gd\": { \"class_type\": \"LTXAddVideoICLoRAGuide\", \"inputs\": { \"positive\": [ \"r_cond\", 0 ], \"negative\": [ \"r_cond\", 1 ], \"vae\": [ \"r_vv\", 0 ], \"latent\": [ \"r_lat\", 0 ], \"image\": [ \"r_fit\", 0 ], \"latent_downscale_factor\": [ \"r_lo\", 1 ], \"frame_idx\": 0, \"strength\": 1, \"crop\": \"disabled\", \"use_tiled_encode\": false, \"tile_size\": 256, \"tile_overlap\": 64, \"use_streaming\": true, \"tile_frames\": [ \"r_ts\", 7 ] } }, \"r_ks\": { \"class_type\": \"KSamplerSelect\", \"inputs\": { \"sampler_name\": \"euler\" } }, \"r_sg\": { \"class_type\": \"ManualSigmas\", \"inputs\": { \"sigmas\": \"1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0\" } }, \"r_k\": { \"class_type\": \"LTXVTiledFusionSampler\", \"inputs\": { \"model\": [ \"r_lo\", 0 ], \"positive\": [ \"r_gd\", 0 ], \"negative\": [ \"r_gd\", 1 ], \"latents\": [ \"r_gd\", 2 ], \"sigmas\": [ \"r_sg\", 0 ], \"sampler\": [ \"r_ks\", 0 ], \"vae\": [ \"r_vv\", 0 ], \"seed\": 42, \"cfg\": 1, \"tile_width\": [ \"r_ts\", 2 ], \"tile_height\": [ \"r_ts\", 3 ], \"overlap_frac\": [ \"r_ts\", 6 ], \"blend_var\": 0.05, \"grid_cycle\": 1, \"tile_frames\": [ \"r_ts\", 7 ], \"canvas_device\": \"auto\" } }, \"r_dec\": { \"class_type\": \"VAEDecodeTiled\", \"inputs\": { \"samples\": [ \"r_k\", 0 ], \"vae\": [ \"r_vv\", 0 ], \"tile_size\": 512, \"overlap\": 64, \"temporal_size\": 128, \"temporal_overlap\": 32 } }, \"r_v\": { \"class_type\": \"CreateVideo\", \"inputs\": { \"images\": [ \"r_dec\", 0 ], \"audio\": [ \"r_c\", 1 ], \"fps\": 24 } }, \"r_s\": { \"class_type\": \"SaveVideo\", \"inputs\": { \"video\": [ \"r_v\", 0 ], \"filename_prefix\": \"calima/CALIMA_TAG\", \"format\": \"mp4\", \"codec\": \"h264\" } } }");
+  g.r_te.inputs.clip_name = files.te; g.r_un.inputs.unet_name = files.unet; g.r_vv.inputs.vae_name = files.vv;
+  g.r_lo.inputs.lora_name = lora; g.r_ts.inputs.output_size = salida;
+  return g;
+}
 export function animateFiles() {
   const f = { unet: pick(caps.unets, /wan_animate_2/i), lora: pick(caps.loras, /lightx2v_I2V_14B_480p_cfg_step_distill/i), te: pick(caps.clipsSingle, /umt5_xxl/i),
     vae: pick(caps.vaes, /Wan2_1_VAE_bf16/i) || pick(caps.vaes, /wan_2\.1_vae/i) };
@@ -898,6 +905,10 @@ Use one to three characters. All characters are adults.`;
   function mejoraIA() {
     if (!D.ia) return null;
     const alto = Number(D.ia);
+    if (D.iaEng === 'refine' && ltxFiles() && lora(/ic-lora-refine-details/i)) {      // el detalle lo rehace el propio LTX, por baldosas
+      const salida = alto >= 2160 ? '4K' : 'FullHD';
+      return { id: 'rf' + salida.toLowerCase(), fps: 24, wf: ltxRefineGraph({ files: ltxFiles(), lora: lora(/ic-lora-refine-details/i), salida }) };
+    }
     const [w, hh] = { '16:9': [Math.round(alto * 16 / 9 / 2) * 2, alto], '9:16': [alto, Math.round(alto * 16 / 9 / 2) * 2], '1:1': [alto, alto] }[D.ratio] || [Math.round(alto * 16 / 9 / 2) * 2, alto];
     const fin = {
       m_rl: { class_type: 'FrameInterpolationModelLoader', inputs: { model_name: 'rife_v4.26.safetensors' } },
@@ -1064,11 +1075,11 @@ Use one to three characters. All characters are adults.`;
 
   /** Videoclip entero en la gráfica: letra, idea, guion, planos y montaje. */
   async function autopilot(keep) {
-    if ((caps.server || 0) < 22) {      // la gráfica se pone al día sola: no hay que ir a Ajustes
+    if ((caps.server || 0) < 23) {      // la gráfica se pone al día sola: no hay que ir a Ajustes
       busy = 'Poniendo al día la gráfica'; paint();
       try { await loadCaps(true); } catch { /* se avisa abajo */ }
       busy = ''; paint();
-      if ((caps.server || 0) < 22) return toast('La gráfica sigue con una versión antigua. Espera un par de minutos y prueba otra vez.', 7000);
+      if ((caps.server || 0) < 23) return toast('La gráfica sigue con una versión antigua. Espera un par de minutos y prueba otra vez.', 7000);
     }
     if (!llmName()) return toast('Falta el modelo de texto en el volumen.', 6000);
     if (!D.song && !D.idea.trim() && !D.lyrics.trim()) return toast('Sube la canción o cuenta de qué va.');
@@ -1774,8 +1785,9 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       D.lyr && !D.segs?.length ? h('p.note', 'Para poner la letra hacen falta sus tiempos: dale a «Sacar la letra del audio» más arriba, o deja que la saque el director al crear el videoclip.') : null,
       fxsLtx().length ? h('div.row', h('span', 'Efecto con IA (LTX)', h('small', (fxsLtx().find((f) => f.id === D.fxIA) || {}).hint ? fxsLtx().find((f) => f.id === D.fxIA).hint + ' Cada plano se vuelve a pasar por LTX (unos 2 minutos de gráfica por plano) y sale a 540p; combínalo con «Mejora con IA» para subirlo.' : 'Retoca los planos ya rodados sin volver a generarlos: de día a noche, añadir agua, dar color, pasar a dibujo…')), sel([['', 'Ninguno'], ...fxsLtx().map((f) => [f.id, f.name])], D.fxIA || '', (v) => { D.fxIA = v; })) : null,
       fxsLtx().length && D.fxIA ? h('div.row', h('span', 'Fuerza del efecto'), sel([[0.8, 'Suave'], [1, 'Normal'], [1.2, 'Fuerte']], D.fxFuerza || 1, (v) => { D.fxFuerza = Number(v); })) : null,
-      h('div.row', h('span', 'Mejora con IA', h('small', 'Escalador Real-ESRGAN y el doble de fotogramas (32 fps) en cada plano. Añade unos 4 minutos de gráfica por plano: úsalo para la versión final, no para pruebas.')), sel([['', 'No'], ['720', 'HD 720p'], ['1080', 'Full HD 1080p']], D.ia || '', (v) => { D.ia = v; })),
-      D.ia && seedFiles() ? h('div.row', h('span', 'Motor de mejora', h('small', 'SeedVR2 restaura mirando varios fotogramas a la vez (caras y texturas más limpias, sin parpadeo). Real-ESRGAN va fotograma a fotograma.')), sel([['', 'SeedVR2 (vídeo)'], ['esrgan', 'Real-ESRGAN']], D.iaEng || '', (v) => { D.iaEng = v; })) : null,
+      h('div.row', h('span', 'Mejora con IA', h('small', 'Escalador Real-ESRGAN y el doble de fotogramas (32 fps) en cada plano. Añade unos 4 minutos de gráfica por plano: úsalo para la versión final, no para pruebas.')), sel([['', 'No'], ['720', 'HD 720p'], ['1080', 'Full HD 1080p'], ...(D.iaEng === 'refine' ? [['2160', '4K (muy lento, sin probar)']] : [])], D.ia || '', (v) => { D.ia = v; })),
+      D.ia && seedFiles() ? h('div.row', h('span', 'Motor de mejora', h('small', 'SeedVR2 restaura mirando varios fotogramas a la vez (caras y texturas más limpias, sin parpadeo). Real-ESRGAN va fotograma a fotograma.')), sel([['', 'SeedVR2 (vídeo)'], ['esrgan', 'Real-ESRGAN'], ...(ltxFiles() && lora(/ic-lora-refine-details/i) ? [['refine', 'Refine Details (LTX)']] : [])], D.iaEng || '', (v) => { D.iaEng = v; })) : null,
+      D.ia && D.iaEng === 'refine' ? h('p.note', 'Refine Details rehace el detalle fino con el propio LTX y deja el plano en Full HD a 24 fps. Es el más lento de los tres.') : null,
       D.ia ? null : h('div.row', h('span', 'Calidad', h('small', 'Escalado nítido al montar')), sel(QUAL, D.q, (v) => { D.q = Number(v); })),
       D.ia ? null : h('button.row', { disabled: working, onclick: () => { D.smooth = !D.smooth; save(); paint(); } }, h('span', 'Movimiento fluido (32 fps)', h('small', 'Calcula fotogramas intermedios. El montaje tarda bastante más.')), h('em', D.smooth ? 'Sí' : 'No')),
       D.shots.length && done ? h('p.note', 'Para cambiar transición, efecto o calidad de un videoclip ya rodado no hace falta generar nada: toca «Montar otra vez» abajo.') : null,
