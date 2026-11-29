@@ -2435,8 +2435,36 @@ def _caducado():
     return _viejo["si"]
 
 
+def _comfy_vivo():
+    """ComfyUI puede morirse (falta de memoria, un nodo que revienta): si no responde se vuelve a arrancar antes de dar el trabajo por perdido."""
+    global _proc
+    try:
+        if _proc is not None and _proc.poll() is None:
+            rq("/system_stats", timeout=4)
+            return True
+    except Exception:
+        pass
+    try:
+        if _proc is not None and _proc.poll() is None:
+            _proc.kill()
+            _proc.wait(timeout=20)
+    except Exception:
+        pass
+    try:
+        print("[calima] ComfyUI no responde: se reinicia")
+        start_comfy()
+        return True
+    except Exception as exc:
+        print("[calima] no se pudo reiniciar ComfyUI:", exc)
+        return False
+
+
 def handler(job):
+    vivo = _comfy_vivo()
     out = _handler(job)
+    if not vivo and isinstance(out, dict):        # este trabajador no levanta: que RunPod lo retire y el siguiente trabajo caiga en otro
+        out["refresh_worker"] = True
+        return out
     try:
         if isinstance(out, dict) and _caducado():
             out["refresh_worker"] = True
@@ -2460,7 +2488,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 32, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 33, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
