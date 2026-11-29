@@ -1369,6 +1369,16 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
   }
 
   /** Grafo completo de un plano: imagen fija (o la que subió el usuario) y su animación. */
+  /** Un plano suelto (paso a paso) también se rueda con LTX si es el motor elegido: antes iba siempre por Wan. */
+  function ltxManual(g, positive, seed, prefix) {
+    if (!conLtx()) return g;
+    aLtx(g);
+    for (const n of Object.values(g)) for (const [k, v] of Object.entries(n.inputs || {})) {
+      if (typeof v === 'string') n.inputs[k] = v.replace('CALIMA_IMG. CALIMA_MOV', positive).replace('calima/CALIMA_TAG', prefix);
+      if (k === 'noise_seed') n.inputs[k] = seed;
+    }
+    return g;
+  }
   function shotJob(i) {
     const s = D.shots[i];
     const files = wanFiles();
@@ -1384,7 +1394,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     if (s.own && owns.has(i)) {
       const stop = ctx.limits(motion, true);
       if (stop) return { stop };
-      input.workflow = addWan({ w_in: { class_type: 'LoadImage', inputs: { image: '' } } }, ['w_in', 0], { files, positive: motion, w, hh, seed: s.seed, prefix });
+      input.workflow = ltxManual(addWan({ w_in: { class_type: 'LoadImage', inputs: { image: '' } } }, ['w_in', 0], { files, positive: motion, w, hh, seed: s.seed, prefix }), motion, s.seed, prefix);
       input.workflow.w_in.inputs.image = owns.get(i).image;
       input.images = [owns.get(i).file];
       return { input };
@@ -1400,7 +1410,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     const g = made.graph;
     const saveImg = Object.values(g).find((n) => n.class_type === 'SaveImage');
     if (!saveImg) return { stop: 'Ese modelo de imagen no sirve para el vídeo. Elige otro.' };
-    input.workflow = addWan(g, saveImg.inputs.images, { files, positive: `${s.image}. ${motion}`, w, hh, seed: s.seed, prefix });
+    input.workflow = ltxManual(addWan(g, saveImg.inputs.images, { files, positive: `${s.image}. ${motion}`, w, hh, seed: s.seed, prefix }), `${s.image}. ${motion}`, s.seed, prefix);
     return { input };
   }
 
@@ -1876,7 +1886,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
           h('button.btn', { onclick: async () => { try { await navigator.clipboard.writeText(txt); toast('Copiado'); } catch { toast('No se pudo copiar'); } } }, 'Copiar'));
       }) }, 'Ver la ficha completa en JSON'),
       h('div', { style: { height: '14px' } }),
-      h('p.note', wanFiles() ? (m ? `Las imágenes salen de ${short(m.name)} y se animan con Wan 2.2.` : 'Elige un modelo de imagen en la pantalla de crear.') : 'Faltan los modelos de vídeo en el volumen, o la lista está sin actualizar (Ajustes, Actualizar la lista de modelos).'),
+      h('p.note', wanFiles() ? (m ? `Las imágenes salen de ${short(m.name)} y se animan con ${conLtx() ? 'LTX-2.5' : 'Wan 2.2'}.` : 'Elige un modelo de imagen en la pantalla de crear.') : 'Faltan los modelos de vídeo en el volumen, o la lista está sin actualizar (Ajustes, Actualizar la lista de modelos).'),
       busy ? h('p.note', { style: { color: 'var(--calima)' } }, busy) : null,
       h('button.btn.ghost', { disabled: working, onclick: stored }, 'Videoclips guardados en RunPod'),
       h('h3', 'Paso a paso'),
@@ -1912,7 +1922,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       h('header.bar', ctx.icoBtn('back', 'Volver', ctx.showCreate), h('h1', 'Vídeo')),
       h('main', h('div.seg', { style: { margin: '10px 16px 0' } }, tab('clip', 'Videoclip'), tab('podcast', 'Podcast')),
         h('button.btn', { style: { margin: '8px 16px 0' }, onclick: proyectos }, 'Mis proyectos: ver, descargar o editar'),
-        h('div.scroll', { id: 'videoBody', style: { flex: 1 } })));
+        h('div.scroll', { id: 'videoBody', style: { flex: 1, marginTop: '10px', borderTop: '1px solid var(--linea)', paddingTop: '6px' } })));
     paint();
   }
 
