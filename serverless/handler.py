@@ -2232,7 +2232,39 @@ def op_modelos(inp):
 OPS = {"copiar": op_copiar, "bajar": op_bajar, "voz": op_voz, "portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "nodos": op_nodos, "hoja_ref": op_hoja_ref, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra}
 
 
+_viejo = {"t": 0.0, "si": False}
+try:                                            # el código con el que nació este proceso (el archivo del volumen puede cambiar después)
+    with open(os.path.abspath(__file__), "rb") as _fh:
+        _MIO = _fh.read()
+except Exception:
+    _MIO = b""
+
+
+def _caducado():
+    """¿Hay un manejador más nuevo publicado? RunPod a veces despierta trabajadores congelados con el código antiguo: si pasa, este se retira al acabar el trabajo."""
+    if not _viejo.get("fiable") or _viejo["si"] or time.time() - _viejo["t"] < 90:
+        return _viejo["si"]
+    _viejo["t"] = time.time()
+    try:
+        with urllib.request.urlopen("https://raw.githubusercontent.com/tamarmelian/calima/main/serverless/handler.py?%d" % int(time.time()), timeout=8) as r:
+            nuevo = r.read()
+        _viejo["si"] = bool(_MIO) and len(nuevo) > 50000 and b"def handler" in nuevo and nuevo != _MIO
+    except Exception:
+        pass
+    return _viejo["si"]
+
+
 def handler(job):
+    out = _handler(job)
+    try:
+        if isinstance(out, dict) and _caducado():
+            out["refresh_worker"] = True
+    except Exception:
+        pass
+    return out
+
+
+def _handler(job):
     inp = job.get("input") or {}
     op = inp.get("op", "prompt")
     try:
@@ -2247,7 +2279,7 @@ def handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 20, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 21, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
@@ -2276,6 +2308,12 @@ def handler(job):
 
 
 if __name__ == "__main__":
+    try:                                        # solo se vigila si al nacer el código coincide con el publicado (si no, la comparación no es de fiar)
+        with urllib.request.urlopen("https://raw.githubusercontent.com/tamarmelian/calima/main/serverless/handler.py?%d" % int(time.time()), timeout=8) as _r:
+            _viejo["fiable"] = bool(_MIO) and _r.read() == _MIO
+        _viejo["t"] = time.time()
+    except Exception:
+        pass
     start_comfy()
     # El SDK de RunPod vive en el volumen (calima_sls/lib) para no reinstalarlo en cada arranque.
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
