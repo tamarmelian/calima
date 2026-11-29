@@ -1434,6 +1434,11 @@ def _p_planos(c, frm, count, total, sung, notes, antes, act=None, mem="", voc=No
         parts.append(mem)
     act = act or {}
     reglas_act, campo = "", ""
+    reglas_habla = ""
+    if _HABLA[0]:                                   # series, películas y shorts: los personajes dicen las frases del guion (LTX graba la voz con el plano)
+        campo = ',"say":"NAME: line"'
+        reglas_habla = ('- "say": the ONE line a character speaks aloud in this shot, in Spanish, under 12 words, written as NAME: line. Take the lines from the script in the director notes, '
+                        'in the same order, spreading them along the shots; use "" when nobody speaks. A shot where someone speaks must be a medium shot or close-up of that character with the face and mouth clearly visible.\n')
     if act.get("on"):
         campo = ',"act":"sing|dance|none"'
         quien = act.get("singer") or "the main character"
@@ -1470,7 +1475,7 @@ def _p_planos(c, frm, count, total, sung, notes, antes, act=None, mem="", voc=No
                  "- Vary framing between shots: wide, medium, close-up, detail. Keep places and characters consistent along the video.\n"
                  "- The story advances from shot to shot and follows the lyrics; never repeat the same picture.\n"
                  "- Name characters exactly as listed above. One simple picture per shot: no split screens, no reflections of other people, no merging bodies, no visual metaphors that need text.\n"
-                 + reglas_cam + reglas_act +
+                 + reglas_cam + reglas_act + reglas_habla +
                  "- All characters are adults.\n\n"
                  'Answer with JSON only:\n{"shots":[{"image":"...","motion":"..."' + campo + '}]}\nwith exactly %d shots.' % count)
     return "\n".join(parts)
@@ -1724,6 +1729,7 @@ def op_portada(inp):
 
 
 def op_director(inp, avisa=lambda d: None):
+    _HABLA[0] = bool(inp.get("habla"))
     """Hace un videoclip entero en la gráfica: letra, concepto, guion, planos y montaje.
 
     Guarda el avance en estado.json del proyecto: si se relanza, sigue por donde iba.
@@ -1847,7 +1853,8 @@ def op_director(inp, avisa=lambda d: None):
                 shots.append({"image": str(s.get("image") or c["idea"]), "motion": str(s.get("motion") or "slow push in"), "act": a, "cov": round(cov[k], 2), "coro": bool(sec[k]),
                               "plano": pl if pl in voc["planos"] else "", "cam": cm if cm in voc["camaras"] else "",
                               "place": next((x["id"] for x in c.get("places") or [] if x["id"].lower() == str(s.get("place") or "").strip().lower()), ""),
-                              "seed": int.from_bytes(os.urandom(5), "little"), "state": "new"})
+                              "seed": int.from_bytes(os.urandom(5), "little"), "state": "new",
+                              **({"say": re.sub(r"\s+", " ", str(s.get("say") or "")).strip()[:160]} if _HABLA[0] and str(s.get("say") or "").strip() else {})})
         tope_fin = {}
         pedidos = _pedidos_camara(inp.get("notes") or "", voc)
         libres = [x for x in shots if x["act"] != "sing"] or shots
@@ -1933,7 +1940,12 @@ def op_director(inp, avisa=lambda d: None):
             act = s.get("act") or "none"
             extra = {"sing": "the person sings the song to the camera with clear, accurate lip movements and an expressive face",
                      "dance": "the person dances to the beat of the music with energetic, rhythmic full body moves"}.get(act, "")
-            motion = ". ".join(x for x in (extra, s["motion"], voc["camaras"].get(s.get("cam") or "", ""), look_en) if x)
+            dice = ""
+            if s.get("say"):                        # la frase va entre comillas y en español: LTX la pone en boca del personaje y la graba
+                frase = re.sub(r'^[^:]{1,30}:\s*', "", s["say"]).strip(' "«»')
+                if frase:
+                    dice = 'The character in the shot speaks in Spanish with a clear natural voice and accurate lip movement, saying: "%s"' % frase.replace('"', "'")
+            motion = ". ".join(x for x in (extra, s["motion"], dice, voc["camaras"].get(s.get("cam") or "", ""), look_en) if x)
             stop = limites(s["image"] + " " + image + " " + motion, "", has_ref)
             if stop:
                 s["state"], s["note"] = "blocked", stop
@@ -2098,6 +2110,9 @@ def op_director(inp, avisa=lambda d: None):
     est["final"] = {"name": fin["name"], "size": fin["size"], "clips": fin["clips"]}
     paso("listo", "Videoclip montado")
     return {"estado": est, "final": fin, "seconds": round(time.time() - t0, 1)}
+
+
+_HABLA = [False]
 
 
 def op_estado(inp):
@@ -2505,7 +2520,42 @@ def op_modelos(inp):
     return {"files": sorted(out, key=lambda x: x["path"])}
 
 
-OPS = {"copiar": op_copiar, "bajar": op_bajar, "voz": op_voz, "portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "nodos": op_nodos, "hoja_ref": op_hoja_ref, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra, "alfa": op_alfa, "minis": op_minis, "mejora": op_mejora}
+def op_unir(inp):
+    """Une los vídeos finales de varios proyectos (capítulos de una serie, actos de una película) en uno solo, con su sonido, al tamaño del primero."""
+    items = [x for x in (inp.get("items") or []) if isinstance(x, dict) and x.get("pid")][:24]
+    srcs = [_pfile(x["pid"], _safe(x.get("name") or "final.mp4")) for x in items]
+    srcs = [p for p in srcs if os.path.isfile(p) and os.path.getsize(p) > 0]
+    if len(srcs) < 2:
+        return {"error": "invalid", "detail": {"message": "Hacen falta al menos dos partes ya montadas para unirlas."}}
+    pr = subprocess.run([_ffmpeg(), "-i", srcs[0]], capture_output=True, text=True)
+    m = re.search(r"Video:.*?(\d{3,4})x(\d{3,4})", pr.stderr or "")
+    w, h = (int(m.group(1)), int(m.group(2))) if m else (1280, 720)
+    w, h = w - w % 2, h - h % 2
+    con_audio = ["Audio:" in (subprocess.run([_ffmpeg(), "-i", p], capture_output=True, text=True).stderr or "") for p in srcs]
+    cmd = [_ffmpeg(), "-y", "-loglevel", "error"]
+    for p in srcs:
+        cmd += ["-i", p]
+    fc = []
+    for k in range(len(srcs)):
+        fc.append("[%d:v]scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,format=yuv420p[v%d]" % (k, w, h, w, h, k))
+        if con_audio[k]:
+            fc.append("[%d:a]aresample=48000,aformat=channel_layouts=stereo[a%d]" % (k, k))
+    for k in [k for k in range(len(srcs)) if not con_audio[k]]:      # una parte muda lleva silencio de su misma duración: así no descuadra el sonido de las demás
+        d = re.search(r"Duration: (\d+):(\d+):([\d.]+)", subprocess.run([_ffmpeg(), "-i", srcs[k]], capture_output=True, text=True).stderr or "")
+        dur = (int(d.group(1)) * 3600 + int(d.group(2)) * 60 + float(d.group(3))) if d else 5.0
+        fc.append("anullsrc=r=48000:cl=stereo,atrim=0:%.3f[a%d]" % (dur, k))
+    fc.append("".join("[v%d][a%d]" % (k, k) for k in range(len(srcs))) + "concat=n=%d:v=1:a=1[v][a]" % len(srcs))
+    pid = _safe(inp.get("pid") or items[0]["pid"])
+    out = _pfile(pid, _safe(inp.get("out") or "unido.mp4"))
+    cmd += ["-filter_complex", ";".join(fc), "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out + ".tmp.mp4"]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=3000)
+    if res.returncode != 0 or not os.path.isfile(out + ".tmp.mp4"):
+        return {"error": "execution", "detail": {"message": "No pude unir las partes: " + (res.stderr or "")[-300:]}}
+    os.replace(out + ".tmp.mp4", out)
+    return {"name": os.path.basename(out), "pid": pid, "size": os.path.getsize(out), "partes": len(srcs)}
+
+
+OPS = {"unir": op_unir, "copiar": op_copiar, "bajar": op_bajar, "voz": op_voz, "portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "nodos": op_nodos, "hoja_ref": op_hoja_ref, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra, "alfa": op_alfa, "minis": op_minis, "mejora": op_mejora}
 
 
 _viejo = {"t": 0.0, "si": False}
@@ -2583,7 +2633,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 34, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 35, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
