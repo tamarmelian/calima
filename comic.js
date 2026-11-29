@@ -1,7 +1,7 @@
 // Calima: modo cómic. Un modelo de texto del pod escribe el guion (páginas, viñetas, diálogos),
 // el modelo de imagen dibuja cada viñeta y la app monta las páginas con sus bocadillos.
 import { sizeFor, ratioOf, FAMILIES, composePrompt, checkLimits } from './data.js';
-import { $, h, toast, store, gallery, loadBitmap, makeThumb, toJpeg, fitImage } from './core.js';
+import { $, h, toast, store, gallery, loadBitmap, makeThumb, toJpeg, fitImage, saveFiles } from './core.js';
 import { caps, uploadRef, short, explain } from './runpod.js';
 
 const PAGE_W = 1240;
@@ -183,6 +183,32 @@ export async function composePage(page, images, { title, number, total }) {
   const num = `${number} / ${total}`;
   ctx.fillText(num, PAGE_W - MARGIN - ctx.measureText(num).width, PAGE_H - MARGIN - 26);
   return new Promise((res) => c.toBlob(res, 'image/png'));
+}
+
+/** Un PDF de páginas A4, cada una con su imagen a sangre. Sin librerías: el PDF mínimo que abre cualquier lector. */
+export async function pdfDe(blobs) {
+  const enc = new TextEncoder(); const parts = []; const offs = []; let len = 0;
+  const push = (x) => { const u = typeof x === 'string' ? enc.encode(x) : x; parts.push(u); len += u.length; };
+  const obj = (n, body) => { offs[n] = len; push(`${n} 0 obj\n${body}`); };
+  push('%PDF-1.4\n');
+  const n = blobs.length;
+  obj(1, '<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+  obj(2, `<< /Type /Pages /Count ${n} /Kids [${blobs.map((_, i) => `${3 + i * 3} 0 R`).join(' ')}] >>\nendobj\n`);
+  for (let i = 0; i < n; i++) {
+    const bmp = await loadBitmap(blobs[i]);
+    const c = h('canvas', { width: bmp.width, height: bmp.height }); const k = c.getContext('2d'); k.fillStyle = '#fff'; k.fillRect(0, 0, c.width, c.height); k.drawImage(bmp, 0, 0);
+    const jpg = new Uint8Array(await (await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.9))).arrayBuffer());
+    const W = 595; const H = Math.round(595 * bmp.height / bmp.width);
+    const cont = `q ${W} 0 0 ${H} 0 0 cm /Im0 Do Q`;
+    obj(3 + i * 3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /XObject << /Im0 ${5 + i * 3} 0 R >> >> /Contents ${4 + i * 3} 0 R >>\nendobj\n`);
+    obj(4 + i * 3, `<< /Length ${cont.length} >>\nstream\n${cont}\nendstream\nendobj\n`);
+    obj(5 + i * 3, `<< /Type /XObject /Subtype /Image /Width ${bmp.width} /Height ${bmp.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.length} >>\nstream\n`);
+    push(jpg); push('\nendstream\nendobj\n');
+  }
+  const total = 3 + n * 3; const xref = len;
+  push(`xref\n0 ${total}\n0000000000 65535 f \n` + Array.from({ length: total - 1 }, (_, i) => `${String(offs[i + 1]).padStart(10, '0')} 00000 n \n`).join(''));
+  push(`trailer\n<< /Size ${total} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  return new Blob(parts, { type: 'application/pdf' });
 }
 
 // ------------------------------------------------------------------------ estilos de cómic y elección de modelo
@@ -403,6 +429,7 @@ export function initComic(ctx) {
     };
     await gallery.put(item, blob);
     run.saved++;
+    D.ultimo = { id: run.id, title: sc.title }; save();
     ctx.autosave([item]);
   }
 
@@ -453,6 +480,18 @@ export function initComic(ctx) {
     });
   }
 
+  async function bajaPdf() {
+    const pags = (await gallery.all()).filter((i) => String(i.id).startsWith(`comic-${D.ultimo.id}-p`)).sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    if (!pags.length) return toast('No encuentro las páginas de ese cómic en la galería (¿las borraste?).', 6000);
+    toast('Montando el PDF…', 4000);
+    try {
+      const blobs = []; for (const p of pags) { const b = await gallery.blob(p.id); if (b) blobs.push(b); }
+      const pdf = await pdfDe(blobs);
+      const slug = (D.ultimo.title || 'comic').toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'comic';
+      await saveFiles([new File([pdf], `${slug}.pdf`, { type: 'application/pdf' })]);
+    } catch (e) { toast('No pude montar el PDF: ' + (e.message || ''), 7000); }
+  }
+
   function paint() {
     if (ctx.view() !== 'comic') return;
     const body = $('#comicBody');
@@ -498,6 +537,7 @@ export function initComic(ctx) {
       working ? h('p.note', { style: { color: 'var(--calima)' } }, busy) : null,
       h('button.btn', { disabled: working, onclick: write }, sc ? 'Reescribir el guion' : 'Escribir el guion'),
       sc ? h('button.btn', { disabled: working, style: { background: 'var(--calima)' }, onclick: draw }, 'Dibujar el cómic') : null,
+      D.ultimo && !working ? h('button.btn.ghost', { onclick: bajaPdf }, `Descargar «${D.ultimo.title || 'el último cómic'}» en PDF`) : null,
       sc ? [h('h3', sc.title),
         sc.characters.map((c) => h('p.note', h('b', { style: { color: 'var(--cal)' } }, c.name), ': ', c.look)),
         sc.pages.map((p, i) => h('div', null, h('div.row', h('span', `Página ${i + 1}`, h('small', p.summary)), h('em', `${p.panels.length} viñetas`)),

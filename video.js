@@ -666,13 +666,23 @@ export function initVideo(ctx) {
   // Series, películas y shorts: escriben su guion en su apartado y cada capítulo, acto o short se rueda como un proyecto del director.
   function rodarHistoria(data) {
     if (busy || running > 0 || piloting || D.job) { toast('Hay un rodaje en marcha: espera a que termine antes de empezar otro.', 6000); return null; }
-    D = Object.assign(blank(), data, { auto: { kind: false, look: false }, asked: true, lips: 'no', dance: 'no' }); audio = null; thumbs.clear(); owns.clear(); save();
+    D = Object.assign(blank(), data, { auto: { kind: false, look: false }, asked: true, lips: 'no', dance: 'no', habla: true, sonidoLtx: 'si' });      // los personajes dicen las frases del guion y el montaje conserva esa voz audio = null; thumbs.clear(); owns.clear(); save();
     mode = 'clip'; store.set('videoMode', mode); show();
     toast('Rodaje preparado con su guion, su género y sus personajes. Repásalo y dale a hacerlo entero.', 7000);
     return D.id;
   }
   const rodajeDe = (pid) => { const p = projs()[pid]; if (!p || !p.data) return null; const sh = p.data.shots || []; return { total: sh.length, hechos: sh.filter((x) => x.state === 'done').length, final: !!p.data.final }; };
-  const historias = initHistorias({ ctx, ask: (p, max) => ask(p, max, null, true), llmOk: () => !!llmName(), LOOKS, LOOK_EN, rodar: rodarHistoria, rodaje: rodajeDe, abrirRodaje: (pid) => editar(pid) });
+  /** Une los finales ya montados de varios rodajes (capítulos, actos) en un solo vídeo y lo trae a la galería. */
+  async function unirPartes(pids, titulo) {
+    if (busy || running > 0 || piloting) { toast('Hay un trabajo en marcha: espera a que termine.'); return false; }
+    try {
+      const out = await runJob({ op: 'unir', items: pids.map((pid) => ({ pid, name: 'final.mp4' })), pid: pids[0], out: 'unido.mp4' }, 2 * 3600000);
+      if (out.error || !out.name) throw new Error(out.detail?.message || 'La gráfica no devolvió el vídeo unido.');
+      await fetchFinal({ name: out.name, size: out.size || 2e9 }, out.pid || pids[0], { name: titulo, prompt: `Completo: ${titulo}` });
+      return true;
+    } catch (e) { toast(e.message || explain(e), 9000); return false; }
+  }
+  const historias = initHistorias({ ctx, ask: (p, max) => ask(p, max, null, true), llmOk: () => !!llmName(), LOOKS, LOOK_EN, rodar: rodarHistoria, rodaje: rodajeDe, abrirRodaje: (pid) => editar(pid), unir: unirPartes });
   function pickSong(file) {
     if (!file) return;
     const url = URL.createObjectURL(file);
@@ -1338,7 +1348,7 @@ Use one to three characters. All characters are adults.`;
       plano_ref: conLtx() ? aLtx(plantillaRef(false)) : plantillaRef(false), plano_voz_ref: D.song && D.lips !== 'no' ? plantillaRef(true) : null,
       plano_baile: D.song && D.dance !== 'no' ? plantillaBaile(false) : null, plano_baile_ref: D.song && D.dance !== 'no' ? plantillaBaile(true) : null, fade: D.fade ? 0.6 : 0,
       kinds: KINDS, looks: LOOK_EN, llm: llmGraph({ llm: llmName(), prompt: 'x', maxLength: 1200, seed: 1 }), plano: conLtx() ? aLtx(t.workflow) : t.workflow, motor: conLtx() ? 'LTX-2.5' : 'Wan 2.2',
-      plano_voz: D.song && D.lips !== 'no' ? plantillaVoz() : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), planos: vocab(PLANOS), camaras: vocab(CAMARAS), places: (D.places || []).filter((x) => x.look.trim() && x.id.trim()), props: (D.props || []).filter((x) => x.look.trim() && x.id.trim()), palette: D.palette || '', ...montaje(), shot: SHOT, revisar: !!D.rev, compas: !!D.beatOn && !!D.song, plano_mov: D.song && D.dance !== 'no' ? plantillaMov(false) : null, plano_mov_ref: D.song && D.dance !== 'no' ? plantillaMov(true) : null, supervisar: D.sup !== false, voces: D.voz !== false, auto_ref: D.autoRef !== false && !!qwenFiles(),
+      plano_voz: D.song && D.lips !== 'no' ? plantillaVoz() : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), planos: vocab(PLANOS), camaras: vocab(CAMARAS), places: (D.places || []).filter((x) => x.look.trim() && x.id.trim()), props: (D.props || []).filter((x) => x.look.trim() && x.id.trim()), palette: D.palette || '', ...montaje(), shot: SHOT, revisar: !!D.rev, compas: !!D.beatOn && !!D.song, plano_mov: D.song && D.dance !== 'no' ? plantillaMov(false) : null, plano_mov_ref: D.song && D.dance !== 'no' ? plantillaMov(true) : null, supervisar: D.sup !== false, voces: D.voz !== false, auto_ref: D.autoRef !== false && !!qwenFiles(), habla: !!D.habla,
     };
   }
 

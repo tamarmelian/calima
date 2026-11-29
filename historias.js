@@ -45,7 +45,7 @@ export const TIPOS = {
   },
 };
 
-export function initHistorias({ ctx, ask, llmOk, LOOKS, LOOK_EN, rodar, rodaje, abrirRodaje }) {
+export function initHistorias({ ctx, ask, llmOk, LOOKS, LOOK_EN, rodar, rodaje, abrirRodaje, unir }) {
   // Estilos visuales propios: se suman a los predeterminados y sirven también para los videoclips.
   const propios = () => store.get('looksPropios', []);
   const cargaPropios = () => { for (const p of propios()) { if (!LOOKS.includes(p.name)) LOOKS.push(p.name); LOOK_EN[p.name] = p.en; } };
@@ -228,7 +228,7 @@ Output only the script, no comments.`, 1500);
       hayEstr ? h('div', null,
         h('p.note', 'La historia en una frase'), area(H, 'logline', '', 50),
         H.tipo === 'short' ? null : h('p.note', 'El mundo y sus reglas'), H.tipo === 'short' ? null : area(H, 'mundo', '', 60),
-        h('p.note', 'Personajes (el aspecto va en inglés: es lo que lee el modelo de imagen). En el rodaje puedes cambiarlos por los de tu reparto guardado, con su imagen.'),
+        h('p.note', 'Personajes (el aspecto va en inglés: es lo que lee el modelo de imagen). En el rodaje puedes cambiarlos por los de tu reparto guardado, con su imagen. Las frases del guion las dicen ellos en el plano, con voz.'),
         ...H.personajes.map((c, k) => h('div.hpj', h('div', { style: { display: 'flex', gap: '8px' } }, h('input.inp', { type: 'text', value: c.name, placeholder: 'Nombre', style: { margin: '0', flex: 1 }, oninput: (e) => { c.name = e.target.value; guarda(); } }), h('button.link.warn', { onclick: () => { H.personajes.splice(k, 1); guarda(); repinta(); } }, 'Quitar')), area(c, 'rol', 'Quién es y qué quiere', 44), area(c, 'look', 'Aspecto en inglés: adult woman, 30s, short black hair…', 44))),
         h('button.link', { onclick: () => { H.personajes.push({ name: '', rol: '', look: '' }); guarda(); repinta(); } }, '+ Añadir personaje')) : null,
 
@@ -245,6 +245,12 @@ Output only the script, no comments.`, 1500);
             h('button.btn.ghost', { disabled: w, style: { flex: 1, margin: '4px 0 0' }, onclick: () => { if (p.guion.trim() && !confirm('¿Reescribir este guion? Se pierde el actual.')) return; guion(i); } }, p.guion ? 'Reescribir guion' : 'Escribir guion'),
             h('button.btn', { disabled: w, style: { flex: 1, margin: '4px 0 0', ...(p.guion && !r ? { background: 'var(--calima)' } : {}) }, onclick: () => aRodar(i) }, r ? 'Abrir rodaje' : 'Rodar')));
       }),
+      (() => {      // con dos o más partes ya montadas, se pueden juntar en un solo vídeo
+        const listas = H.tipo === 'short' ? [] : H.partes.filter((p) => p.pid && rodaje(p.pid)?.final).map((p) => p.pid);
+        if (listas.length < 2 || !unir) return null;
+        return h('button.btn', { disabled: w, style: { width: '100%', margin: '12px 0 0', background: 'var(--calima)' }, onclick: () => trabaja(`Uniendo ${listas.length} ${t.partes} en un solo vídeo…`, async () => { if (await unir(listas, H.titulo || t.nombre)) toast('Hecho: el vídeo completo está en la galería.', 6000); }) },
+          listas.length === H.partes.length ? `Unir ${H.tipo === 'serie' ? 'la serie' : 'la película'} entera en un vídeo` : `Unir ${listas.length === 2 ? 'los dos' : 'los ' + listas.length} ${t.partes} ya rodados en un vídeo`);
+      })(),
       hayEstr ? h('div', { style: { display: 'flex', gap: '8px', margin: '10px 0 30px' } },
         h('button.btn.ghost', { disabled: w, style: { flex: 1, margin: 0 }, onclick: async () => { for (let i = 0; i < H.partes.length; i++) if (!H.partes[i].guion.trim()) { await guion(i); if (!H.partes[i].guion.trim()) break; } } }, 'Escribir los guiones que faltan'),
         h('button.btn.ghost', { style: { flex: 1, margin: 0 }, onclick: bajaGuiones }, 'Descargar guiones')) : h('p.note', { style: { margin: '10px 0 30px' } }, `Cuando tengas la estructura, aquí salen ${t.partes === 'propuestas' ? 'las propuestas' : 'los ' + t.partes} para escribir su guion y rodarlos uno a uno.`));
