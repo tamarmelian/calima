@@ -759,6 +759,52 @@ export function initVideo(ctx) {
     await gallery.put({ id, kind: 'personaje', created: Date.now(), name: String(nombre || 'Personaje').trim().slice(0, 40), look: look || '', upload: !!upload, mime: 'image/jpeg', thumb: t.thumb, pw: t.w, ph: t.h }, await toJpeg(blob)); pjCarga();
     return id;
   }
+  /** Otro ángulo del mismo personaje (Qwen Edit con su LoRA de ángulos): para tenerlo de perfil, de cerca, de cuerpo entero o visto desde arriba sin que cambie de cara ni de ropa. */
+  // El LoRA de ángulos solo entiende su propio formato («<sks> vista altura distancia»); sin él se pide con una frase normal.
+  const ANGULOS = [['izq', 'Girado a la izquierda', 'Rotate the camera 45 degrees to the left.', 'front-left quarter view eye-level shot medium shot'],
+    ['der', 'Girado a la derecha', 'Rotate the camera 45 degrees to the right.', 'front-right quarter view eye-level shot medium shot'],
+    ['perfil', 'De perfil', 'Show the person in side profile.', 'left side view eye-level shot medium shot'],
+    ['espalda', 'De espaldas', 'Show the person from behind.', 'back view eye-level shot medium shot'],
+    ['cerca', 'Primer plano', 'Turn the camera to a close-up.', 'front view eye-level shot close-up'],
+    ['lejos', 'Cuerpo entero', 'Turn the camera to a wide-angle lens showing the full body from head to toe.', 'front view eye-level shot wide shot'],
+    ['cenital', 'Visto desde arriba', 'Turn the camera to a top-down view, looking straight down from above.', 'front view high-angle shot wide shot']];
+  async function pjAngulo(p, ang) {
+    const q = qwenFiles();
+    if (!q) { toast('Falta Qwen Image Edit en el volumen. Actualiza la lista de modelos en Ajustes.', 7000); return false; }
+    const blob = await gallery.blob(p.id);
+    if (!blob) { toast('No encuentro la imagen de ese personaje.'); return false; }
+    toast(`Sacando a ${p.name} «${ang[1].toLowerCase()}»: un minuto o dos…`, 8000);
+    try {
+      const alto = ang[0] === 'lejos';
+      const [qw, qh] = alto ? [704, 1248] : [928, 928];
+      const up = await uploadRef(await fitImage(blob, 1024, 1024), `ang-${Date.now().toString(36)}.jpg`);
+      const la = lora(/multiple-angles/i);
+      const g = {
+        q_un: { class_type: 'UNETLoader', inputs: { unet_name: q.unet, weight_dtype: 'default' } },
+        q_lo: { class_type: 'LoraLoaderModelOnly', inputs: { model: ['q_un', 0], lora_name: q.lora, strength_model: 1 } },
+        ...(la ? { q_la: { class_type: 'LoraLoaderModelOnly', inputs: { model: ['q_lo', 0], lora_name: la, strength_model: 1 } } } : {}),
+        q_ms: { class_type: 'ModelSamplingAuraFlow', inputs: { model: [la ? 'q_la' : 'q_lo', 0], shift: 3.1 } },
+        q_cn: { class_type: 'CFGNorm', inputs: { model: ['q_ms', 0], strength: 1 } },
+        q_te: { class_type: 'CLIPLoader', inputs: { clip_name: q.te, type: 'qwen_image' } },
+        q_vae: { class_type: 'VAELoader', inputs: { vae_name: q.vae } },
+        q_in1: { class_type: 'LoadImage', inputs: { image: up.image } },
+        q_pos: { class_type: 'TextEncodeQwenImageEditPlus', inputs: { clip: ['q_te', 0], vae: ['q_vae', 0], image1: ['q_in1', 0], prompt: la ? '<sks> ' + ang[3] : ang[2] + ' Keep exactly the same person, face, hair, body and clothes, on the same plain background.' } },
+        q_neg: { class_type: 'TextEncodeQwenImageEditPlus', inputs: { clip: ['q_te', 0], vae: ['q_vae', 0], image1: ['q_in1', 0], prompt: '' } },
+        q_posm: { class_type: 'FluxKontextMultiReferenceLatentMethod', inputs: { conditioning: ['q_pos', 0], reference_latents_method: 'index_timestep_zero' } },
+        q_negm: { class_type: 'FluxKontextMultiReferenceLatentMethod', inputs: { conditioning: ['q_neg', 0], reference_latents_method: 'index_timestep_zero' } },
+        q_lat: { class_type: 'EmptySD3LatentImage', inputs: { width: qw, height: qh, batch_size: 1 } },
+        q_k: { class_type: 'KSampler', inputs: { model: ['q_cn', 0], seed: Math.floor(Math.random() * 2 ** 40), steps: 4, cfg: 1, sampler_name: 'euler', scheduler: 'simple', positive: ['q_posm', 0], negative: ['q_negm', 0], latent_image: ['q_lat', 0], denoise: 1 } },
+        q_dec: { class_type: 'VAEDecode', inputs: { samples: ['q_k', 0], vae: ['q_vae', 0] } },
+        q_sv: { class_type: 'SaveImage', inputs: { images: ['q_dec', 0], filename_prefix: 'calima/ang-' + Date.now().toString(36) } },
+      };
+      const out = await runJob({ op: 'prompt', workflow: g, images: [up.file] }, 15 * 60000);
+      const img = (out.images || []).find((x) => /^image\//.test(x.mime));
+      if (!img) throw new Error(out.detail?.message || 'La gráfica no devolvió la imagen.');
+      await pjNuevo(await toJpeg(b64Blob(img.data, img.mime)), `${p.name} (${ang[1].toLowerCase()})`, p.look, p.upload);
+      toast('Hecho: está en tus personajes.', 5000);
+      return true;
+    } catch (e) { toast(e.message || explain(e), 8000); return false; }
+  }
   /** Galería de personajes: verlos en grande, corregir nombre y aspecto, usarlos en el vídeo, duplicarlos o borrarlos. */
   async function pjSheet() {
     const list = (await pjAll()).sort((a, b) => (b.created || 0) - (a.created || 0));
@@ -779,6 +825,7 @@ export function initVideo(ctx) {
             h('div', { style: { display: 'flex', gap: '10px', flexWrap: 'wrap', paddingTop: '4px' } },
               h('button.link', { disabled: enUso(p), onclick: () => { if (!String(p.look || '').trim()) return toast('Escríbele antes el aspecto: sin eso el director no sabe describirlo.', 6000); sh.close(); pjUse(p); toast(`${p.name} entra en este vídeo.`); } }, enUso(p) ? 'En este vídeo' : 'Usar'),
               h('button.link', { onclick: async () => { const b = await gallery.blob(p.id); if (b) { await pjNuevo(b, p.name + ' 2', p.look, p.upload); sh.close(); pjSheet(); } } }, 'Duplicar'),
+              qwenFiles() ? h('select', { 'aria-label': 'Sacar otro ángulo', style: { maxWidth: '100%', fontSize: '13px' }, onchange: async (e) => { const a = ANGULOS.find((x) => x[0] === e.target.value); e.target.value = ''; if (a && await pjAngulo(p, a)) { sh.close(); pjSheet(); } } }, [['', 'Otro ángulo…'], ...ANGULOS].map(([v, t]) => h('option', { value: v }, t))) : null,
               h('button.link.warn', { onclick: async () => { if (!confirm(`¿Borrar a «${p.name}» de tus personajes?`)) return; await gallery.remove([p.id]); sh.close(); pjSheet(); } }, 'Borrar')))))));
     });
   }
