@@ -38,14 +38,21 @@ export function parseJson(text) {
   const s = String(text || '').replace(/```(?:json)?/gi, '');
   const a = s.indexOf('{');
   if (a < 0) throw new Error('sin JSON');
-  let depth = 0; let str = false; let esc = false;
+  const limpia = (t) => JSON.parse(t.replace(/,\s*([}\]])/g, '$1'));
+  const pila = []; let str = false; let esc = false; let ultimo = null;      // ultimo: dónde acabó el último objeto completo y qué quedaba abierto
   for (let i = a; i < s.length; i++) {
     const c = s[i];
     if (str) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') str = false; continue; }
     if (c === '"') str = true;
-    else if (c === '{') depth++;
-    else if (c === '}' && --depth === 0) return JSON.parse(s.slice(a, i + 1).replace(/,\s*([}\]])/g, '$1'));
+    else if (c === '{' || c === '[') pila.push(c);
+    else if (c === '}' || c === ']') {
+      pila.pop();
+      if (!pila.length) return limpia(s.slice(a, i + 1));
+      if (c === '}') ultimo = [i, pila.slice()];
+    }
   }
+  // El modelo se quedó sin sitio a mitad: se aprovecha hasta el último objeto entero y se cierran las llaves que faltan.
+  if (ultimo) { try { return limpia(s.slice(a, ultimo[0] + 1) + ultimo[1].reverse().map((x) => (x === '{' ? '}' : ']')).join('')); } catch { /* ni así */ } }
   throw new Error('JSON cortado');
 }
 
@@ -317,7 +324,7 @@ export function initComic(ctx) {
     if (!D.idea.trim()) return toast('Cuenta de qué va el cómic.');
     busy = 'Escribiendo la historia… Si la gráfica estaba apagada tarda de 2 a 5 minutos en arrancar y cargar el modelo de texto; luego cada página sale en medio minuto.'; paint();
     try {
-      const outline = await askJson(outlinePrompt({ idea: D.idea, pages: D.pages, chars: D.chars, mode: alta() ? 'nl' : mode(), adult: D.adulto, sexo: D.adulto && D.sexo }), 1400);
+      const outline = await askJson(outlinePrompt({ idea: D.idea, pages: D.pages, chars: D.chars, mode: alta() ? 'nl' : mode(), adult: D.adulto, sexo: D.adulto && D.sexo }), 2400);
       if (!Array.isArray(outline.pages) || !outline.pages.length) throw new Error('El guion salió vacío. Prueba otra vez.');
       const uploads = new Set(D.chars.filter((c) => c.upload).map((c) => c.name.trim().toLowerCase()));
       const script = {
@@ -328,7 +335,7 @@ export function initComic(ctx) {
       let n = 0;
       const pagina = async (p, i) => {
         const count = D.panels === 'auto' ? AUTO_COUNTS[i % AUTO_COUNTS.length] : Number(D.panels);
-        const res = await askJson(pagePrompt({ script, index: i, panels: count, mode: alta() ? 'nl' : mode(), adult: D.adulto, sexo: D.adulto && D.sexo }), 1500);
+        const res = await askJson(pagePrompt({ script, index: i, panels: count, mode: alta() ? 'nl' : mode(), adult: D.adulto, sexo: D.adulto && D.sexo }), 2400);
         p.panels = (res.panels || []).slice(0, 6).map((x) => ({
           shot: String(x.shot || 'medium shot'), scene: String(x.scene || ''), who: [...new Set((Array.isArray(x.who) ? x.who : []).map((n) => nombreDe(script, n)).filter(Boolean))],
           caption: String(x.caption || ''), dialogue: Array.isArray(x.dialogue) ? x.dialogue.filter((d) => d && d.text).map((d) => ({ who: nombreDe(script, d.who) || String(d.who || ''), text: String(d.text) })) : [],
@@ -348,7 +355,7 @@ export function initComic(ctx) {
       if (!script.pages.length) throw new Error('No salieron viñetas. Prueba otra vez.');
       D.script = script; save();
       if (perdidas) toast(`${perdidas} ${perdidas === 1 ? 'página no salió' : 'páginas no salieron'} y se han quitado. Puedes reescribir el guion si las echas en falta.`, 7000);
-    } catch (e) { toast(e instanceof SyntaxError || /JSON/.test(e.message) ? 'El modelo de texto se lio con el guion. Dale otra vez.' : (e.message || explain(e)), 6000); }
+    } catch (e) { toast(e instanceof SyntaxError || /JSON/.test(e.message) ? 'El guionista devolvió el guion mal formado dos veces seguidas. Dale otra vez; si repite, baja el número de páginas o enciende el guionista grande.' : (e.message || explain(e)), 9000); }
     busy = ''; paint();
   }
 
