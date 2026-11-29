@@ -162,8 +162,9 @@ async function generate(over = {}) {
   const wf = over.wf !== undefined ? over.wf : workflow();
   const m = wf ? null : (over.model || model());
   if (!wf && !m) return toast('No hay modelos en el volumen. Pon alguno en ComfyUI/models/checkpoints.');
-  const text = (over.prompt ?? S.prompt).trim();
-  if (!text) { $('#prompt')?.focus(); return toast('Escribe qué quieres ver.'); }
+  const escrito = (over.prompt ?? S.prompt).trim();
+  if (!escrito) { $('#prompt')?.focus(); return toast('Escribe qué quieres ver.'); }
+  const text = over.prompt === undefined && poseText() ? `${escrito}. ${poseText()}` : escrito;      // la postura elegida va detrás de lo escrito
   const st = over.style || style();
   const family = wf ? null : m.family;
   const mp = wf ? {} : params(m);
@@ -250,6 +251,51 @@ const select = (list, value, onchange, label = (x) => x) => {
 const number = (value, step, onchange) => h('input', { type: 'number', inputmode: 'decimal', step, value, onchange: (e) => onchange(Number(e.target.value)) });
 const seg = (list, value, onpick, label = (x) => x) => h('div.seg', list.map((x) => h('button', { class: x === value ? 'on' : '', onclick: () => onpick(x) }, label(x))));
 
+/** Posturas y encuadres: unas cuantas de serie y las que guardes tú con tus palabras. La elegida se añade sola a lo que escribas. */
+const POSES = [
+  ['frente', 'De pie, de frente', 'standing facing the camera, relaxed posture, full body visible'],
+  ['trescuartos', 'Tres cuartos', 'three-quarter view, body turned slightly, looking at the camera'],
+  ['perfil', 'De perfil', 'side profile view, looking ahead'],
+  ['espaldas', 'De espaldas, mirando atrás', 'seen from behind, looking back over the shoulder'],
+  ['caminando', 'Caminando hacia cámara', 'walking toward the camera mid-stride, natural arm swing'],
+  ['pared', 'Apoyado en la pared', 'leaning against a wall, one foot up, relaxed'],
+  ['sentado', 'Sentado', 'sitting on a chair, leaning slightly forward, elbows on knees'],
+  ['suelo', 'Sentado en el suelo', 'sitting on the floor, legs crossed, hands resting on knees'],
+  ['tumbado', 'Tumbado boca arriba', 'lying on the back, seen from above, arms relaxed'],
+  ['lado', 'Tumbado de lado', 'lying on one side, head propped on one hand'],
+  ['rodillas', 'De rodillas', 'kneeling upright, hands resting on thighs'],
+  ['agachado', 'Agachado', 'crouching low, forearms on knees, looking up at the camera'],
+  ['cintura', 'Manos en la cintura', 'standing with hands on hips, confident stance'],
+  ['brazos', 'Brazos cruzados', 'standing with arms crossed, chin slightly raised'],
+  ['cara', 'Primer plano de cara', 'extreme close-up of the face, eyes in sharp focus'],
+  ['medio', 'Plano medio', 'medium shot from the waist up'],
+  ['entero', 'Cuerpo entero', 'full body shot, head to toe in frame'],
+  ['picado', 'Desde arriba', 'high-angle shot looking down at the subject'],
+  ['contrapicado', 'Desde abajo', 'low-angle shot looking up at the subject, imposing'],
+];
+function poseText() {
+  if (!S.pose) return '';
+  const p = POSES.find((x) => x[0] === S.pose);
+  return p ? p[2] : ((S.poses || []).find((x) => x.name === S.pose) || {}).text || '';
+}
+const poseName = () => (POSES.find((x) => x[0] === S.pose) || [])[1] || ((S.poses || []).find((x) => x.name === S.pose) || {}).name || '';
+function poseSheet() {
+  sheet('Postura y encuadre', (s) => {
+    const pick = (id) => () => { S.pose = S.pose === id ? null : id; persist(); s.redraw(); paintComposer(); };
+    const mias = S.poses || [];
+    const nom = h('input.inp', { type: 'text', placeholder: 'Nombre (por ejemplo: bailando reguetón)', 'aria-label': 'Nombre de la postura' });
+    const txt = h('textarea.inp', { placeholder: 'Descríbela con tus palabras, mejor en inglés. Se añadirá tal cual detrás de lo que escribas.', style: { minHeight: '70px' } });
+    s.body.append(
+      h('p.note', 'La que elijas se suma a tu texto al generar. Toca otra vez para quitarla.'),
+      h('div.chips', { style: { flexWrap: 'wrap', overflow: 'visible', margin: 0, padding: '4px 0 10px' } }, POSES.map(([id, name]) => h('button', { class: S.pose === id ? 'chip on' : 'chip', onclick: pick(id) }, name))),
+      h('h3', 'Las tuyas'),
+      mias.length ? h('div', mias.map((x, i) => h('div.row', h('button', { class: S.pose === x.name ? 'chip on' : 'chip', onclick: pick(x.name) }, x.name),
+        h('button.link', { onclick: () => { if (S.pose === x.name) S.pose = null; S.poses = mias.filter((_, j) => j !== i); persist(); s.redraw(); paintComposer(); } }, 'Borrar'))))
+        : h('p.note', 'Aún no has guardado ninguna. Aquí van las que uses mucho, del tipo que sea: se quedan solo en este dispositivo.'),
+      nom, txt,
+      h('button.btn', { onclick: () => { const n = nom.value.trim(); const t = txt.value.trim(); if (!n || !t) return toast('Pon nombre y descripción.'); S.poses = [...mias.filter((x) => x.name !== n), { name: n, text: t }]; S.pose = n; persist(); s.redraw(); paintComposer(); } }, 'Guardar postura'));
+  });
+}
 function formatSheet() {
   sheet('Formato', (s) => {
     const list = ref ? ['orig', ...RATIOS] : RATIOS;
@@ -296,7 +342,7 @@ function modelSheet(after) {
 
 const ARCH = { sdxl: 'sdxl', pony: 'sdxl', illustrious: 'sdxl', noob: 'sdxl', bigasp: 'sdxl', sd15: 'sd15', flux: 'flux', chroma: 'flux', qwen: 'qwen' };
 /** Por el nombre, cuando la cabecera del archivo no dice para qué modelo es: los de vídeo (LTX, Wan) y los de edición no salen entre los de imagen. */
-const archPorNombre = (n) => /wan[\d._-]|lightx2v/i.test(n) ? 'wan' : /ltx|btsmovie|xpldv/i.test(n) ? 'ltx' : /qwen.*edit|qie[-_]?\d|edit[-_]?2511/i.test(n) ? 'qwenedit' : /qwen|samsung\.safetensors/i.test(n) ? 'qwen' : /chroma/i.test(n) ? 'flux' : '';
+const archPorNombre = (n) => /wan[\d._-]|lightx2v/i.test(n) ? 'wan' : /ltx|btsmovie|xpldv/i.test(n) ? 'ltx' : /qwen.*edit|qie[-_]?\d|edit[-_]?2511/i.test(n) ? 'qwenedit' : /qwen|samsung\.safetensors|easternfemale|v?2512/i.test(n) ? 'qwen' : /chroma/i.test(n) ? 'flux' : '';
 const BASE_TXT = { pony: 'Pony', noob: 'NoobAI', illustrious: 'Illustrious', bigasp: 'bigASP', '': 'SDXL en general' };
 const loraMeta = (name) => { const i = (caps.loraInfo || {})[name] || (caps.loraInfo || {})[name.replace(/\\/g, '/')] || { arch: '', base: '', tags: [] }; return i.arch ? i : { ...i, arch: archPorNombre(name) }; };
 /** 2 = hecho para este modelo, 1 = misma arquitectura pero otra base o sin identificar, 0 = no vale. */
@@ -506,6 +552,7 @@ function paintComposer() {
     h('div.tools',
       h('button.tool', { onclick: formatSheet }, h('b', S.ratio === 'orig' ? 'Original' : S.ratio), count > 1 ? `×${count}` : null),
       ref ? null : h('button.tool', { onclick: pickRef }, 'Referencia'),
+      h('button.tool', { onclick: poseSheet, style: S.pose ? { color: 'var(--calima)' } : null }, S.pose ? poseName().slice(0, 16) || 'Postura' : 'Postura'),
       typeof micBtn === 'function' ? (() => { const b = micBtn(() => $('#prompt')); b.className = 'tool'; return b; })() : null,
       h('button.tool', { 'aria-pressed': S.improve ? 'true' : 'false', style: S.improve ? { color: 'var(--calima)' } : null, onclick: () => { S.improve = !S.improve; persist(); paintComposer(); toast(S.improve ? 'La IA convertirá lo que escribas en un prompt profesional.' : 'Se envía lo que escribas, solo traducido si está en español.', 4000); } }, S.improve ? 'Mejorar: sí' : 'Mejorar'),
       h('button.tool', { onclick: tuneSheet, 'aria-label': 'Modelo y ajustes' }, wf ? wf.name : (m ? `${short(m.name).replace(/[_-]?v?\d[\w.]*$/i, '').slice(0, 18)}${modelInfo(m.name)?.adult ? ' · NSFW' : ''}` : 'Elegir modelo')),
