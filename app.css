@@ -220,3 +220,21 @@ nav.tabs .tab:active { background: var(--ceniza); }
 #app:has(nav.tabs) header.bar .ico[aria-label="Volver"] { display: none; }
 #app:has(nav.tabs) .composer { padding-bottom: 12px; }
 #app:has(nav.tabs) .bar h1 { margin-left: 0; font-size: 20px; }
+
+/* ---------- el director a la vista */
+.vivo { margin: 12px 0; padding: 14px 14px 10px; border-radius: 16px; background: var(--picon); border: 1px solid var(--linea); }
+.vivo-h { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-size: 15px; }
+.vivo .pulso { width: 9px; height: 9px; border-radius: 50%; background: var(--calima); box-shadow: 0 0 0 0 rgba(219, 171, 96, .6); animation: pulso 1.6s ease-out infinite; flex: none; }
+@keyframes pulso { 100% { box-shadow: 0 0 0 12px rgba(219, 171, 96, 0); } }
+.vivo .paso { display: flex; gap: 12px; align-items: flex-start; padding: 7px 0; color: var(--polvo); font-size: 14px; }
+.vivo .paso > i { flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-size: 12px; border: 1px solid var(--linea); }
+.vivo .paso > div { flex: 1; min-width: 0; }
+.vivo .paso span { display: block; line-height: 24px; }
+.vivo .paso small { display: block; color: var(--polvo); font-size: 12.5px; margin-top: 1px; }
+.vivo .paso.ok > i { background: var(--tabaiba); border-color: var(--tabaiba); color: #0f1a0c; font-weight: 700; }
+.vivo .paso.ok span { color: var(--cal); }
+.vivo .paso.on > i { border-color: var(--calima); color: var(--calima); }
+.vivo .paso.on span { color: var(--cal); font-weight: 600; }
+.vivo .barra { height: 6px; border-radius: 3px; background: var(--linea); margin: 8px 0 2px; overflow: hidden; }
+.vivo .barra b { display: block; height: 100%; background: linear-gradient(90deg, #ffcd60, #ff7043); transition: width .6s; }
+.vivo.hecho .paso { padding: 4px 0; }

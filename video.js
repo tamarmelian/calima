@@ -997,6 +997,39 @@ Use one to three characters. All characters are adults.`;
     ctx.onGallery?.();
   }
 
+  /** El director a la vista: qué paso lleva, cuáles ha terminado y cuánto queda, en cristiano. */
+  const FASES = [['letra', 'Escuchar la canción y sacar la letra'], ['concepto', 'Decidir la idea, el estilo y los personajes'], ['guion', 'Escribir el guion, plano a plano'],
+    ['planos', 'Rodar los planos'], ['supervision', 'Revisar que todo cuadre'], ['montaje', 'Montar el vídeo']];
+  function directorVivo() {
+    const f = { pausa: 'planos', revision: 'supervision', listo: 'montaje' }[prog?.fase] || prog?.fase;
+    const idx = FASES.findIndex((x) => x[0] === f);
+    const pct = prog?.total ? Math.round((prog.hechos / prog.total) * 100) : 0;
+    return h('div.vivo',
+      h('div.vivo-h', h('i.pulso'), h('strong', idx < 0 ? (prog?.msg || busy || 'Arrancando la gráfica') : 'El director está trabajando')),
+      FASES.map(([k, t], i) => h('div', { class: 'paso' + (i < idx ? ' ok' : i === idx ? ' on' : '') },
+        h('i', i < idx ? '✓' : String(i + 1)),
+        h('div', h('span', t),
+          i === idx ? h('small', prog.msg + (k === 'planos' && prog.total ? ` · quedan ${estimate(prog.total - prog.hechos).split(',')[0]}` : '')) : null,
+          i === idx && k === 'planos' && prog.total ? h('div.barra', h('b', { style: { width: Math.max(3, pct) + '%' } })) : null))),
+      h('p.note', 'Trabaja sola en RunPod: puedes bloquear el móvil o cerrar la app y volver luego.'),
+      D.job ? h('button.btn.ghost', { onclick: cancel }, 'Parar') : null);
+  }
+  /** Lo que ya hay hecho en este proyecto, de un vistazo. */
+  function resumenDirector() {
+    const hechos = doneCount();
+    if (!hechos) return null;
+    const cantan = D.shots.filter((x) => x.act === 'sing').length; const bailan = D.shots.filter((x) => x.act === 'dance').length;
+    const tipo = (KINDS.find((k) => k.id === D.kind) || {}).name;
+    const lin = [
+      `${hechos} de ${D.shots.length} planos rodados${cantan ? `, ${cantan} cantando` : ''}${bailan ? `, ${bailan} bailando` : ''}`,
+      [tipo, D.look].filter(Boolean).join(' · '),
+      D.chars.length ? 'Reparto: ' + D.chars.map((c) => c.name).filter(Boolean).join(', ') : '',
+      D.final ? 'Vídeo montado y guardado en la galería' : hechos < D.shots.length ? 'Faltan planos: dale a continuar' : 'Planos listos: falta montar',
+      D.gasto ? 'Gasto real: ' + gasto(D.gasto) : '',
+    ].filter(Boolean);
+    return h('div.vivo.hecho', h('div.vivo-h', h('strong', 'Cómo va este proyecto')), lin.map((t) => h('div.paso.ok', h('i', '✓'), h('div', h('span', t)))));
+  }
+
   /** Sigue un trabajo del director hasta que acabe. Se puede cerrar la app: la gráfica sigue sola. */
   async function follow() {
     if (following || !D.job) return;
@@ -1735,13 +1768,8 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       D.span === 'custom' ? h('div.row', h('span', 'Segundos'), h('input', { type: 'number', min: 5, max: 600, value: D.custom, 'aria-label': 'Segundos', oninput: (e) => { D.custom = Number(e.target.value) || 30; save(); }, onchange: paint })) : null,
       D.song && D.span !== 'full' ? h('div.row', h('span', 'Empieza en el segundo', h('small', 'Para coger el estribillo, por ejemplo')), h('input', { type: 'number', min: 0, max: Math.floor(D.song.duration), value: D.start, 'aria-label': 'Segundo de inicio', oninput: (e) => { D.start = Math.max(0, Number(e.target.value) || 0); save(); }, onchange: paint })) : null,
       h('p.note', `${fmtTime(duration())} de vídeo: ${n} planos de 5 segundos.`),
-      piloting ? h('div.card', { style: { margin: '12px 0', padding: '14px', borderRadius: '14px', background: 'var(--picon)' } },
-        h('strong', prog?.msg || busy || 'En marcha'),
-        h('div', { style: { height: '6px', borderRadius: '3px', background: 'var(--linea)', margin: '10px 0 8px', overflow: 'hidden' } },
-          h('div', { style: { height: '100%', width: `${prog?.total ? Math.round((prog.hechos / prog.total) * 100) : 3}%`, background: 'var(--calima)', transition: 'width .6s' } })),
-        h('p.note', prog?.total ? `${prog.hechos} de ${prog.total} planos. Quedan ${estimate(prog.total - prog.hechos).split(',')[0]}.` : ''),
-        h('p.note', 'Trabaja sola en RunPod: puedes bloquear el móvil o cerrar la app y volver luego.'),
-        D.job ? h('button.btn.ghost', { onclick: cancel }, 'Parar') : null) : [
+      piloting ? directorVivo() : [
+        resumenDirector(),
         h('button.btn', { disabled: working, style: { background: 'var(--calima)', marginTop: '10px' }, onclick: () => autopilot(false) }, D.shots.length ? 'Crear otro videoclip desde cero' : 'Crear el videoclip'),
         D.shots.length && doneCount() < D.shots.length ? h('button.btn', { disabled: working, onclick: () => autopilot(true) }, `Continuar: faltan ${D.shots.length - doneCount()} planos`) : null,
         h('p.note', `La IA saca la letra, decide la idea, escribe el guion, genera los ${shotCount()} planos y lo monta con la canción: ${estimate(shotCount())}. Lo que rellenes abajo lo respeta.`),
