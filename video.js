@@ -655,7 +655,7 @@ export function initVideo(ctx) {
   const doneCount = () => D.shots.filter((s) => s.state === 'done').length;
 
   async function ask(prompt, max, image, grande) {
-    const llm = (grande && caps.clipsSingle.find((n) => /qwen3\.?5.*9b/i.test(n))) || llmName();
+    const llm = (grande && store.get('guionGrande', false) && caps.clipsSingle.find((n) => /qwen3\.?5.*9b/i.test(n))) || llmName();
     if (!llm) throw new Error('Falta el modelo de texto en el volumen (qwen3.5 en models/text_encoders).');
     const input = { op: 'prompt', workflow: llmGraph({ llm, prompt, image: image?.image, maxLength: max, seed: Math.floor(Math.random() * 2 ** 31) }) };
     if (image) input.images = [image.file];

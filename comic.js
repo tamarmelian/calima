@@ -245,8 +245,8 @@ export function initComic(ctx) {
   let ultimo = null;           // el último cómic dibujado, con sus viñetas en memoria: permite rehacer una suelta
   let busy = '';
 
-  // Para escribir guiones, el modelo de texto grande: tarda algo más y cumple mucho mejor el formato y la historia.
-  const llmName = () => caps.clipsSingle.find((n) => /qwen3\.?5.*9b/i.test(n)) || caps.clipsSingle.find((n) => /qwen3\.?5.*(4b|9b)/i.test(n)) || caps.clipsSingle.find((n) => /qwen3\.?5|gemma4/i.test(n));
+  // El guionista normal es el modelo de texto pequeño: carga rápido y no aprieta la memoria. El grande escribe mejor, pero tarda y es el que más tumba la gráfica.
+  const llmName = () => (store.get('guionGrande', false) && caps.clipsSingle.find((n) => /qwen3\.?5.*9b/i.test(n))) || caps.clipsSingle.find((n) => /qwen3\.?5.*(4b|9b)/i.test(n)) || caps.clipsSingle.find((n) => /qwen3\.?5|gemma4/i.test(n));
   const lista = () => (ctx.models ? ctx.models() : []).filter((m) => !/edit/i.test(m.name));
   const nota = (m) => comicScore(m, D.adulto, ctx.adult ? ctx.adult(m) : false);
   const mejor = () => [...lista()].sort((a, b) => nota(b) - nota(a))[0] || ctx.model();
@@ -315,7 +315,7 @@ export function initComic(ctx) {
 
   async function write() {
     if (!D.idea.trim()) return toast('Cuenta de qué va el cómic.');
-    busy = 'Escribiendo la historia…'; paint();
+    busy = 'Escribiendo la historia… Si la gráfica estaba apagada tarda de 2 a 5 minutos en arrancar y cargar el modelo de texto; luego cada página sale en medio minuto.'; paint();
     try {
       const outline = await askJson(outlinePrompt({ idea: D.idea, pages: D.pages, chars: D.chars, mode: alta() ? 'nl' : mode(), adult: D.adulto, sexo: D.adulto && D.sexo }), 1400);
       if (!Array.isArray(outline.pages) || !outline.pages.length) throw new Error('El guion salió vacío. Prueba otra vez.');
@@ -337,7 +337,11 @@ export function initComic(ctx) {
       };
       // Una página que se tuerce no tira el guion entero: se reintenta sola al final.
       const falladas = [];
-      await Promise.all(script.pages.map((p, i) => pagina(p, i).catch((e) => { if (e.fatal && !/JSON/.test(e.message || '')) falladas.push([p, i, e]); else falladas.push([p, i, e]); })));
+      // De dos en dos: así como mucho dos gráficas tienen que cargar el modelo de texto, y las demás páginas las pillan ya en caliente.
+      const cola = script.pages.map((p, i) => [p, i]);
+      const obrero = async () => { while (cola.length) { const [p, i] = cola.shift(); try { await pagina(p, i); } catch (e) { falladas.push([p, i, e]); } } };
+      busy = `Escribiendo el guion: página 0 de ${script.pages.length}`; paint();
+      await Promise.all([obrero(), obrero()]);
       for (const [p, i] of falladas) { try { await pagina(p, i); } catch { /* esa página se queda fuera */ } }
       const perdidas = script.pages.filter((p) => !p.panels.length).length;
       script.pages = script.pages.filter((p) => p.panels.length);
@@ -551,6 +555,7 @@ export function initComic(ctx) {
         h('select', { disabled: working, 'aria-label': 'Modelo de imagen', onchange: (e) => { D.modelo = e.target.value; save(); paint(); } },
           [h('option', { value: '' }, 'Automático (recomendado)'), ...[...lista()].sort((a, b) => nota(b) - nota(a)).map((x) => { const o = h('option', { value: x.name }, short(x.name) + (ctx.adult && ctx.adult(x) ? ' · NSFW' : '')); if (x.name === D.modelo) o.selected = true; return o; })])),
       m && /real|photo|porn|cyber/i.test(m.name) ? h('p.note', { style: { color: 'var(--calima)' } }, 'Ese modelo está hecho para foto realista: los personajes de dibujo y los animales le salen raros. Para cómic va mejor el automático.') : null,
+      h('label.row', h('span', 'Guionista grande', h('small', store.get('guionGrande', false) ? 'Escribe mejor, pero tarda varios minutos en cargar y aprieta la memoria de la gráfica.' : 'Apagado: el guion sale rápido con el modelo de texto pequeño. Enciéndelo si quieres historias más finas y no tienes prisa.')), h('input.sw', { type: 'checkbox', checked: store.get('guionGrande', false), disabled: working, onchange: (e) => { store.set('guionGrande', e.target.checked); paint(); } })),
       h('h3', 'Personajes'),
       D.chars.length ? null : h('p.note', 'Opcional. Si no pones ninguno, los inventa la historia.'),
       D.chars.map((c, i) => h('div', null,
