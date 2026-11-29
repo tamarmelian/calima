@@ -226,8 +226,14 @@ export function addDancer(g, src, { files, w, hh, seed, prefix, audio, style = '
 }
 
 /** Añade a un grafo la animación de una imagen: src es la salida de imagen ([nodo, 0]). */
+/** La variante sin censura de LTX-2.5 (modelo y codificador de texto), si está en el volumen. */
+export function ltxLibreFiles() {
+  const unet = pick(caps.unets, /ltx25_uncensored.*int8/i); const te = pick(caps.clipsSingle, /gemma4_12b_ltx25_uncensored/i);
+  return unet && te ? { unet, te } : null;
+}
 export function ltxFiles() {
-  const f = { unet: pick(caps.unets, /ltx-2\.5.*distilled.*int8/i), te: pick(caps.clipsSingle, /gemma4-12b.*ltx-2\.5/i), vv: pick(caps.vaes, /ltx-2\.5-video-vae-bf16/i), va: pick(caps.vaes, /ltx-2\.5-audio-vae/i) };
+  const libre = store.get('ltxLibre', false) ? ltxLibreFiles() : null;
+  const f = { unet: libre?.unet || pick(caps.unets, /ltx-2\.5.*distilled.*int8/i), te: libre?.te || pick(caps.clipsSingle, /gemma4-12b.*ltx-2\.5/i), vv: pick(caps.vaes, /ltx-2\.5-video-vae-bf16/i), va: pick(caps.vaes, /ltx-2\.5-audio-vae/i) };
   return Object.values(f).every(Boolean) ? f : null;
 }
 const LTX_SIZES = { '16:9': [1280, 704], '9:16': [704, 1280], '1:1': [960, 960] };
@@ -1809,6 +1815,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       D.auto.look ? null : h('div.chips', { style: { margin: '0', padding: '0 0 6px' } }, LOOKS.map((l) => h('button', { class: l === D.look ? 'chip on' : 'chip', disabled: working, onclick: () => { D.look = l; save(); paint(); } }, l))),
       ltxFiles() ? [h('h3', 'Motor de vídeo'),
         h('div.row', h('span', 'Planos que no cantan', h('small', D.motor === 'ltx' ? 'LTX-2.5: sale a 720p y con movimiento más rico. Los planos que cantan siguen con el modelo de labios.' : 'Wan 2.2: el de siempre, 480p.')), sel([['', 'Wan 2.2'], ['ltx', 'LTX-2.5 (nuevo)']], D.motor || '', (v) => { D.motor = v; })),
+        D.motor === 'ltx' && ltxLibreFiles() ? h('button.row', { disabled: working, onclick: () => { store.set('ltxLibre', !store.get('ltxLibre', false)); paint(); } }, h('span', 'NSFW (contenido adulto)', h('small', 'Activado: los vídeos se ruedan con la versión sin censura de LTX, que no suaviza ni bloquea desnudos, sangre o violencia. Se queda así para todos los proyectos hasta que lo cambies.')), h('em', { style: store.get('ltxLibre', false) ? { color: 'var(--calima)', fontWeight: 700 } : null }, store.get('ltxLibre', false) ? 'ACTIVADO' : 'Desactivado')) : null,
         D.motor === 'ltx' && D.song ? h('button.row', { disabled: working, onclick: () => { D.lipsLtx = D.lipsLtx === false; save(); paint(); } }, h('span', 'Los planos que cantan, también con LTX', h('small', 'La boca sigue la voz con el propio LTX-2.5 y el plano sale a 720p como los demás. Si lo quitas, cantan con el modelo de labios de Wan, a 480p.')), h('em', D.lipsLtx !== false ? 'Sí' : 'No')) : null,
         qwenImg() ? h('div.row', h('span', 'Imagen de cada plano', h('small', 'Qwen-Image da más detalle, piel más real y escribe bien los rótulos, pero cada plano tarda casi el doble (unos 5 minutos en vez de 3, porque la gráfica va cambiando de modelo). Los retratos de referencia de los personajes se hacen siempre con Qwen-Image.')), sel([['', 'El modelo de Crear (rápido)'], ['qwen', 'Qwen-Image (máxima calidad, lento)']], D.imgMotor || '', (v) => { D.imgMotor = v || null; })) : null,
         D.motor === 'ltx' && lora(/ic-lora-ingredients/i) ? h('button.row', { disabled: working, onclick: () => { D.hojaRef = D.hojaRef === false; save(); paint(); } }, h('span', 'Consistencia con hoja de referencia', h('small', 'Los personajes con imagen de referencia se pasan a LTX en una hoja (cara y cuerpo): salen con la misma cara y ropa en todos los planos que no cantan. Esos planos salen a 768×448; súbelos con «Mejora con IA».')), h('em', D.hojaRef !== false ? 'Sí' : 'No')) : null,
@@ -1886,7 +1893,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
           h('button.btn', { onclick: async () => { try { await navigator.clipboard.writeText(txt); toast('Copiado'); } catch { toast('No se pudo copiar'); } } }, 'Copiar'));
       }) }, 'Ver la ficha completa en JSON'),
       h('div', { style: { height: '14px' } }),
-      h('p.note', wanFiles() ? (m ? `Las imágenes salen de ${short(m.name)} y se animan con ${conLtx() ? 'LTX-2.5' : 'Wan 2.2'}.` : 'Elige un modelo de imagen en la pantalla de crear.') : 'Faltan los modelos de vídeo en el volumen, o la lista está sin actualizar (Ajustes, Actualizar la lista de modelos).'),
+      h('p.note', wanFiles() ? (m ? `Las imágenes salen de ${short(m.name)} y se animan con ${conLtx() ? 'LTX-2.5' + (store.get('ltxLibre', false) && ltxLibreFiles() ? ' sin censura (NSFW activado)' : '') : 'Wan 2.2'}.` : 'Elige un modelo de imagen en la pantalla de crear.') : 'Faltan los modelos de vídeo en el volumen, o la lista está sin actualizar (Ajustes, Actualizar la lista de modelos).'),
       busy ? h('p.note', { style: { color: 'var(--calima)' } }, busy) : null,
       h('button.btn.ghost', { disabled: working, onclick: stored }, 'Videoclips guardados en RunPod'),
       h('h3', 'Paso a paso'),
