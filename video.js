@@ -365,6 +365,36 @@ export const LTX_FX = [
     pos: 'CALIMA_DESC. The frame is extended beyond its original borders with a seamless, natural continuation of the same environment, same lighting, same perspective and same camera movement.',
     neg: 'borders, black bars, letterbox, frame, split screen, duplicated subject, text, watermark' },
 ];
+/** Efectos de sonido para un clip (LoRA Foley): la imagen entra congelada y LTX solo inventa el audio que le corresponde. El vídeo sale con sus mismos fotogramas y la pista nueva. */
+export function ltxFoleyGraph({ files, lora, fuerza = 0.9 }) {
+  const N = 121; const F = 24;
+  const n = (c, i) => ({ class_type: c, inputs: i });
+  return {
+    f_te: n('CLIPLoader', { clip_name: files.te, type: 'ltxv', device: 'default' }),
+    f_pos: n('CLIPTextEncode', { clip: ['f_te', 0], text: 'Synchronized sound effects, no music, no speech: CALIMA_DESC' }),
+    f_neg: n('CLIPTextEncode', { clip: ['f_te', 0], text: 'music, song, singing, speech, voice, narration, silence, distortion, hiss' }),
+    f_cond: n('LTXVConditioning', { positive: ['f_pos', 0], negative: ['f_neg', 0], frame_rate: F }),
+    f_un: n('UNETLoader', { unet_name: files.unet, weight_dtype: 'default' }),
+    f_lo: n('LoraLoaderModelOnly', { model: ['f_un', 0], lora_name: lora, strength_model: fuerza }),
+    f_vv: n('VAELoader', { vae_name: files.vv }), f_va: n('VAELoader', { vae_name: files.va }),
+    f_in: n('LoadVideo', { file: 'CALIMA_VID' }), f_c: n('GetVideoComponents', { video: ['f_in', 0] }),
+    f_n: n('ImageFromBatch', { image: ['f_c', 0], batch_index: 0, length: N }),
+    f_fit: n('ImageScale', { image: ['f_n', 0], upscale_method: 'lanczos', width: 768, height: 448, crop: 'center' }),
+    f_ve: n('VAEEncodeTiled', { pixels: ['f_fit', 0], vae: ['f_vv', 0], tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 8 }),
+    f_mk: n('SolidMask', { value: 0, width: 1024, height: 1024 }),
+    f_vm: n('SetLatentNoiseMask', { samples: ['f_ve', 0], mask: ['f_mk', 0] }),
+    f_la: n('LTXVEmptyLatentAudio', { audio_vae: ['f_va', 0], frames_number: N, frame_rate: F, batch_size: 1 }),
+    f_cat: n('LTXVConcatAVLatent', { video_latent: ['f_vm', 0], audio_latent: ['f_la', 0] }),
+    f_nz: n('RandomNoise', { noise_seed: 7 }), f_ks: n('KSamplerSelect', { sampler_name: 'euler_ancestral' }),
+    f_sg: n('ManualSigmas', { sigmas: '1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0' }),
+    f_g: n('CFGGuider', { model: ['f_lo', 0], positive: ['f_cond', 0], negative: ['f_cond', 1], cfg: 1 }),
+    f_k: n('SamplerCustomAdvanced', { noise: ['f_nz', 0], guider: ['f_g', 0], sampler: ['f_ks', 0], sigmas: ['f_sg', 0], latent_image: ['f_cat', 0] }),
+    f_sp: n('LTXVSeparateAVLatent', { av_latent: ['f_k', 0] }),
+    f_ad: n('LTXVAudioVAEDecode', { samples: ['f_sp', 1], audio_vae: ['f_va', 0] }),
+    f_v: n('CreateVideo', { images: ['f_n', 0], audio: ['f_ad', 0], fps: ['f_c', 2] }),      // a la velocidad del clip original (Wan va a 16, LTX a 24)
+    f_s: n('SaveVideo', { video: ['f_v', 0], filename_prefix: 'calima/CALIMA_TAG', format: 'mp4', codec: 'h264' }),
+  };
+}
 /** Retoque de una zona con máscara pintada (mismo LoRA que el reencuadre). El texto dice qué debe haber en lo pintado. */
 export const LTX_RETOQUE = { id: 'retoque', mask: true, pos: 'CALIMA_IMG. The edited region blends seamlessly with the rest of the scene, same lighting, same perspective, consistent across all frames.', neg: 'green screen, green patch, seams, borders, flicker, text, watermark' };
 /** Grafo de un efecto de LTX: una pasada destilada al tamaño del efecto, con el clip (CALIMA_VID) como guía. Conserva el sonido del clip. */
@@ -939,6 +969,11 @@ Use one to three characters. All characters are adults.`;
   const movLtx = () => { const m = LTX_MOV.find((x) => x.id === D.ltxMov); const file = m && lora(m.rx); return file ? { ...m, file } : null; };
   const fxsLtx = () => (ltxFiles() ? LTX_FX.filter((f) => lora(f.rx)) : []);
   /** Pasada de efecto de LTX para el montaje: cada plano entra como guía de su IC-LoRA. */
+  /** Pasada de efectos de sonido: cada plano recibe el audio que le pega (pasos, motor, viento, golpes), inventado por LTX mirando la imagen. */
+  function foleyPass() {
+    if (!D.foley || !ltxFiles() || !lora(/lora-foley/i)) return null;
+    return { id: 'fo', wf: ltxFoleyGraph({ files: ltxFiles(), lora: lora(/lora-foley/i) }) };
+  }
   function efectoLtx() {
     const fx = fxsLtx().find((f) => f.id === D.fxIA);
     if (!fx) return null;
@@ -1032,7 +1067,7 @@ Use one to three characters. All characters are adults.`;
   }
   const esCanvas = () => !D.auto.kind && D.kind === 'canvas';
   const montaje = () => ({ trans: esCanvas() ? 'fundido' : (D.trans || ''), efecto: D.fx || '', calidad: D.q || 0, fluido: !!D.smooth, vertical: D.ratio === '9:16', shot: tramo(), recorta: !!D.beat,
-    bucle: esCanvas() ? 8 : 0, letra_pos: esCanvas() ? '' : (D.lyr || ''), letra_modo: D.lyrStyle || '', norm: D.norm !== false, sonido_planos: D.sonidoLtx === 'si' || (D.sonidoLtx !== 'no' && !D.song), ia: esCanvas() ? null : [efectoLtx(), mejoraIA()].filter(Boolean) });
+    bucle: esCanvas() ? 8 : 0, letra_pos: esCanvas() ? '' : (D.lyr || ''), letra_modo: D.lyrStyle || '', norm: D.norm !== false, sonido_planos: D.sonidoLtx === 'si' || (D.sonidoLtx !== 'no' && (!D.song || !!foleyPass())), ia: esCanvas() ? null : [foleyPass(), efectoLtx(), mejoraIA()].filter(Boolean) });
 
   /** Lo que tarda y cuesta, a ojo: un plano son unos dos minutos de gráfica de 24 GB. */
   const estimate = (n) => { const min = Math.round(n * 2 + 4); return `unos ${min < 60 ? min + ' min' : (Math.round(min / 6) / 10) + ' h'} de gráfica, alrededor de ${(min * 0.0125).toFixed(2)} $`; };
@@ -1236,11 +1271,11 @@ Use one to three characters. All characters are adults.`;
 
   /** Videoclip entero en la gráfica: letra, idea, guion, planos y montaje. */
   async function autopilot(keep) {
-    if ((caps.server || 0) < 26) {      // la gráfica se pone al día sola: no hay que ir a Ajustes
+    if ((caps.server || 0) < 32) {      // la gráfica se pone al día sola: no hay que ir a Ajustes
       busy = 'Poniendo al día la gráfica'; paint();
       try { await loadCaps(true); } catch { /* se avisa abajo */ }
       busy = ''; paint();
-      if ((caps.server || 0) < 26) return toast('La gráfica sigue con una versión antigua. Espera un par de minutos y prueba otra vez.', 7000);
+      if ((caps.server || 0) < 32) return toast('La gráfica sigue con una versión antigua. Espera un par de minutos y prueba otra vez.', 7000);
     }
     if (!llmName()) return toast('Falta el modelo de texto en el volumen.', 6000);
     if (!D.song && !D.idea.trim() && !D.lyrics.trim()) return toast('Sube la canción o cuenta de qué va.');
@@ -1954,11 +1989,11 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
   let sVid = null;
   async function mejoraGo() {
     if (!sVid) return toast('Elige primero el vídeo.');
-    const modo = L.mejModo === 'refine' ? 'refine' : 'restore';
-    const lr = lora(modo === 'restore' ? /ic-lora-restore/i : /ic-lora-refine-details/i);
+    const modo = ['refine', 'foley'].includes(L.mejModo) ? L.mejModo : 'restore';
+    const lr = lora(modo === 'restore' ? /ic-lora-restore/i : modo === 'foley' ? /lora-foley/i : /ic-lora-refine-details/i);
     if (!ltxFiles() || !lr) return toast('Falta LTX o su LoRA en el volumen. Actualiza la lista de modelos en Ajustes.', 7000);
     const sello = Date.now().toString(36); const pid = 'sueltos'; const name = `mio-${sello}.mp4`;
-    const g = ltxRefineGraph({ files: ltxFiles(), lora: lr, salida: 'FullHD' });
+    const g = modo === 'foley' ? ltxFoleyGraph({ files: ltxFiles(), lora: lr }) : ltxRefineGraph({ files: ltxFiles(), lora: lr, salida: 'FullHD' });
     if (modo === 'restore') {      // lo que pide la ficha del LoRA: baldosa de 960×544, describir la escena y prohibir los defectos
       g.r_ts.inputs.tile_size = 'qHD';
       g.r_pos.inputs.text = 'CALIMA_DESC. A clean, sharp, natural colour, high-resolution modern capture of the same shot, steady exposure, no damage.';
@@ -1967,18 +2002,18 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     sBusy = 'Subiendo el vídeo'; paint();
     try {
       await putFile(sVid, name, pid, 'el vídeo');
-      sBusy = modo === 'restore' ? 'Restaurando: unos 12 minutos por cada 5 segundos de vídeo' : 'Subiendo el detalle: unos 10 minutos por cada 5 segundos de vídeo'; paint();
+      sBusy = modo === 'restore' ? 'Restaurando: unos 12 minutos por cada 5 segundos de vídeo' : modo === 'foley' ? 'Poniéndole sonido: unos 2 minutos por cada 5 segundos de vídeo' : 'Subiendo el detalle: unos 10 minutos por cada 5 segundos de vídeo'; paint();
       let out = null;
       for (let intento = 0; intento < 6 && !out?.saved; intento++) {      // si la gráfica corta el trabajo, se relanza y sigue por el trozo que tocaba
-        try { out = await runJob({ op: 'mejora', pid, name, id: modo === 'restore' ? 'rest' : 'ref', wf: g, desc: (L.mejDesc || '').trim(), trozos: 6 }, 3 * 3600000); }
+        try { out = await runJob({ op: 'mejora', pid, name, id: modo === 'restore' ? 'rest' : modo === 'foley' ? 'son' : 'ref', wf: g, desc: (L.mejDesc || '').trim(), trozos: modo === 'foley' ? 12 : 6, audio_nuevo: modo === 'foley' }, 3 * 3600000); }
         catch (e) { if (intento === 5) throw e; }
         if (out?.error && out.error !== 'ia') throw new Error(out.detail?.message || 'La gráfica devolvió un error');
         if (out?.error === 'ia' && intento >= 2) throw new Error(out.detail?.message || 'No salió');
       }
       if (!out?.saved) throw new Error('La gráfica no devolvió el vídeo.');
       sBusy = 'Trayendo el vídeo'; paint();
-      await fetchFinal({ name: out.saved, size: out.size || 2e9 }, pid, { name: (sVid.name || 'video').replace(/\.\w+$/, '') + (modo === 'restore' ? '-restaurado' : '-detalle'), prompt: (modo === 'restore' ? 'Restaurado: ' : 'Más detalle: ') + (sVid.name || 'vídeo') });
-      if (out.recortado) toast(`Hecho solo el principio (${out.segundos} s): de momento el tope es de 30 segundos por vídeo.`, 9000);
+      await fetchFinal({ name: out.saved, size: out.size || 2e9 }, pid, { name: (sVid.name || 'video').replace(/\.\w+$/, '') + (modo === 'restore' ? '-restaurado' : modo === 'foley' ? '-sonido' : '-detalle'), prompt: (modo === 'restore' ? 'Restaurado: ' : modo === 'foley' ? 'Con efectos de sonido: ' : 'Más detalle: ') + (sVid.name || 'vídeo') });
+      if (out.recortado) toast(`Hecho solo el principio (${out.segundos} s): de momento hay un tope por vídeo.`, 9000);
       runJob({ op: 'rm', pid, name }).catch(() => {});
       sVid = null;
     } catch (e) { toast(e.message || explain(e), 9000); }
@@ -2025,14 +2060,14 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       h('p.note', con ? `Se rueda con LTX-2.5${libre ? ' sin censura' : ''}, a 720p y con sonido.` : 'Se rueda con Wan 2.2 (LTX no está disponible).'),
       working ? h('div.vivo', h('div.vivo-h', h('i.pulso'), h('strong', sBusy)), h('p.note', 'Puedes dejar la app abierta en segundo plano; al acabar aparece en la galería.'))
         : h('button.btn', { style: { background: 'var(--calima)', width: '100%', margin: '10px 0 0' }, onclick: sueltoGo }, sImg ? 'Animar la imagen' : 'Crear el vídeo'),
-      con && (lora(/ic-lora-restore/i) || lora(/ic-lora-refine-details/i)) ? [
+      con && (lora(/ic-lora-restore/i) || lora(/ic-lora-refine-details/i) || lora(/lora-foley/i)) ? [
         h('h3', 'Mejorar un vídeo tuyo'),
         h('p.note', 'Para metraje viejo, grabaciones malas o vídeos pequeños: la IA lo rehace en Full HD plano a plano. Tarda (unos 12 minutos de gráfica por cada 5 segundos) y de momento hace como mucho los primeros 30 segundos.'),
         h('button.row', { disabled: working, onclick: () => vidIn.click() }, h('span', sVid ? sVid.name : 'Elegir el vídeo', h('small', sVid ? `${(sVid.size / 1e6).toFixed(1)} MB` : 'Del móvil o del ordenador.')), h('em', sVid ? 'Cambiar' : 'Elegir')),
-        h('div.seg', [['restore', 'Restaurar'], ['refine', 'Más detalle']].filter(([k]) => lora(k === 'restore' ? /ic-lora-restore/i : /ic-lora-refine-details/i)).map(([k, t]) => h('button', { class: (L.mejModo || 'restore') === k ? 'on' : '', disabled: working, onclick: () => { L.mejModo = k; saveS(); paint(); } }, t))),
-        h('p.note', (L.mejModo || 'restore') === 'restore' ? 'Restaurar: quita compresión, rayas, parpadeo y tonos sepia, y da color y nitidez. Para cine viejo, VHS o vídeos de internet.' : 'Más detalle: para vídeo que ya está limpio pero se ve blando o pequeño.'),
-        (L.mejModo || 'restore') === 'restore' ? h('textarea.inp', { placeholder: 'Describe la escena, mejor en inglés: época, sitio, luz, quién sale y de qué color son las cosas. La IA colorea y reconstruye a partir de esto.', value: L.mejDesc || '', style: { minHeight: '70px' }, disabled: working, oninput: (e) => { L.mejDesc = e.target.value; saveS(); } }) : null,
-        h('button.btn', { disabled: working || !sVid, style: { width: '100%' }, onclick: mejoraGo }, (L.mejModo || 'restore') === 'restore' ? 'Restaurar el vídeo' : 'Subirle el detalle'),
+        h('div.seg', [['restore', 'Restaurar'], ['refine', 'Más detalle'], ['foley', 'Ponerle sonido']].filter(([k]) => lora(k === 'restore' ? /ic-lora-restore/i : k === 'foley' ? /lora-foley/i : /ic-lora-refine-details/i)).map(([k, t]) => h('button', { class: (L.mejModo || 'restore') === k ? 'on' : '', disabled: working, onclick: () => { L.mejModo = k; saveS(); paint(); } }, t))),
+        h('p.note', (L.mejModo || 'restore') === 'restore' ? 'Restaurar: quita compresión, rayas, parpadeo y tonos sepia, y da color y nitidez. Para cine viejo, VHS o vídeos de internet.' : L.mejModo === 'foley' ? 'Ponerle sonido: para vídeo mudo. La IA mira la imagen y le pone efectos de sonido sincronizados, sin música ni voces. Hasta un minuto de vídeo, a unos 2 minutos de gráfica por cada 5 segundos. La imagen no se toca.' : 'Más detalle: para vídeo que ya está limpio pero se ve blando o pequeño.'),
+        (L.mejModo || 'restore') !== 'refine' ? h('textarea.inp', { placeholder: L.mejModo === 'foley' ? 'Qué se oye, mejor en inglés: «footsteps on gravel, a door slams, distant traffic». Si lo dejas vacío, la IA se guía solo por la imagen.' : 'Describe la escena, mejor en inglés: época, sitio, luz, quién sale y de qué color son las cosas. La IA colorea y reconstruye a partir de esto.', value: L.mejDesc || '', style: { minHeight: '70px' }, disabled: working, oninput: (e) => { L.mejDesc = e.target.value; saveS(); } }) : null,
+        h('button.btn', { disabled: working || !sVid, style: { width: '100%' }, onclick: mejoraGo }, (L.mejModo || 'restore') === 'restore' ? 'Restaurar el vídeo' : L.mejModo === 'foley' ? 'Ponerle sonido' : 'Subirle el detalle'),
       ] : null);
   }
 
@@ -2191,6 +2226,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       D.song ? h('button.row', { disabled: working, onclick: () => { D.norm = D.norm === false; save(); paint(); } }, h('span', 'Volumen normalizado', h('small', 'Deja la canción al nivel que piden YouTube y Spotify (-14 LUFS), sin picos.')), h('em', D.norm !== false ? 'Sí' : 'No')) : null,
       D.lyr && !D.segs?.length ? h('p.note', 'Para poner la letra hacen falta sus tiempos: dale a «Sacar la letra del audio» más arriba, o deja que la saque el director al crear el videoclip.') : null,
       ltxFiles() ? h('div.row', h('span', 'Sonido propio de los planos', h('small', 'LTX graba ambiente, pasos y voces en cada plano. Sin canción se conserva; con canción se quita, o puedes dejarlo bajito por debajo.')), sel([['', 'Automático'], ['si', 'Mantenerlo'], ['no', 'Quitarlo']], D.sonidoLtx || '', (v) => { D.sonidoLtx = v || null; })) : null,
+      ltxFiles() && lora(/lora-foley/i) ? h('button.row', { disabled: working, onclick: () => { D.foley = !D.foley; save(); paint(); } }, h('span', 'Efectos de sonido con IA', h('small', 'La IA mira cada plano y le pone su sonido: pasos, motores, viento, golpes, ambiente. Sin música ni voces. Suma unos 2 minutos de gráfica por plano y sustituye el sonido que traía el plano.')), h('em', { style: D.foley ? { color: 'var(--calima)', fontWeight: 700 } : null }, D.foley ? 'Sí' : 'No')) : null,
       fxsLtx().length ? h('div.row', h('span', 'Efecto con IA (LTX)', h('small', (fxsLtx().find((f) => f.id === D.fxIA) || {}).hint ? fxsLtx().find((f) => f.id === D.fxIA).hint + ' Cada plano se vuelve a pasar por LTX (unos 2 minutos de gráfica por plano) y sale a 540p; combínalo con «Mejora con IA» para subirlo.' : 'Retoca los planos ya rodados sin volver a generarlos: de día a noche, añadir agua, dar color, pasar a dibujo…')), sel([['', 'Ninguno'], ...fxsLtx().map((f) => [f.id, f.name])], D.fxIA || '', (v) => { D.fxIA = v; })) : null,
       fxsLtx().length && D.fxIA ? h('div.row', h('span', 'Fuerza del efecto'), sel([[0.8, 'Suave'], [1, 'Normal'], [1.2, 'Fuerte']], D.fxFuerza || 1, (v) => { D.fxFuerza = Number(v); })) : null,
       h('div.row', h('span', 'Mejora con IA', h('small', 'Escalador Real-ESRGAN y el doble de fotogramas (32 fps) en cada plano. Añade unos 4 minutos de gráfica por plano: úsalo para la versión final, no para pruebas.')), sel([['', 'No'], ['720', 'HD 720p'], ['1080', 'Full HD 1080p'], ...(D.iaEng === 'refine' ? [['2160', '4K (muy lento, sin probar)']] : [])], D.ia || '', (v) => { D.ia = v; })),
