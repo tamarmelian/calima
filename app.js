@@ -668,6 +668,7 @@ function openViewer(items, start) {
       act('thumb', 'Puntuar', voteSheet),
       act('reuse', 'Editar vídeo', (it) => { if (it.kind !== 'video') return toast('Esto es para los vídeos: abre sus planos en el editor.'); close(); video.editar(it.pid); }),
       act('ref', 'Personaje', async (it) => { if (it.kind === 'video') return toast('Para guardar un personaje hace falta una imagen, no un vídeo.'); const b = await gallery.blob(it.id); if (!b) return; const n = prompt('Nombre del personaje', 'Personaje'); if (n === null) return; await video.pjNuevo(b, n, it.promptEn || it.prompt || '', !!(it.photo ?? it.ref)); toast('Guardado en Personajes. Repasa su aspecto escrito antes de usarlo.', 6000); }),
+      act('again', 'Animar', async (it) => { if (it.kind === 'video') return toast('Ya es un vídeo. Para animar hace falta una imagen.'); const b = await gallery.blob(it.id); if (!b) return; close(); video.animar(b); }),
       act('info', 'Datos', infoSheet),
       act('trash', 'Borrar', async (it) => { if (confirm('¿Borrar esta imagen de la galería?')) { await gallery.remove([it.id]); close(); if (view === 'gallery') showGallery(); else { results = results.filter((r) => r.id !== it.id); paintStage(); } } })));
   slides.addEventListener('scroll', () => requestAnimationFrame(sync), { passive: true });

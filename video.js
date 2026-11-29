@@ -995,6 +995,18 @@ Use one to three characters. All characters are adults.`;
     const slug = (meta?.name || D.song?.name || D.idea || 'videoclip').toLowerCase().normalize('NFD').replace(/\.\w{2,4}$/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'videoclip';
     let t = { thumb: null, w: 0, h: 0 };
     if (fin.poster) { try { t = await makeThumb(b64Blob(fin.poster, 'image/jpeg'), 480); } catch { /* sin miniatura */ } }
+    if (!t.thumb) {      // sin cartel del servidor: la miniatura sale de un fotograma del propio vídeo
+      try {
+        const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.src = URL.createObjectURL(blob);
+        await new Promise((ok, ko) => { v.onloadeddata = ok; v.onerror = ko; setTimeout(ko, 8000); });
+        v.currentTime = Math.min(0.5, (v.duration || 1) / 2);
+        await new Promise((ok) => { v.onseeked = ok; setTimeout(ok, 3000); });
+        const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight; c.getContext('2d').drawImage(v, 0, 0);
+        const fb = await new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.85));
+        URL.revokeObjectURL(v.src);
+        if (fb) t = await makeThumb(fb, 480);
+      } catch { /* sin miniatura */ }
+    }
     const item = { id: `video-${pid || D.id}-${Date.now().toString(36)}`, created: Date.now(), name: `${slug}.mp4`, prompt: meta ? meta.prompt : D.idea, styleName: meta ? (meta.prompt === 'Podcast' ? 'Podcast' : 'Servidor') : D.look, mime: 'video/mp4', kind: 'video', thumb: t.thumb, pw: t.w, ph: t.h, pid: pid || D.id, bytes: blob.size };
     await gallery.put(item, blob);
     if (!pid) { D.final = { id: item.id, size: blob.size, clips: fin.clips }; save(); }
@@ -1695,6 +1707,83 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     } catch (e) { busy = ''; podProg = null; paint(); toast(e.message || explain(e), 7000); }
   }
 
+  // ------------------------------------------------------------------ vídeo suelto: de un texto, o de una imagen tuya, a un clip de 5 segundos. Sin canción ni guion.
+  let L = Object.assign({ texto: '', ratio: '16:9' }, store.get('suelto', {}));
+  let sImg = null; let sBusy = '';
+  const saveS = () => store.set('suelto', L);
+  function animar(blob) {
+    if (sImg) URL.revokeObjectURL(sImg.url);
+    sImg = { blob, url: URL.createObjectURL(blob) };
+    mode = 'suelto'; store.set('videoMode', mode); show();
+  }
+  async function sueltoGo() {
+    const text = (L.texto || '').trim();
+    const con = !!ltxFiles();
+    if (!con && !wanFiles()) return toast('Faltan los modelos de vídeo en el volumen. Actualiza la lista de modelos en Ajustes.');
+    if (!text && !sImg) return toast('Escribe qué quieres ver, o elige una imagen para animarla.');
+    const [w, hh] = (con ? LTX_SIZES : SIZES)[L.ratio] || (con ? LTX_SIZES : SIZES)['16:9'];
+    const sello = Date.now().toString(36); const seed = Math.floor(Math.random() * 2 ** 31);
+    const pid = 'sueltos'; const name = `clip-${sello}.mp4`; const prefix = `calima/suelto-${sello}`;
+    const input = { op: 'prompt', timeout: 1500, save: { pid, name } };
+    sBusy = 'Preparando'; paint();
+    try {
+      let g; let src;
+      if (sImg) {
+        const up = await uploadRef(await fitImage(sImg.blob, w, hh), `suelto-${sello}.jpg`);
+        g = { w_in: { class_type: 'LoadImage', inputs: { image: up.image } } }; src = ['w_in', 0]; input.images = [up.file];
+      } else {
+        const m = imgModel();
+        if (!m) throw new Error('Elige un modelo de imagen en la pantalla de crear.');
+        const st = { id: 'video', name: 'Vídeo', kind: 'art', tags: '{prompt}', nl: '{prompt}.', neg: 'text, watermark, logo, split screen, collage, CALIMA_NEG' };
+        const [iw, ih] = sizeFor(L.ratio, m.family);
+        const made = ctx.prepare('CALIMA_IMG', st, m, { w: iw, h: ih, seed, hasRef: false, prefix: prefix + '-img' });
+        if (made.stop) throw new Error(made.stop.message || made.stop);
+        g = made.graph;
+        const key = Object.keys(g).find((k) => g[k].class_type === 'SaveImage');
+        if (!key) throw new Error('Ese modelo de imagen no sirve para el vídeo. Elige otro.');
+        src = g[key].inputs.images; delete g[key];
+      }
+      const mov = text ? 'CALIMA_IMG' : 'The scene comes alive with natural, subtle motion; the camera slowly pushes in.';
+      if (con) addLtx(g, src, { files: ltxFiles(), positive: 'Use the provided start image as the first frame. ' + mov, w, hh, seed, prefix });
+      else addWan(g, src, { files: wanFiles(), positive: mov, w, hh, seed, prefix });
+      input.workflow = g;
+      if (text) {
+        const llm = llmName();
+        if (llm) input.texto = { es: text, neg: '', mejorar: L.mejorar !== false, modo: 'nl', has_ref: !!sImg, llm: llmGraph({ llm, prompt: 'x', maxLength: 400, seed: 1 }) };
+        else for (const n of Object.values(g)) for (const [k, v] of Object.entries(n.inputs || {})) if (typeof v === 'string') n.inputs[k] = v.replace('CALIMA_IMG', text).replace('CALIMA_NEG', '');
+      }
+      sBusy = sImg ? 'Animando tu imagen: unos 3 minutos' : 'Creando la imagen y animándola: unos 4 minutos'; paint();
+      const out = await runJob(input, 40 * 60000);
+      if (out.error) throw new Error(out.detail?.message || 'La gráfica devolvió un error');
+      if (!out.saved) throw new Error('La gráfica no devolvió el clip.');
+      const img = (out.images || []).find((x) => /^image\//.test(x.mime));
+      sBusy = 'Trayendo el vídeo'; paint();
+      await fetchFinal({ name, size: 2e9, poster: img ? null : null }, pid, { name: (text || 'clip').slice(0, 40), prompt: text || 'Imagen animada' });
+    } catch (e) { toast(e.message || explain(e), 8000); }
+    sBusy = ''; busy = ''; paint();
+  }
+  function paintSuelto(body) {
+    const working = !!sBusy;
+    const con = !!ltxFiles();
+    const libre = con && store.get('ltxLibre', false) && ltxLibreFiles();
+    const imgIn = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: () => { if (imgIn.files[0]) { if (sImg) URL.revokeObjectURL(sImg.url); sImg = { blob: imgIn.files[0], url: URL.createObjectURL(imgIn.files[0]) }; paint(); } } });
+    const ta = h('textarea.inp', { id: 'sueltoTxt', placeholder: sImg ? 'Qué pasa en el vídeo: «gira la cabeza y sonríe, la cámara se acerca despacio»…' : 'Describe la escena y lo que ocurre: «un coche antiguo cruza un barranco al amanecer, levantando polvo, cámara siguiéndolo de lado»…',
+      value: L.texto || '', style: { minHeight: '110px' }, disabled: working, oninput: (e) => { L.texto = e.target.value; saveS(); } });
+    body.replaceChildren(imgIn,
+      h('p.note', 'Un clip de 5 segundos a partir de un texto o de una imagen tuya. Sin canción ni guion: para escenas, pruebas, bucles o material para tus montajes.'),
+      ta, h('div', { style: { display: 'flex', gap: '8px', margin: '8px 0' } }, micBtn(() => $('#sueltoTxt'))),
+      h('button.row', { disabled: working, onclick: () => (sImg ? (URL.revokeObjectURL(sImg.url), sImg = null, paint()) : imgIn.click()) },
+        sImg ? h('img', { src: sImg.url, alt: '', style: { width: '64px', height: '64px', objectFit: 'cover', borderRadius: '10px', marginRight: '12px' } }) : null,
+        h('span', sImg ? 'Se anima esta imagen' : 'Partir de una imagen (opcional)', h('small', sImg ? 'Toca para quitarla y generar desde el texto.' : 'Si no pones ninguna, la imagen se crea a partir del texto y luego se anima.')), h('em', sImg ? 'Quitar' : 'Elegir')),
+      h('h3', 'Formato'),
+      h('div.seg', ['16:9', '9:16', '1:1'].map((x) => h('button', { class: x === L.ratio ? 'on' : '', disabled: working, onclick: () => { L.ratio = x; saveS(); paint(); } }, { '16:9': 'Horizontal', '9:16': 'Vertical', '1:1': 'Cuadrado' }[x]))),
+      h('button.row', { disabled: working, onclick: () => { L.mejorar = L.mejorar === false; saveS(); paint(); } }, h('span', 'Que la IA mejore lo que escribo', h('small', 'Lo traduce al inglés y lo convierte en una descripción de cine. Apágalo para que se use tal cual.')), h('em', L.mejorar === false ? 'No' : 'Sí')),
+      con && ltxLibreFiles() ? h('button.row', { disabled: working, onclick: () => { store.set('ltxLibre', !store.get('ltxLibre', false)); paint(); } }, h('span', 'NSFW (contenido adulto)', h('small', 'Activado: se rueda con la versión sin censura de LTX.')), h('em', { style: libre ? { color: 'var(--calima)', fontWeight: 700 } : null }, libre ? 'ACTIVADO' : 'Desactivado')) : null,
+      h('p.note', con ? `Se rueda con LTX-2.5${libre ? ' sin censura' : ''}, a 720p y con sonido.` : 'Se rueda con Wan 2.2 (LTX no está disponible).'),
+      working ? h('div.vivo', h('div.vivo-h', h('i.pulso'), h('strong', sBusy)), h('p.note', 'Puedes dejar la app abierta en segundo plano; al acabar aparece en la galería.'))
+        : h('button.btn', { style: { background: 'var(--calima)', width: '100%', margin: '10px 0 0' }, onclick: sueltoGo }, sImg ? 'Animar la imagen' : 'Crear el vídeo'));
+  }
+
   function paintPod(body) {
     const working = !!busy || podFollowing;
     const sel = (opts, value, set) => h('select', { disabled: working, 'aria-label': 'Elegir', onchange: (e) => { set(e.target.value); saveP(); paint(); } }, opts.map(([v, t]) => h('option', { value: v, selected: String(v) === String(value) }, t)));
@@ -1759,6 +1848,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     const body = $('#videoBody');
     if (!body) return;
     if (mode === 'podcast') return paintPod(body);
+    if (mode === 'suelto') return paintSuelto(body);
     const working = !!busy || running > 0 || piloting;
     const m = imgModel();
     const seg = (list, value, set, label = (x) => x) => h('div.seg', list.map((x) => h('button', { class: x === value ? 'on' : '', disabled: working, onclick: () => { set(x); save(); paint(); } }, label(x))));
@@ -1927,7 +2017,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     const tab = (id, label) => h('button', { class: mode === id ? 'on' : '', onclick: () => { mode = id; store.set('videoMode', id); show(); } }, label);
     ctx.app.replaceChildren(
       h('header.bar', ctx.icoBtn('back', 'Volver', ctx.showCreate), h('h1', 'Vídeo')),
-      h('main', h('div.seg', { style: { margin: '10px 16px 0' } }, tab('clip', 'Videoclip'), tab('podcast', 'Podcast')),
+      h('main', h('div.seg', { style: { margin: '10px 16px 0' } }, tab('clip', 'Videoclip'), tab('suelto', 'Vídeo suelto'), tab('podcast', 'Podcast')),
         h('button.btn', { style: { margin: '8px 16px 0' }, onclick: proyectos }, 'Mis proyectos: ver, descargar o editar'),
         h('div.scroll', { id: 'videoBody', style: { flex: 1, marginTop: '10px', borderTop: '1px solid var(--linea)', paddingTop: '6px' } })));
     paint();
@@ -1978,5 +2068,5 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     show();
     if (D.shots.some((x) => x.state === 'done')) editor();
   }
-  return { show, stored, servidor, servidorCache, traer, editar, personajes: pjSheet, pjNuevo };
+  return { show, stored, servidor, servidorCache, traer, editar, personajes: pjSheet, pjNuevo, animar };
 }
