@@ -243,6 +243,54 @@ def _to_jpeg(raw):
     return out.getvalue()
 
 
+def _ram_usada():
+    """Fracción de la memoria del contenedor ocupada por procesos (sin contar la caché de disco, que se suelta sola)."""
+    try:
+        mx = open("/sys/fs/cgroup/memory.max").read().strip()
+        if mx.isdigit():
+            anon = 0
+            for line in open("/sys/fs/cgroup/memory.stat"):
+                if line.startswith("anon "):
+                    anon = int(line.split()[1])
+                    break
+            return anon / float(mx)
+    except Exception:
+        pass
+    try:
+        mx = int(open("/sys/fs/cgroup/memory/memory.limit_in_bytes").read())
+        for line in open("/sys/fs/cgroup/memory/memory.stat"):
+            if line.startswith("rss "):
+                return int(line.split()[1]) / float(mx) if mx < (1 << 50) else 0.0
+    except Exception:
+        pass
+    return 0.0
+
+
+def _alivia_memoria(umbral=0.6):
+    """Tantos modelos grandes distintos (imagen, vídeo, texto) acaban llenando la memoria y matando ComfyUI: si va justa, se sueltan los que no se usan antes de seguir."""
+    try:
+        if _ram_usada() >= umbral:
+            rq("/free", {"unload_models": True, "free_memory": True}, timeout=20)
+            time.sleep(2)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _comfy_muerto():
+    try:
+        if _proc is None or _proc.poll() is not None:
+            return True
+        rq("/system_stats", timeout=5)
+        return False
+    except Exception:
+        return True
+
+
+_CAIDAS = []
+
+
 def run_prompt(inp):
     t0 = time.time()
     written = []
@@ -270,23 +318,42 @@ def run_prompt(inp):
             if res.returncode != 0:
                 return {"error": "invalid", "detail": {"message": "No pude cortar el audio: " + (res.stderr or "")[-300:]}}
             written.append(path)
-        try:
-            pid = rq("/prompt", {"prompt": inp["workflow"], "client_id": uuid.uuid4().hex})["prompt_id"]
-        except urllib.error.HTTPError as exc:
-            body = exc.read().decode("utf-8", "replace")
-            try:
-                detail = json.loads(body)
-            except ValueError:
-                detail = {"message": body[:500]}
-            return {"error": "invalid", "detail": detail}
         limit = float(inp.get("timeout", 1500))
         entry = None
-        while time.time() - t0 < limit:
-            hist = rq("/history/" + pid)
-            if pid in hist:
-                entry = hist[pid]
+        for intento in range(2):                     # si ComfyUI se muere a mitad (casi siempre por memoria), se reinicia y el trabajo se repite una vez
+            _alivia_memoria()
+            caida = False
+            try:
+                pid = rq("/prompt", {"prompt": inp["workflow"], "client_id": uuid.uuid4().hex})["prompt_id"]
+            except urllib.error.HTTPError as exc:
+                body = exc.read().decode("utf-8", "replace")
+                try:
+                    detail = json.loads(body)
+                except ValueError:
+                    detail = {"message": body[:500]}
+                return {"error": "invalid", "detail": detail}
+            except Exception:
+                caida = True
+            while not caida and time.time() - t0 < limit:
+                try:
+                    hist = rq("/history/" + pid)
+                except Exception:
+                    if _comfy_muerto():
+                        caida = True
+                        break
+                    time.sleep(2)
+                    continue
+                if pid in hist:
+                    entry = hist[pid]
+                    break
+                time.sleep(0.4)
+            if not caida:
                 break
-            time.sleep(0.4)
+            _CAIDAS.append(time.time())
+            print("[calima] ComfyUI se cayó durante el trabajo (intento %d)" % (intento + 1))
+            if not _comfy_vivo() or intento == 1:
+                return {"error": "caida", "detail": {"message": "La gráfica se quedó sin memoria a mitad del trabajo y ComfyUI se cerró. Ya está reiniciado: lánzalo otra vez."}}
+            t0 = time.time()
         if entry is None:
             try:
                 rq("/interrupt", {})
@@ -1228,6 +1295,14 @@ _SABER_LTX = (
 _ANIMADO = r"anime|chibi|manga|plastilina|animaci|c[oó]mic|acuarela|rotoscopia|papel|fieltro|pixel|low poly|tinta|tiza|dibujo|[oó]leo|collage|boceto|pop|vaporwave"
 
 
+_RX_ESTILO = re.compile(r"\b(?:photo-?realistic|hyper-?realistic|ultra-?realistic|realistic photo(?:graph)?|anime(?: style)?|cartoon(?: style)?|3d render(?:ed|ing)?|pixar[- ]style|oil painting|watercolou?r(?: painting)?|pixel art|comic[- ]book(?: style)?|digital illustration|illustration style|cinematic film still|claymation|in the style of [^,.]+)\b,?\s*", re.I)
+
+
+def _sin_estilo(texto):
+    """El guionista a veces cuela palabras de estilo en un plano («photorealistic», «anime»…) y ese plano sale distinto a los demás: se quitan, que el estilo lo pone el proyecto."""
+    return re.sub(r"\s{2,}", " ", _RX_ESTILO.sub("", texto or "")).strip(" ,") or (texto or "")
+
+
 def _estiliza(wf, look, look_en, ckpts):
     """Ajusta la plantilla del plano al estilo: el vídeo de LTX recibe el estilo en su texto, los estilos dibujados no llevan «cartoon» de negativo y el anime usa su modelo de imagen."""
     animado = bool(re.search(_ANIMADO, look or "", re.I))
@@ -1248,6 +1323,10 @@ def _estiliza(wf, look, look_en, ckpts):
                 v = v.replace("score_9, score_8_up, score_7_up, ", "masterpiece, best quality, newest, absurdres, ").replace("score_6, score_5, score_4, ", "")
             if nid == "l_pos" and look_en and look_en not in v:
                 v = v.rstrip() + " Visual style: " + look_en + "."
+            if "text, watermark, logo" in v and look_en:      # el negativo empuja a todos los planos hacia el mismo lado: dibujo o foto, nunca mezcla
+                contra = "photo, photorealistic, live action, real person" if animado else "cartoon, anime, illustration, painting, drawing, 3d render"
+                if contra.split(",")[0] not in v and not (not animado and re.search(r"plastilina|fieltro|papel|low poly|3d", look or "", re.I)):
+                    v = v + ", " + contra
             ins[k] = v
         if viejo and node.get("class_type") == "KSampler" and ins.get("sampler_name") == "dpmpp_2m_sde":
             ins.update(sampler_name="euler_ancestral", scheduler="normal", cfg=5.5, steps=28)
@@ -1816,7 +1895,7 @@ def op_director(inp, avisa=lambda d: None):
             semilla_ref = mejor
             orden.remove(mejor)
             orden.insert(0, mejor)
-    for pasada in range(2):
+    for pasada in range(3):
         for i in orden:
             s = est["shots"][i]
             dst = _pfile(pid, name(i))
@@ -1833,7 +1912,7 @@ def op_director(inp, avisa=lambda d: None):
                 paso("pausa", "Sigo en otra tanda")
                 return {"continuar": True, "estado": est, "seconds": round(time.time() - t0, 1)}
             sexual = explicito(s["image"])
-            base = s["image"]
+            base = _sin_estilo(s["image"])
             if (s.get("act") or "") == "sing":
                 n_canta = sum(1 for x in est["shots"][:i] if (x.get("act") or "") == "sing")
                 encuadre = {"medio": "medium shot from the waist up, front view", "contrapicado": "medium close-up from a low angle, face clearly visible",
@@ -1970,8 +2049,24 @@ def op_director(inp, avisa=lambda d: None):
                     _autoref(pid, dst, prota)
             else:
                 s["state"], s["note"] = "error", json.dumps(out.get("detail") or "sin clip", ensure_ascii=False)[:300]
+                s["fallos"] = int(s.get("fallos") or 0) + 1
+                causa = ("memoria" if out.get("error") == "caida" or re.search(r"memory|allocat|Connection refused|urlopen", s["note"], re.I)
+                         else "tiempo" if out.get("error") == "timeout" else "modelo" if re.search(r"safetensors|not found|No such file|corrupt", s["note"], re.I) else "otro")
+                d = est.setdefault("diag", {"memoria": 0, "tiempo": 0, "modelo": 0, "otro": 0})
+                d[causa] = int(d.get(causa) or 0) + 1
+                d["ultimo"] = s["note"][:200]
+                if causa == "memoria":
+                    _alivia_memoria(0.0)
             _estado_write(pid, est)
         # el supervisor: el modelo de texto, que también ve, mira un fotograma de cada plano junto a la referencia y manda repetir los que fallan
+        # los planos que fallaron se repiten solos (hasta dos veces cada uno) antes de dar el trabajo por acabado: así no hay que darle a «rehacer» una y otra vez
+        pend = [i for i, s in enumerate(est["shots"]) if s.get("state") == "error" and int(s.get("fallos") or 0) < 2]
+        if pend and pasada < 2 and time.time() - t0 < budget:
+            d = est.get("diag") or {}
+            paso("planos", "Repitiendo %d plano%s que fall%s%s" % (len(pend), "" if len(pend) == 1 else "s", "ó" if len(pend) == 1 else "aron",
+                                                             " por falta de memoria en la gráfica (ya liberada)" if d.get("memoria") else ""))
+            _alivia_memoria(0.0)
+            continue
         if pasada or not inp.get("supervisar"):
             break
         paso("supervision", "El supervisor revisa los planos")
@@ -2488,7 +2583,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 33, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 34, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
