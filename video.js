@@ -696,7 +696,7 @@ export function initVideo(ctx) {
 
   /** Crea con el modelo de imagen un retrato de referencia del personaje a partir de su descripción. */
   async function crearRef(c) {
-    const m = ctx.model();
+    const m = imgModel(true);
     if (!m) return toast('Elige un modelo de imagen en la pantalla de crear.');
     if (!c.look.trim()) return toast('Escribe antes el aspecto del personaje.');
     busy = 'Creando la imagen de referencia…'; paint();
@@ -806,7 +806,7 @@ Use one to three characters. All characters are adults.`;
   /** Plantilla de un plano con marcas (CALIMA_IMG, CALIMA_MOV…) que el director rellena en la gráfica. */
   function plantilla() {
     const files = wanFiles();
-    const m = ctx.model();
+    const m = imgModel();
     if (!files) return { stop: 'Faltan los modelos de vídeo. Actualiza la lista de modelos en Ajustes.' };
     if (!m) return { stop: 'Elige un modelo de imagen en la pantalla de crear.' };
     const [w, hh] = SIZES[D.ratio] || SIZES['16:9'];
@@ -827,7 +827,7 @@ Use one to three characters. All characters are adults.`;
   const CANTA_LTX = 'CALIMA_IMG. The person sings passionately straight to the camera, the mouth clearly articulating every word of the song, natural head movement, expressive eyes. CALIMA_MOV';
   function plantillaVoz() {
     const files = labiosLtx() ? ltxFiles() : s2vFiles();
-    const m = ctx.model();
+    const m = imgModel();
     if (!files || !m) return null;
     const [w, hh] = SIZES[D.ratio] || SIZES['16:9'];
     const st = { id: 'video', name: 'Vídeo', kind: 'art', tags: '{prompt}, CALIMA_LOOK', nl: '{prompt}. CALIMA_LOOK.', neg: 'text, watermark, logo, split screen, collage, closed mouth, full body, wide shot, from behind, face far away, CALIMA_NEG' };
@@ -844,6 +844,12 @@ Use one to three characters. All characters are adults.`;
   }
   /** Plantilla de un plano que baila con la música: imagen de cuerpo entero (del modelo de imagen o de la referencia) y Wan-Dancer. */
   const conLtx = () => D.motor === 'ltx' && !!ltxFiles();
+  /** Modelo de imagen de los planos y de los retratos de referencia. Con «Máxima calidad» usa Qwen-Image si está instalado (más detalle y piel más real, pero tarda más); si no, el elegido en Crear. */
+  const qwenImg = () => (ctx.models?.() || []).find((x) => x.family === 'qwen') || null;
+  function imgModel(retrato) {      // los retratos de referencia se hacen una vez: siempre con el mejor. Los planos, solo si se pide, porque cambiar de modelo en cada plano triplica el tiempo
+    const q = retrato || D.imgMotor === 'qwen' ? qwenImg() : null;
+    return q || ctx.model();
+  }
   /** Cambia la animación Wan de una plantilla por LTX-2.5, conservando cómo se pinta la imagen fija. */
   function aLtx(g) {
     if (!g || !g.w_fit) return g;
@@ -900,7 +906,7 @@ Use one to three characters. All characters are adults.`;
       Object.keys(base).filter((k) => k.startsWith('w_')).forEach((k) => delete base[k]);
       return addDancer(base, ['q_dec', 0], extra);
     }
-    const m = ctx.model();
+    const m = imgModel();
     if (!m) return null;
     const st = { id: 'video', name: 'Vídeo', kind: 'art', tags: 'full body, standing, {prompt}, CALIMA_LOOK', nl: 'Full body shot. {prompt}. CALIMA_LOOK.', neg: 'text, watermark, logo, split screen, collage, close-up, cropped legs, sitting, CALIMA_NEG' };
     const [iw, ih] = sizeFor(D.ratio, m.family);
@@ -959,7 +965,7 @@ Use one to three characters. All characters are adults.`;
   }
   const esCanvas = () => !D.auto.kind && D.kind === 'canvas';
   const montaje = () => ({ trans: esCanvas() ? 'fundido' : (D.trans || ''), efecto: D.fx || '', calidad: D.q || 0, fluido: !!D.smooth, vertical: D.ratio === '9:16', shot: tramo(), recorta: !!D.beat,
-    bucle: esCanvas() ? 8 : 0, letra_pos: esCanvas() ? '' : (D.lyr || ''), letra_modo: D.lyrStyle || '', norm: D.norm !== false, ia: esCanvas() ? null : [efectoLtx(), mejoraIA()].filter(Boolean) });
+    bucle: esCanvas() ? 8 : 0, letra_pos: esCanvas() ? '' : (D.lyr || ''), letra_modo: D.lyrStyle || '', norm: D.norm !== false, sonido_planos: D.sonidoLtx === 'si' || (D.sonidoLtx !== 'no' && !D.song), ia: esCanvas() ? null : [efectoLtx(), mejoraIA()].filter(Boolean) });
 
   /** Lo que tarda y cuesta, a ojo: un plano son unos dos minutos de gráfica de 24 GB. */
   const estimate = (n) => { const min = Math.round(n * 2 + 4); return `unos ${min < 60 ? min + ' min' : (Math.round(min / 6) / 10) + ' h'} de gráfica, alrededor de ${(min * 0.0125).toFixed(2)} $`; };
@@ -1088,11 +1094,11 @@ Use one to three characters. All characters are adults.`;
 
   /** Videoclip entero en la gráfica: letra, idea, guion, planos y montaje. */
   async function autopilot(keep) {
-    if ((caps.server || 0) < 23) {      // la gráfica se pone al día sola: no hay que ir a Ajustes
+    if ((caps.server || 0) < 26) {      // la gráfica se pone al día sola: no hay que ir a Ajustes
       busy = 'Poniendo al día la gráfica'; paint();
       try { await loadCaps(true); } catch { /* se avisa abajo */ }
       busy = ''; paint();
-      if ((caps.server || 0) < 23) return toast('La gráfica sigue con una versión antigua. Espera un par de minutos y prueba otra vez.', 7000);
+      if ((caps.server || 0) < 26) return toast('La gráfica sigue con una versión antigua. Espera un par de minutos y prueba otra vez.', 7000);
     }
     if (!llmName()) return toast('Falta el modelo de texto en el volumen.', 6000);
     if (!D.song && !D.idea.trim() && !D.lyrics.trim()) return toast('Sube la canción o cuenta de qué va.');
@@ -1350,7 +1356,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       input.images = [owns.get(i).file];
       return { input };
     }
-    const m = ctx.model();
+    const m = imgModel();
     if (!m) return { stop: 'Elige un modelo de imagen en la pantalla de crear.' };
     const st = { id: 'video', name: D.look, kind: 'art', tags: `{prompt}, ${look}`, nl: `{prompt}. ${look}.`, neg: 'text, watermark, logo, split screen, collage' };
     const [iw, ih] = sizeFor(D.ratio, m.family);
@@ -1705,7 +1711,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     if (!body) return;
     if (mode === 'podcast') return paintPod(body);
     const working = !!busy || running > 0 || piloting;
-    const m = ctx.model();
+    const m = imgModel();
     const seg = (list, value, set, label = (x) => x) => h('div.seg', list.map((x) => h('button', { class: x === value ? 'on' : '', disabled: working, onclick: () => { set(x); save(); paint(); } }, label(x))));
     const sel = (opts, value, set) => h('select', { disabled: working, 'aria-label': 'Elegir', onchange: (e) => { set(e.target.value); save(); paint(); } }, opts.map(([v, t]) => h('option', { value: v, selected: String(v) === String(value) }, t)));
     const songIn = h('input', { type: 'file', accept: 'audio/*', hidden: true, onchange: () => pickSong(songIn.files[0]) });
@@ -1766,6 +1772,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       ltxFiles() ? [h('h3', 'Motor de vídeo'),
         h('div.row', h('span', 'Planos que no cantan', h('small', D.motor === 'ltx' ? 'LTX-2.5: sale a 720p y con movimiento más rico. Los planos que cantan siguen con el modelo de labios.' : 'Wan 2.2: el de siempre, 480p.')), sel([['', 'Wan 2.2'], ['ltx', 'LTX-2.5 (nuevo)']], D.motor || '', (v) => { D.motor = v; })),
         D.motor === 'ltx' && D.song ? h('button.row', { disabled: working, onclick: () => { D.lipsLtx = D.lipsLtx === false; save(); paint(); } }, h('span', 'Los planos que cantan, también con LTX', h('small', 'La boca sigue la voz con el propio LTX-2.5 y el plano sale a 720p como los demás. Si lo quitas, cantan con el modelo de labios de Wan, a 480p.')), h('em', D.lipsLtx !== false ? 'Sí' : 'No')) : null,
+        qwenImg() ? h('div.row', h('span', 'Imagen de cada plano', h('small', 'Qwen-Image da más detalle, piel más real y escribe bien los rótulos, pero cada plano tarda unas tres veces más (la gráfica tiene que ir cambiando de modelo). Los retratos de referencia de los personajes se hacen siempre con Qwen-Image.')), sel([['', 'El modelo de Crear (rápido)'], ['qwen', 'Qwen-Image (máxima calidad, lento)']], D.imgMotor || '', (v) => { D.imgMotor = v || null; })) : null,
         D.motor === 'ltx' && lora(/ic-lora-ingredients/i) ? h('button.row', { disabled: working, onclick: () => { D.hojaRef = D.hojaRef === false; save(); paint(); } }, h('span', 'Consistencia con hoja de referencia', h('small', 'Los personajes con imagen de referencia se pasan a LTX en una hoja (cara y cuerpo): salen con la misma cara y ropa en todos los planos que no cantan. Esos planos salen a 768×448; súbelos con «Mejora con IA».')), h('em', D.hojaRef !== false ? 'Sí' : 'No')) : null,
         D.motor === 'ltx' && movsLtx().length ? h('div.row', h('span', 'Movimiento especial', h('small', movLtx() ? movLtx().hint : 'Cámara lenta de verdad, foto que respira, despiece… Se aplica a todos los planos que no cantan.')), sel([['', 'Normal'], ...movsLtx().map((m) => [m.id, m.name])], D.ltxMov || '', (v) => { D.ltxMov = v; })) : null,
         D.motor === 'ltx' && movLtx() ? h('div.row', h('span', 'Cuánto se nota'), sel([[0.7, 'Suave'], [1, 'Normal'], [1.25, 'Fuerte']], D.ltxFuerza || 1, (v) => { D.ltxFuerza = Number(v); })) : null] : null,
@@ -1796,6 +1803,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       D.lyr ? h('div.row', h('span', 'Estilo de la letra', h('small', D.segs?.some((x) => x.w) ? 'Con el segundo exacto de cada palabra.' : 'Palabra a palabra queda clavado si sacas la letra del audio con esta versión.')), sel([['', 'Frase a frase'], ['palabra', 'Palabra a palabra, grande']], D.lyrStyle || '', (v) => { D.lyrStyle = v; })) : null,
       D.song ? h('button.row', { disabled: working, onclick: () => { D.norm = D.norm === false; save(); paint(); } }, h('span', 'Volumen normalizado', h('small', 'Deja la canción al nivel que piden YouTube y Spotify (-14 LUFS), sin picos.')), h('em', D.norm !== false ? 'Sí' : 'No')) : null,
       D.lyr && !D.segs?.length ? h('p.note', 'Para poner la letra hacen falta sus tiempos: dale a «Sacar la letra del audio» más arriba, o deja que la saque el director al crear el videoclip.') : null,
+      ltxFiles() ? h('div.row', h('span', 'Sonido propio de los planos', h('small', 'LTX graba ambiente, pasos y voces en cada plano. Sin canción se conserva; con canción se quita, o puedes dejarlo bajito por debajo.')), sel([['', 'Automático'], ['si', 'Mantenerlo'], ['no', 'Quitarlo']], D.sonidoLtx || '', (v) => { D.sonidoLtx = v || null; })) : null,
       fxsLtx().length ? h('div.row', h('span', 'Efecto con IA (LTX)', h('small', (fxsLtx().find((f) => f.id === D.fxIA) || {}).hint ? fxsLtx().find((f) => f.id === D.fxIA).hint + ' Cada plano se vuelve a pasar por LTX (unos 2 minutos de gráfica por plano) y sale a 540p; combínalo con «Mejora con IA» para subirlo.' : 'Retoca los planos ya rodados sin volver a generarlos: de día a noche, añadir agua, dar color, pasar a dibujo…')), sel([['', 'Ninguno'], ...fxsLtx().map((f) => [f.id, f.name])], D.fxIA || '', (v) => { D.fxIA = v; })) : null,
       fxsLtx().length && D.fxIA ? h('div.row', h('span', 'Fuerza del efecto'), sel([[0.8, 'Suave'], [1, 'Normal'], [1.2, 'Fuerte']], D.fxFuerza || 1, (v) => { D.fxFuerza = Number(v); })) : null,
       h('div.row', h('span', 'Mejora con IA', h('small', 'Escalador Real-ESRGAN y el doble de fotogramas (32 fps) en cada plano. Añade unos 4 minutos de gráfica por plano: úsalo para la versión final, no para pruebas.')), sel([['', 'No'], ['720', 'HD 720p'], ['1080', 'Full HD 1080p'], ...(D.iaEng === 'refine' ? [['2160', '4K (muy lento, sin probar)']] : [])], D.ia || '', (v) => { D.ia = v; })),
