@@ -518,7 +518,7 @@ def op_mejora(inp):
     lst = os.path.join(_pdir(pid), base + "-" + pasada + ".txt")
     with open(lst, "w") as fh:
         fh.write("".join("file '%s'\n" % p for p in hechos))
-    cmd = [_ffmpeg(), "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", lst, "-i", src, "-map", "0:v:0", "-map", "1:a:0?", "-t", "%.3f" % min(dur, n * TR),
+    cmd = [_ffmpeg(), "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", lst, "-i", src, "-map", "0:v:0", "-map", ("0:a:0?" if inp.get("audio_nuevo") else "1:a:0?"), "-t", "%.3f" % min(dur, n * TR),
            "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out + ".tmp.mp4"]
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
     try:
@@ -2460,7 +2460,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 31, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 32, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
