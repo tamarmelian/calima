@@ -914,6 +914,38 @@ _SABER = (
     "Two shots in a row must never look like the same picture.\n")
 
 
+_SABER_LTX = (
+    "\n- IMPORTANT: in THIS video the normal shots are animated by LTX-2.5 at 24 fps, not by Wan 2.2. LTX follows longer descriptions, so write \"motion\" as two or three "
+    "sentences in present tense and chronological order: what the subject does first, what happens next, ONE camera move, and how the light or the weather behaves. "
+    "It delivers faster action, vehicles, water, smoke, fabric and crowds seen from behind better than Wan. It still fails on readable text, mirrors and complex hand interaction.\n")
+_ANIMADO = r"anime|chibi|manga|plastilina|animaci|c[oó]mic|acuarela|rotoscopia|papel|fieltro|pixel|low poly|tinta|tiza|dibujo|[oó]leo|collage|boceto|pop|vaporwave"
+
+
+def _estiliza(wf, look, look_en, ckpts):
+    """Ajusta la plantilla del plano al estilo: el vídeo de LTX recibe el estilo en su texto, los estilos dibujados no llevan «cartoon» de negativo y el anime usa su modelo de imagen."""
+    animado = bool(re.search(_ANIMADO, look or "", re.I))
+    nuevo = (ckpts or {}).get("anime") if re.search(r"anime|chibi|manga", look or "", re.I) else None
+    viejo = None
+    for node in wf.values():
+        if nuevo and node.get("class_type") == "CheckpointLoaderSimple" and node["inputs"].get("ckpt_name") != nuevo:
+            viejo = node["inputs"].get("ckpt_name")
+            node["inputs"]["ckpt_name"] = nuevo
+    for nid, node in wf.items():
+        ins = node.get("inputs", {})
+        for k, v in list(ins.items()):
+            if not isinstance(v, str):
+                continue
+            if animado and "cartoon, childish, " in v:
+                v = v.replace("cartoon, childish, ", "")
+            if viejo:                                # las etiquetas de calidad de Pony no valen para NoobAI ni Illustrious
+                v = v.replace("score_9, score_8_up, score_7_up, ", "masterpiece, best quality, newest, absurdres, ").replace("score_6, score_5, score_4, ", "")
+            if nid == "l_pos" and look_en and look_en not in v:
+                v = v.rstrip() + " Visual style: " + look_en + "."
+            ins[k] = v
+        if viejo and node.get("class_type") == "KSampler" and ins.get("sampler_name") == "dpmpp_2m_sde":
+            ins.update(sampler_name="euler_ancestral", scheduler="normal", cfg=5.5, steps=28)
+
+
 def _estribillo(segs):
     """Frases que se repiten en la canción: eso es el estribillo. Devuelve los tramos (a, b) en que suena."""
     def norm(t):
@@ -1005,7 +1037,7 @@ def _p_planos(c, frm, count, total, sung, notes, antes, act=None, mem="", voc=No
         parts.append("Places (every shot happens in one of them):\n" + lugares)
     if objetos:
         parts.append("Props (refer to them by their id when they appear):\n" + objetos)
-    parts.append(_SABER)
+    parts.append(_SABER + (_SABER_LTX if c.get("motor_ltx") else ""))
     if antes:
         parts.append("What happened in the previous shots:\n" + antes)
     if sung:
@@ -1454,6 +1486,7 @@ def op_director(inp, avisa=lambda d: None):
         _estado_write(pid, est)
     # 4. planos
     look_en = inp["looks"].get(c["look"], "")
+    c["motor_ltx"] = "LTX" in str(inp.get("motor") or "")
     has_ref = bool(inp.get("has_ref"))
     # Mismo protagonista sin que el artista dé imagen: el primer plano bueno del personaje se rueda antes y su primer fotograma
     # pasa a ser la referencia de la que los demás planos copian cara y ropa.
@@ -1544,6 +1577,7 @@ def op_director(inp, avisa=lambda d: None):
                                                  .replace("CALIMA_REF1", tag + "-ref1.jpg").replace("CALIMA_REF2", tag + "-ref2.jpg").replace("CALIMA_GUIA", tag + "-guia.mp4").replace("CALIMA_TAG", tag))
                         elif k in ("seed", "noise_seed") and isinstance(v, (int, float)) and not isinstance(v, bool):
                             node["inputs"][k] = s["seed"] % (2 ** 40)
+                _estiliza(wf, c["look"], look_en, inp.get("ckpt_estilo"))
                 return run_prompt({"workflow": wf, "timeout": 1800, "save": {"pid": pid, "name": name(i)}, "solo_guardar": True, "audio_clips": cortes, "copias": copias})
             out, motor = {}, ""
             # copiar el movimiento del artista: si subió un vídeo guía, los planos de baile lo siguen
@@ -2006,7 +2040,7 @@ def handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 17, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 18, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
