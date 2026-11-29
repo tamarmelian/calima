@@ -2308,6 +2308,8 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     const stale = D.shots.length && D.shots.length !== n;
     const state = { new: 'Pendiente', running: 'Generando…', done: 'Hecho', error: 'Falló', blocked: 'No permitido' };
     body.replaceChildren(
+      D.historia ? h('div.vivo', { style: { marginTop: '4px' } }, h('div.vivo-h', h('span', { style: { flex: 1 } }, `Rodaje de «${D.nombre || 'tu historia'}»`), h('button.link', { onclick: () => { const t = historias.abrir(D.historia.id); if (t) { mode = t; store.set('videoMode', mode); show(); } else toast('Esa producción ya no está en este dispositivo.'); } }, 'Volver al guion')),
+        h('p.note', 'Viene con su guion, su género y sus personajes ya puestos. No hace falta canción: dale a crearlo y el director rueda los planos siguiendo el guion. Si quieres que salga alguien de tu reparto guardado, tócalo más abajo.')) : null,
       songIn, charIn,
       h('input.inp', { type: 'text', placeholder: 'Nombre del proyecto', value: D.nombre || '', 'aria-label': 'Nombre del proyecto', oninput: (e) => { D.nombre = e.target.value; save(); } }),
       h('textarea.inp', { id: 'orden', placeholder: 'Dile a la IA qué quieres y ella lo ajusta: «un short vertical de 15 segundos, estilo neón, con baile», «anuncio de mi single con travelling y planos cortos», «el plano 3 en primer plano con cámara en mano»…', style: { minHeight: '84px' } }),
