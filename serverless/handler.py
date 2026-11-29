@@ -1742,6 +1742,31 @@ def op_director(inp, avisa=lambda d: None):
                     out = {}
             # los labios se mueven mejor oyendo solo la voz; la canción entera se pone luego en el montaje
             corte_voz = [{"pid": pid, "name": _voz(pid, audio) if inp.get("voces", True) else audio, "start": start + i * shot_len, "duration": shot_len, "as": tag + ".wav"}] if canta else []
+            # consistencia con hoja de referencia (LoRA Ingredients de LTX): cara y ropa salen de la hoja, el texto solo cuenta la acción
+            tpl_ing = inp.get("plano_ing")
+            if con_ref and isinstance(tpl_ing, dict) and not canta and act != "dance" and not s.get("sin_ing") and not out.get("saved"):
+                try:
+                    import hashlib, shutil
+                    hw, hh = int(tpl_ing["i_lat"]["inputs"]["width"]), int(tpl_ing["i_lat"]["inputs"]["height"])
+                    hoja = _hoja_ref(pid, [x["ref"] for x in con_ref], hw, hh, "ing-%s-%dx%d.jpg" % (hashlib.md5("+".join(x["ref"] for x in con_ref).encode()).hexdigest()[:8], hw, hh))
+                    shutil.copyfile(_pfile(pid, hoja), os.path.join(COMFY, "input", tag + "-hoja.jpg"))
+                    refdesc = ("%d panels on a black background, a face close-up and a full view of each person: " % (2 * len(con_ref))
+                               + "; ".join("%s, %s" % (x.get("name") or "the character", (x.get("look") or "").strip()[:300]) for x in con_ref))
+                    tpl2 = json.loads(json.dumps(tpl_ing).replace("CALIMA_HOJA", tag + "-hoja.jpg").replace("CALIMA_REFDESC", json.dumps(refdesc)[1:-1]))
+                    paso("planos", "Generando el plano %d de %d (con hoja de referencia)" % (i + 1, total))
+                    out = lanza(tpl2, [], ())
+                    motor = "LTX-2.5 + Ingredients"
+                    if not out.get("saved"):
+                        s["sin_ing"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
+                        out = {}
+                except Exception as exc:
+                    s["sin_ing"] = str(exc)[:200]
+                    out = {}
+                finally:
+                    try:
+                        os.remove(os.path.join(COMFY, "input", tag + "-hoja.jpg"))
+                    except OSError:
+                        pass
             tpl_ref = inp.get("plano_voz_ref" if canta else "plano_ref")
             if con_ref and isinstance(tpl_ref, dict) and not s.get("sin_ref") and not out.get("saved"):
                 out = lanza(tpl_ref, corte_voz, con_ref)
