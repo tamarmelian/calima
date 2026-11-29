@@ -1770,7 +1770,7 @@ def op_director(inp, avisa=lambda d: None):
             tpl_ref = inp.get("plano_voz_ref" if canta else "plano_ref")
             if con_ref and isinstance(tpl_ref, dict) and not s.get("sin_ref") and not out.get("saved"):
                 out = lanza(tpl_ref, corte_voz, con_ref)
-                motor = "Qwen Edit + " + ("Wan S2V" if canta else str(inp.get("motor") or "Wan 2.2"))
+                motor = "Qwen Edit + " + ((inp.get("motor_voz") or "Wan S2V") if canta else str(inp.get("motor") or "Wan 2.2"))
                 if not out.get("saved"):                # si la referencia falla, el plano sale por el camino normal
                     s["sin_ref"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
             baila = act == "dance" and audio and not s.get("sin_baile")
@@ -1789,7 +1789,7 @@ def op_director(inp, avisa=lambda d: None):
                     s["sin_baile"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
             if canta and not out.get("saved"):
                 out = lanza(inp["plano_voz"], corte_voz)
-                motor = "Wan S2V"
+                motor = inp.get("motor_voz") or "Wan S2V"
                 if not out.get("saved"):            # si el modelo de labios falla, el plano sale igual sin cantar
                     s["sin_voz"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
             if not out.get("saved"):
@@ -2137,7 +2137,7 @@ def op_bajar(inp):
             fallos.append({"name": nombre, "error": str(exc)[:160]})
     for it in (inp.get("files") or [])[:12]:
         url, carpeta = str(it.get("url") or ""), str(it.get("dir") or "")
-        if not (re.match(r"^https://huggingface\.co/(Comfy-Org|Kijai|Lightricks|Baberg|DigitalByte|SOLRICKS|CQdesign|LiconStudio|yuvraj108c)/[\w.\-]+/resolve/main/[\w.\-/]+\.safetensors$", url)
+        if not (re.match(r"^https://huggingface\.co/(Comfy-Org|Kijai|Lightricks|Baberg|DigitalByte|SOLRICKS|CQdesign|LiconStudio|yuvraj108c|joyfox|elix3r|Cseti|stabilityai)/[\w.\-]+/resolve/main/[\w.\-/]+\.safetensors$", url)
                 or re.match(r"^https://huggingface\.co/buckets/tamarmelian/[\w.\-]+/resolve/[\w.\-/]+\.safetensors$", url)) or carpeta not in _CARPETAS:
             fallos.append({"name": url[-60:], "error": "origen o carpeta no permitidos"})
             continue
@@ -2279,7 +2279,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 21, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 22, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
