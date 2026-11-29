@@ -296,12 +296,17 @@ function modelSheet(after) {
 
 const ARCH = { sdxl: 'sdxl', pony: 'sdxl', illustrious: 'sdxl', noob: 'sdxl', bigasp: 'sdxl', sd15: 'sd15', flux: 'flux' };
 const BASE_TXT = { pony: 'Pony', noob: 'NoobAI', illustrious: 'Illustrious', bigasp: 'bigASP', '': 'SDXL en general' };
-const loraMeta = (name) => (caps.loraInfo || {})[name] || (caps.loraInfo || {})[name.replace(/\\/g, '/')] || { arch: /wan[\d._-]|lightx2v/i.test(name) ? 'wan' : '', base: '', tags: [] };
+const archPorNombre = (name) => /wan[\d._-]|lightx2v/i.test(name) ? 'wan' : /ltx/i.test(name) ? 'ltx' : '';
+const loraMeta = (name) => {
+  const i = (caps.loraInfo || {})[name] || (caps.loraInfo || {})[name.replace(/\\/g, '/')] || { arch: '', base: '', tags: [] };
+  return i.arch ? i : { ...i, arch: archPorNombre(name) };      // los de vídeo (Wan, LTX) se reconocen también por el nombre
+};
+const esDeVideo = (name) => ['wan', 'ltx'].includes(loraMeta(name).arch);
 /** 2 = hecho para este modelo, 1 = misma arquitectura pero otra base o sin identificar, 0 = no vale. */
 function loraFit(name, m) {
   const info = loraMeta(name);
   const arch = ARCH[m.family] || m.family;
-  if (info.arch === 'wan' || (info.arch && info.arch !== arch)) return 0;
+  if (esDeVideo(name) || (info.arch && info.arch !== arch)) return 0;
   if (!info.arch) return 1;
   if (arch !== 'sdxl') return 2;
   const fam = m.family === 'noob' ? 'illustrious' : m.family;
@@ -319,7 +324,7 @@ function loraLine(name) {
 function loraSheet(after) {
   sheet('Añadir LoRA', (s) => {
     const m = model();
-    const all = caps.loras.filter((n) => loraMeta(n).arch !== 'wan');
+    const all = caps.loras.filter((n) => !esDeVideo(n));
     const good = m ? all.filter((n) => loraFit(n, m) === 2) : [];
     const maybe = m ? all.filter((n) => loraFit(n, m) === 1) : [];
     const add = (name) => h('button.row', { onclick: () => { if (!S.loras.some((l) => l.name === name)) S.loras.push({ name, strength: 0.8 }); persist(); s.close(); after(); } },

@@ -666,14 +666,29 @@ Use one to three characters. All characters are adults.`;
     Object.keys(g).filter((k) => k.startsWith('w_')).forEach((k) => delete g[k]);
     const [w, hh] = LTX_SIZES[D.ratio] || LTX_SIZES['16:9'];
     addLtx(g, src, { files: ltxFiles(), positive: 'Use the provided start image as the first frame. CALIMA_IMG. CALIMA_MOV', w, hh, seed: 1, prefix: 'calima/CALIMA_TAG' });
-    if (D.ltxLora && caps.loras.includes(D.ltxLora)) {      // un LoRA de LTX encima del modelo: cámara lenta, bucle, estilo…
-      g.l_lo = { class_type: 'LoraLoaderModelOnly', inputs: { model: ['l_un', 0], lora_name: D.ltxLora, strength_model: Number(D.ltxFuerza) || 1 } };
-      g.l_g.inputs.model = ['l_lo', 0];
-    }
+    let modelo = ['l_un', 0];      // los LoRA de LTX van en cadena encima del modelo: cámara lenta, bucle, estilo…
+    ltxLoras().filter((l) => caps.loras.includes(l.name)).forEach((l, i) => {
+      g['l_lo' + i] = { class_type: 'LoraLoaderModelOnly', inputs: { model: modelo, lora_name: l.name, strength_model: Number(l.strength) || 1 } };
+      modelo = ['l_lo' + i, 0];
+    });
+    g.l_g.inputs.model = modelo;
     return g;
   }
-  const lorasLtx = () => caps.loras.filter((n) => /ltx-2\.5/i.test(n));
-  const nombreLora = (n) => short(n).replace(/\.safetensors$/i, '').replace(/^ltx-2\.5-(22b-)?/i, '').replace(/^(ic-)?lora-/i, '').replace(/-/g, ' ');
+  const MAX_LTX_LORAS = 3;
+  const esLoraLtx = (n) => /ltx-?2\.5/i.test(n) || ((caps.loraInfo || {})[n]?.arch === 'ltx' && !/ltxv?-?(0\.|2\.[0-4])/i.test(n));
+  const lorasLtx = () => caps.loras.filter(esLoraLtx);
+  const nombreLora = (n) => short(n).replace(/\.safetensors$/i, '').replace(/^ltx-2\.5-(22b-)?/i, '').replace(/^(ic-)?lora-/i, '').replace(/[-_]+/g, ' ');
+  const pideGuia = (n) => /ic-?lora|msr/i.test(n);
+  /** LoRA de LTX elegidos en este proyecto (los proyectos de la 3.11 guardaban uno solo). */
+  function ltxLoras() {
+    if (!Array.isArray(D.ltxLoras)) {
+      D.ltxLoras = D.ltxLora ? [{ name: D.ltxLora, strength: Number(D.ltxFuerza) || 1 }] : [];
+      delete D.ltxLora; delete D.ltxFuerza;
+    }
+    return D.ltxLoras;
+  }
+  const notaLora = (n) => pideGuia(n) ? 'Es de los que piden un vídeo o una hoja de referencia como guía: todavía no se le pasa, así que puede no hacer efecto.'
+    : ((caps.loraInfo || {})[n]?.about || 'Se aplica encima del modelo en los planos que no cantan.');
   function plantillaMov(conRef) {
     const files = animateFiles();
     if (!files || !D.mov?.uploaded) return null;
@@ -1539,8 +1554,13 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       D.auto.look ? null : h('div.chips', { style: { margin: '0', padding: '0 0 6px' } }, LOOKS.map((l) => h('button', { class: l === D.look ? 'chip on' : 'chip', disabled: working, onclick: () => { D.look = l; save(); paint(); } }, l))),
       ltxFiles() ? [h('h3', 'Motor de vídeo'),
         h('div.row', h('span', 'Planos que no cantan', h('small', D.motor === 'ltx' ? 'LTX-2.5: sale a 720p y con movimiento más rico. Los planos que cantan siguen con el modelo de labios.' : 'Wan 2.2: el de siempre, 480p.')), sel([['', 'Wan 2.2'], ['ltx', 'LTX-2.5 (nuevo)']], D.motor || '', (v) => { D.motor = v; })),
-        D.motor === 'ltx' && lorasLtx().length ? h('div.row', h('span', 'LoRA de LTX', h('small', /ic-lora|msr/i.test(D.ltxLora || '') ? 'Este es de los que piden un vídeo o una hoja de referencia como guía: todavía no se le pasa, así que puede no hacer efecto.' : 'Se aplica encima del modelo en los planos que no cantan: cámara lenta, bucle…')), sel([['', 'Ninguno'], ...lorasLtx().map((n) => [n, nombreLora(n)])], D.ltxLora || '', (v) => { D.ltxLora = v; })) : null,
-        D.motor === 'ltx' && D.ltxLora ? h('div.row', h('span', 'Fuerza del LoRA'), sel([[0.6, 'Suave'], [1, 'Normal'], [1.3, 'Fuerte']], D.ltxFuerza || 1, (v) => { D.ltxFuerza = Number(v); })) : null] : null,
+        D.motor === 'ltx' && lorasLtx().length ? [
+          ltxLoras().map((l, k) => h('div.row', h('span', nombreLora(l.name), h('small', caps.loras.includes(l.name) ? notaLora(l.name) : 'Ya no está en el volumen: no se aplica.')),
+            sel([[0.6, 'Suave'], [1, 'Normal'], [1.3, 'Fuerte']], l.strength || 1, (v) => { l.strength = Number(v); }),
+            h('button.link.warn', { disabled: working, onclick: () => { ltxLoras().splice(k, 1); save(); paint(); } }, 'Quitar'))),
+          ltxLoras().length < MAX_LTX_LORAS && lorasLtx().some((n) => !ltxLoras().some((l) => l.name === n))
+            ? h('div.row', h('span', ltxLoras().length ? 'Añadir otro LoRA' : 'LoRA de LTX', h('small', ltxLoras().length ? 'Se suman: con varios, mejor en Suave o Normal.' : 'Cámara lenta, bucle, estilo… Se aplica en los planos que no cantan.')),
+              sel([['', ltxLoras().length ? 'Elegir' : 'Ninguno'], ...lorasLtx().filter((n) => !ltxLoras().some((l) => l.name === n)).map((n) => [n, nombreLora(n)])], '', (v) => { if (v) ltxLoras().push({ name: v, strength: 1 }); })) : null] : null] : null,
       h('h3', 'Formato'), seg(['16:9', '9:16', '1:1'], D.ratio, (v) => { D.ratio = v; }, (v) => ({ '16:9': 'Horizontal', '9:16': 'Vertical', '1:1': 'Cuadrado' }[v])),
       h('button.row', { disabled: working, onclick: () => { D.fade = !D.fade; save(); paint(); } }, h('span', 'Fundido al empezar y al acabar'), h('em', D.fade ? 'Sí' : 'No')),
       D.song ? [h('h3', 'Labios y baile'),
