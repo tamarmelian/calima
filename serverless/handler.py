@@ -2101,7 +2101,7 @@ def op_director(inp, avisa=lambda d: None):
     fin = op_montar({"pid": pid, "shots": hechos, "audio": audio, "start": start, "duration": min(dur, len(hechos) * shot_len),
                      "fade": inp.get("fade", 0.6), "out": "final.mp4", "shot": shot_len, "trans": inp.get("trans"), "efecto": inp.get("efecto"),
                      "calidad": inp.get("calidad"), "fluido": inp.get("fluido"), "vertical": inp.get("vertical"),
-                     "bucle": inp.get("bucle"), "letra_pos": inp.get("letra_pos"), "letra_modo": inp.get("letra_modo"), "norm": inp.get("norm", True), "letra": est.get("segs") or [], "ia": inp.get("ia"),
+                     "bucle": inp.get("bucle"), "letra_pos": inp.get("letra_pos"), "letra_modo": inp.get("letra_modo"), "norm": inp.get("norm", True), "letra": est.get("segs") or [], "ia": inp.get("ia"), "sonido_planos": inp.get("sonido_planos") or bool(inp.get("habla")), "sonido_vol": inp.get("sonido_vol", 0.35),
                      "recorta": bool(est.get("compas", {}).get("shot"))})
     _gasto(est, t0)
     if fin.get("error"):
@@ -2428,7 +2428,7 @@ def op_bajar(inp):
             fallos.append({"name": nombre, "error": str(exc)[:160]})
     for it in (inp.get("files") or [])[:12]:
         url, carpeta = str(it.get("url") or ""), str(it.get("dir") or "")
-        if not (re.match(r"^https://huggingface\.co/(Comfy-Org|Kijai|Lightricks|Baberg|DigitalByte|SOLRICKS|CQdesign|LiconStudio|yuvraj108c|joyfox|elix3r|Cseti|stabilityai|Danrisi|rzgar|tori29umai|perpetual3x|AI-Porn|beycanai|ChrisColeTech)/[\w.\-]+/resolve/main/[\w.\-/]+\.safetensors$", url)
+        if not (re.match(r"^https://huggingface\.co/(Comfy-Org|Kijai|Lightricks|lightx2v|Baberg|DigitalByte|SOLRICKS|CQdesign|LiconStudio|yuvraj108c|joyfox|elix3r|Cseti|stabilityai|Danrisi|rzgar|tori29umai|perpetual3x|AI-Porn|beycanai|ChrisColeTech)/[\w.\-]+/resolve/main/[\w.\-/]+\.safetensors$", url)
                 or re.match(r"^https://huggingface\.co/buckets/tamarmelian/[\w.\-]+/resolve/[\w.\-/]+\.safetensors$", url)) or carpeta not in _CARPETAS:
             fallos.append({"name": url[-60:], "error": "origen o carpeta no permitidos"})
             continue
@@ -2633,7 +2633,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 35, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 36, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
