@@ -241,7 +241,9 @@ def _lora_info(path):
     keys = " ".join(list(head.keys())[:4000])
     low = " ".join(str(meta.get(k, "")) for k in ("modelspec.architecture", "ss_base_model_version", "ss_sd_model_name", "modelspec.title")).lower()
     name = os.path.basename(path).lower()
-    if "wan" in low or "diffusion_model.blocks." in keys or re.search(r"wan[\d._-]|lightx2v", name):
+    if "ltx" in low or "ltx" in os.path.relpath(path, os.path.join(COMFY, "models", "loras")).lower():
+        out["arch"] = "ltx"
+    elif "wan" in low or "diffusion_model.blocks." in keys or re.search(r"wan[\d._-]|lightx2v", name):
         out["arch"] = "wan"
     elif "flux" in low or "double_blocks" in keys:
         out["arch"] = "flux"
