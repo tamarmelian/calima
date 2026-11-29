@@ -242,6 +242,7 @@ export function initComic(ctx) {
   const save = () => store.set('comic', D);
   const waiting = new Map();   // pid -> { res, rej } de trabajos de texto
   let run = null;              // dibujo en curso: { id, total, done, images: Map, pending: Map }
+  let ultimo = null;           // el último cómic dibujado, con sus viñetas en memoria: permite rehacer una suelta
   let busy = '';
 
   // Para escribir guiones, el modelo de texto grande: tarda algo más y cumple mucho mejor el formato y la historia.
@@ -352,7 +353,7 @@ export function initComic(ctx) {
     if (!m) return toast('No veo modelos de imagen en el volumen. Actualiza la lista en Ajustes.');
     const sc = D.script;
     const id = Date.now().toString(36);
-    run = { id, total: 0, done: 0, images: new Map(), pending: new Map(), grafos: new Map(), refs: new Map(), refPend: new Map(), seed: Math.floor(Math.random() * 2 ** 40), title: sc.title, pages: sc.pages.length, saved: 0 };
+    run = { id, total: 0, done: 0, images: new Map(), pending: new Map(), grafos: new Map(), refs: new Map(), refPend: new Map(), guion: sc, seed: Math.floor(Math.random() * 2 ** 40), title: sc.title, pages: sc.pages.length, saved: 0 };
     if (!alta()) return vinetas();
     // Primero, una imagen de cada personaje: la suya guardada si viene de «Mis personajes», o una hoja nueva en el estilo del cómic.
     const st = estilo(); const usados = new Set(sc.pages.flatMap((p) => p.panels.flatMap((x) => x.who)));
@@ -368,49 +369,78 @@ export function initComic(ctx) {
     paint();
   }
 
-  /** Manda todas las viñetas. Con consistencia alta, las que llevan personajes las pinta Qwen Edit copiándolos de su imagen. */
-  async function vinetas() {
+  /** Con un modelo Qwen-Image y su LoRA rápido en el volumen, las viñetas del modo Normal salen en 4 pasos en vez de 30. */
+  function rapido(graph, m) {
+    const lr = m.family === 'qwen' ? (caps.loras || []).find((n) => /Qwen-Image-2512-Lightning-4steps/i.test(n)) : null;
+    const u = lr ? Object.keys(graph).find((k) => graph[k].class_type === 'UNETLoader') : null;
+    if (!u) return graph;
+    for (const [k, n] of Object.entries(graph)) for (const [i, v] of Object.entries(n.inputs || {})) if (Array.isArray(v) && v[0] === u && v[1] === 0) n.inputs[i] = ['c_lt', 0];
+    graph.c_lt = { class_type: 'LoraLoaderModelOnly', inputs: { model: [u, 0], lora_name: lr, strength_model: 1 } };
+    for (const n of Object.values(graph)) if (n.class_type === 'KSampler') { n.inputs.steps = 4; n.inputs.cfg = 1; }
+    return graph;
+  }
+  /** Prepara el grafo de una viñeta. Con consistencia alta, Qwen Edit copia a los personajes de su imagen. */
+  function vineta(pi, qi, seed) {
     const m = modelo(); const st = estilo(); const sc = D.script; const id = run.id; const files = alta() ? qe() : null;
     const looks = Object.fromEntries(sc.characters.map((c) => [c.name, c]));
+    const page = sc.pages[pi]; const panel = page.panels[qi]; const slot = slotsFor(page.panels.length)[qi];
+    const cast = panel.who.map((n) => looks[n]).filter(Boolean).slice(0, 2);
+    // Los nombres propios no le dicen nada al modelo de imagen: se quitan y entra el aspecto del personaje.
+    const names = sc.characters.map((c) => c.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).filter(Boolean);
+    const scene = names.length ? panel.scene.replace(new RegExp(`\\b(?:${names.join('|')})(?:'s)?\\b`, 'gi'), '').replace(/\s+,/g, ',').replace(/\s{2,}/g, ' ').trim() : panel.scene;
+    const hasRef = cast.some((c) => c.upload);
+    const prefix = `calima/comic-${id}-${pi + 1}-${qi + 1}`;
+    const texto = [panel.shot, scene, ...cast.map((c) => c.look)].filter(Boolean).join(', ');
+    if (files) {
+      const conRef = cast.filter((c) => run.refB64.has(c.name));
+      const [w, hh] = sizeFor(ratioOf(slot.w, slot.h), 'qwen');
+      const refs = conRef.map((c, i) => ({ name: `comic-${id}-r${i + 1}-${c.name.toLowerCase().replace(/[^a-z0-9]+/g, '')}.jpg`, data: run.refB64.get(c.name) }));
+      const quien = conRef.length === 2 ? 'The character in image 1 and the character in image 2 appear together, each keeping exactly its own face, body, colors, clothes and drawing style from its reference image. New picture, not a character sheet: ' : conRef.length === 1 ? 'The character in the reference image appears, keeping exactly the same face, body, colors, clothes and drawing style. New picture, not a character sheet: ' : '';
+      const made = composePrompt({ prompt: texto, negative: '', style: st, family: 'qwen', modelName: files.unet, quality: false, hasRef });
+      if (checkLimits({ positive: made.positive, negative: made.negative, hasRef })) return null;
+      return { graph: grafoRef({ files, refs, positive: `${quien}${made.positive}${conRef.length ? ' Full scene with its background, no plain grey backdrop.' : ''}`, w, hh, seed, prefix }), extra: refs.length ? { images: refs } : undefined };
+    }
+    const [w, hh] = sizeFor(ratioOf(slot.w, slot.h), m.family);
+    const made = ctx.prepare(texto, st, m, { w, h: hh, seed, hasRef, prefix });
+    return made.stop ? null : { graph: rapido(made.graph, m) };
+  }
+
+  /** Manda todas las viñetas. */
+  async function vinetas() {
+    const sc = D.script; const id = run.id;
     const b64 = (blob) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = rej; r.readAsDataURL(blob); });
-    const refB64 = new Map();
-    for (const [n, b] of run.refs) { try { refB64.set(n, await b64(await toJpeg(b))); } catch { /* sin esa referencia */ } }
+    run.refB64 = new Map();
+    for (const [n, b] of run.refs) { try { run.refB64.set(n, await b64(await toJpeg(b))); } catch { /* sin esa referencia */ } }
     busy = 'Mandando las viñetas a la gráfica…'; paint();
     for (const [pi, page] of sc.pages.entries()) {
-      const slots = slotsFor(page.panels.length);
       for (const [qi, panel] of page.panels.entries()) {
-        const cast = panel.who.map((n) => looks[n]).filter(Boolean).slice(0, 2);
-        // Los nombres propios no le dicen nada al modelo de imagen: se quitan y entra el aspecto del personaje.
-        const names = sc.characters.map((c) => c.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).filter(Boolean);
-        const scene = names.length ? panel.scene.replace(new RegExp(`\\b(?:${names.join('|')})(?:'s)?\\b`, 'gi'), '').replace(/\s+,/g, ',').replace(/\s{2,}/g, ' ').trim() : panel.scene;
-        const key = `${pi}-${qi}`; const hasRef = cast.some((c) => c.upload);
-        const seed = run.seed + pi * 10 + qi; const prefix = `calima/comic-${id}-${pi + 1}-${qi + 1}`;
-        const conRef = files ? cast.filter((c) => refB64.has(c.name)) : [];
-        let graph; let extra;
-        if (files) {
-          const [w, hh] = sizeFor(ratioOf(slots[qi].w, slots[qi].h), 'qwen');
-          const refs = conRef.map((c, i) => ({ name: `comic-${id}-r${i + 1}-${c.name.toLowerCase().replace(/[^a-z0-9]+/g, '')}.jpg`, data: refB64.get(c.name) }));
-          const quien = conRef.length === 2 ? 'The character in image 1 and the character in image 2 appear together, each keeping exactly its own face, body, colors, clothes and drawing style from its reference image. New picture, not a character sheet: ' : conRef.length === 1 ? 'The character in the reference image appears, keeping exactly the same face, body, colors, clothes and drawing style. New picture, not a character sheet: ' : '';
-          const made = composePrompt({ prompt: [panel.shot, scene, ...cast.map((c) => c.look)].filter(Boolean).join(', '), negative: '', style: st, family: 'qwen', modelName: files.unet, quality: false, hasRef });
-          if (checkLimits({ positive: made.positive, negative: made.negative, hasRef })) { panel.blocked = true; continue; }
-          graph = grafoRef({ files, refs, positive: `${quien}${made.positive}${conRef.length ? ' Full scene with its background, no plain grey backdrop.' : ''}`, w, hh, seed, prefix });
-          if (refs.length) extra = { images: refs };
-        } else {
-          const [w, hh] = sizeFor(ratioOf(slots[qi].w, slots[qi].h), m.family);
-          const made = ctx.prepare([panel.shot, scene, ...cast.map((c) => c.look)].filter(Boolean).join(', '), st, m, { w, h: hh, seed, hasRef, prefix });
-          if (made.stop) { panel.blocked = true; continue; }
-          graph = made.graph;
-        }
+        const key = `${pi}-${qi}`;
+        const v = vineta(pi, qi, run.seed + pi * 10 + qi);
+        if (!v) { panel.blocked = true; continue; }
         delete panel.blocked;
         try {
           const meta = { comic: { id, page: pi, panel: qi } };
-          const job = await ctx.jobs.submit(graph, meta, null, extra);
-          run.pending.set(job.pid, key); run.total++; run.grafos.set(key, { graph, meta, extra, veces: 0 });
+          const job = await ctx.jobs.submit(v.graph, meta, null, v.extra);
+          run.pending.set(job.pid, key); run.total++; run.grafos.set(key, { graph: v.graph, meta, extra: v.extra, veces: 0 });
         } catch (e) { toast(explain(e), 6000); }
       }
     }
     if (!run.total) { run = null; busy = ''; paint(); return toast('No se pudo lanzar ninguna viñeta.'); }
     busy = `Dibujando: 0 de ${run.total} viñetas`; paint();
+  }
+
+  /** Rehacer una sola viñeta del último cómic dibujado (mientras la app siga abierta): sale con otra semilla y se vuelve a montar su página. */
+  async function rehacer(pi, qi) {
+    if (!ultimo || run) return;
+    run = { ...ultimo, total: 1, done: 0, pending: new Map(), grafos: new Map(), refPend: new Map(), saved: 0, redo: true };
+    const v = vineta(pi, qi, Math.floor(Math.random() * 2 ** 40));
+    if (!v) { run = null; return toast('Esa viñeta no se puede generar con los límites actuales.'); }
+    busy = `Rehaciendo la viñeta ${qi + 1} de la página ${pi + 1}…`; paint();
+    try {
+      const meta = { comic: { id: run.id, page: pi, panel: qi } }; const key = `${pi}-${qi}`;
+      const job = await ctx.jobs.submit(v.graph, meta, null, v.extra);
+      run.pending.set(job.pid, key); run.grafos.set(key, { graph: v.graph, meta, extra: v.extra, veces: 0 });
+    } catch (e) { run = null; busy = ''; paint(); toast(explain(e), 6000); }
   }
 
   async function finishPage(pi) {
@@ -458,9 +488,9 @@ export function initComic(ctx) {
     const after = async () => {
       if (!left) await finishPage(pi).catch(() => toast('No se pudo montar una página.'));
       if (run && run.pending.size === 0) {
-        const n = run.saved; run = null; busy = '';
-        toast(`Cómic listo: ${n} páginas en la galería.`, 5000);
-        if (ctx.view() === 'comic') ctx.showGallery();
+        const n = run.saved; const era = run.redo; ultimo = run; run = null; busy = '';
+        toast(era ? 'Viñeta rehecha: su página está actualizada en la galería.' : `Cómic listo: ${n} páginas en la galería. Si una viñeta no te convence, vuelve aquí y dale a «Rehacer».`, 7000);
+        if (ctx.view() === 'comic') { if (era) paint(); else ctx.showGallery(); }
       } else paint();
     };
     after();
@@ -541,7 +571,7 @@ export function initComic(ctx) {
       sc ? [h('h3', sc.title),
         sc.characters.map((c) => h('p.note', h('b', { style: { color: 'var(--cal)' } }, c.name), ': ', c.look)),
         sc.pages.map((p, i) => h('div', null, h('div.row', h('span', `Página ${i + 1}`, h('small', p.summary)), h('em', `${p.panels.length} viñetas`)),
-          p.panels.map((x) => h('p.note', { style: { margin: '4px 0 4px 12px' } }, x.caption || x.dialogue.map((d) => `${d.who}: ${d.text}`).join(' / ') || x.scene))))] : null,
+          p.panels.map((x, q) => h('p.note', { style: { margin: '4px 0 4px 12px' } }, x.caption || x.dialogue.map((d) => `${d.who}: ${d.text}`).join(' / ') || x.scene, ultimo && !working && ultimo.guion === sc ? h('button.link', { style: { padding: '2px 8px' }, onclick: () => rehacer(i, q) }, 'Rehacer') : null))))] : null,
     );
   }
 
