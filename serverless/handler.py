@@ -2106,10 +2106,15 @@ def op_bajar(inp):
     t0 = time.time()
     hechos, fallos, hilos = [], [], []
 
-    def baja(url, carpeta):
+    def baja(url, carpeta, rehacer=False):
         nombre = _safe(url.split("?")[0].rsplit("/", 1)[-1])
         dst = os.path.join(COMFY, "models", carpeta, nombre)
+        total = [0]
         try:
+            if rehacer:                              # una descarga que quedó mal (se cortó con el volumen lleno): fuera y de nuevo
+                for viejo in (dst, dst + ".part"):
+                    if os.path.isfile(viejo):
+                        os.remove(viejo)
             if os.path.isfile(dst) and os.path.getsize(dst) > 0:
                 hechos.append({"name": nombre, "ya": True, "size": os.path.getsize(dst)})
                 return
@@ -2124,6 +2129,8 @@ def op_bajar(inp):
                 req = urllib.request.Request(url, headers=cab)
                 try:
                     with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "ab" if r.status == 206 else "wb") as fh:
+                        cr = re.search(r"/(\d+)$", r.headers.get("Content-Range") or "")
+                        total[0] = int(cr.group(1)) if cr else (int(r.headers.get("Content-Length") or 0) if r.status == 200 else total[0])
                         shutil.copyfileobj(r, fh, 8 << 20)
                     break
                 except urllib.error.HTTPError as exc:
@@ -2139,6 +2146,9 @@ def op_bajar(inp):
                     time.sleep(3)
             else:
                 raise RuntimeError("no pude terminar la descarga" + (": " + ult[:80] if ult else ""))
+            if total[0] and os.path.getsize(tmp) != total[0]:      # no pesa lo que dice el servidor: está roto, no se da por bueno
+                os.remove(tmp)
+                raise RuntimeError("la descarga quedó incompleta o dañada; vuelve a lanzarla")
             os.replace(tmp, dst)
             hechos.append({"name": nombre, "size": os.path.getsize(dst)})
         except Exception as exc:
@@ -2149,7 +2159,7 @@ def op_bajar(inp):
                 or re.match(r"^https://huggingface\.co/buckets/tamarmelian/[\w.\-]+/resolve/[\w.\-/]+\.safetensors$", url)) or carpeta not in _CARPETAS:
             fallos.append({"name": url[-60:], "error": "origen o carpeta no permitidos"})
             continue
-        h = threading.Thread(target=baja, args=(url, carpeta), daemon=True)
+        h = threading.Thread(target=baja, args=(url, carpeta, bool(it.get("rehacer"))), daemon=True)
         h.start()
         hilos.append(h)
     for h in hilos:
@@ -2287,7 +2297,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 24, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 25, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
