@@ -476,6 +476,56 @@ def op_get(inp):
     return {"data": base64.b64encode(raw).decode("ascii"), "size": size, "offset": off, "eof": off + len(raw) >= size}
 
 
+def op_alfa(inp):
+    """Recorta el sujeto de un clip con su mate (blanco = sujeto) y lo deja listo para un juego: hoja de sprites PNG con transparencia, los fotogramas sueltos en un zip y, si se puede, un WebM con canal alfa."""
+    import math
+    import zipfile
+    pid = inp["pid"]
+    src, mate = _pfile(pid, inp["name"]), _pfile(pid, inp["mate"])
+    if not (os.path.isfile(src) and os.path.isfile(mate)):
+        return {"error": "missing", "detail": {"message": "Falta el clip o su mate"}}
+    base = re.sub(r"\.\w+$", "", os.path.basename(src))
+    fps = max(4, min(30, int(inp.get("fps", 12))))
+    alto = max(64, min(1080, int(inp.get("alto", 384)))) // 2 * 2
+    cols = max(1, min(16, int(inp.get("cols", 8))))
+    info = subprocess.run([_ffmpeg(), "-i", mate], capture_output=True, text=True, timeout=30).stderr or ""
+    m = re.search(r"Video:.*?\b(\d{3,4})x(\d{3,4})\b", info)
+    if not m:
+        return {"error": "bad", "detail": {"message": "No pude leer el mate"}}
+    mw, mh = int(m.group(1)), int(m.group(2))
+    folder = _pdir(pid)
+    tmp = os.path.join(folder, base + "-png")
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp)
+    # el clip se encuadra igual que el mate (que se hizo recortando al centro), se le pega el mate como canal alfa y se baja a los fotogramas por segundo del juego
+    grafo = ("[0:v]scale=%d:%d:force_original_aspect_ratio=increase:flags=lanczos,crop=%d:%d,format=rgba[c];"
+             "[1:v]format=gray,curves=all='0/0 0.08/0 0.92/1 1/1'[m];[c][m]alphamerge,fps=%d,scale=-2:%d:flags=lanczos[o]" % (mw, mh, mw, mh, fps, alto))
+    res = subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-i", src, "-i", mate, "-filter_complex", grafo, "-map", "[o]", os.path.join(tmp, "%04d.png")], capture_output=True, text=True, timeout=900)
+    frames = sorted(f for f in os.listdir(tmp) if f.endswith(".png"))
+    if res.returncode != 0 or not frames:
+        return {"error": "ffmpeg", "detail": {"message": "No pude recortar el clip: " + (res.stderr or "")[-300:]}}
+    n = len(frames)
+    rows = int(math.ceil(n / float(cols)))
+    hoja = base + "-sprites.png"
+    res = subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-framerate", str(fps), "-i", os.path.join(tmp, "%04d.png"), "-vf", "tile=%dx%d:color=0x00000000" % (cols, rows), "-frames:v", "1", _pfile(pid, hoja)], capture_output=True, text=True, timeout=600)
+    if res.returncode != 0:
+        return {"error": "ffmpeg", "detail": {"message": "No pude montar la hoja de sprites: " + (res.stderr or "")[-300:]}}
+    info = subprocess.run([_ffmpeg(), "-i", os.path.join(tmp, frames[0])], capture_output=True, text=True, timeout=30).stderr or ""
+    m = re.search(r"Video:.*?\b(\d{2,4})x(\d{2,4})\b", info)
+    fw, fh = (int(m.group(1)), int(m.group(2))) if m else (0, alto)
+    zname = base + "-png.zip"
+    with zipfile.ZipFile(_pfile(pid, zname), "w", zipfile.ZIP_STORED) as z:
+        for f in frames:
+            z.write(os.path.join(tmp, f), f)
+    webm = base + "-alfa.webm"
+    res = subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-framerate", str(fps), "-i", os.path.join(tmp, "%04d.png"), "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-b:v", "0", "-crf", "28", "-an", _pfile(pid, webm)], capture_output=True, text=True, timeout=900)
+    if res.returncode != 0 or not os.path.isfile(_pfile(pid, webm)):
+        webm = None
+    shutil.rmtree(tmp, ignore_errors=True)
+    tam = lambda nm: os.path.getsize(_pfile(pid, nm)) if nm else 0
+    return {"hoja": hoja, "hoja_size": tam(hoja), "zip": zname, "zip_size": tam(zname), "webm": webm, "webm_size": tam(webm), "frames": n, "cols": cols, "rows": rows, "fw": fw, "fh": fh, "fps": fps}
+
+
 def op_ls(inp):
     path = _pdir(inp["pid"], create=False)
     if not os.path.isdir(path):
@@ -2280,7 +2330,7 @@ def op_modelos(inp):
     return {"files": sorted(out, key=lambda x: x["path"])}
 
 
-OPS = {"copiar": op_copiar, "bajar": op_bajar, "voz": op_voz, "portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "nodos": op_nodos, "hoja_ref": op_hoja_ref, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra}
+OPS = {"copiar": op_copiar, "bajar": op_bajar, "voz": op_voz, "portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "nodos": op_nodos, "hoja_ref": op_hoja_ref, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra, "alfa": op_alfa}
 
 
 _viejo = {"t": 0.0, "si": False}
@@ -2330,7 +2380,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 28, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 29, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
