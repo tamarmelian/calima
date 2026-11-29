@@ -476,6 +476,67 @@ def op_get(inp):
     return {"data": base64.b64encode(raw).decode("ascii"), "size": size, "offset": off, "eof": off + len(raw) >= size}
 
 
+def op_mejora(inp):
+    """Pasa un vídeo entero por una pasada de IA (restaurar metraje viejo, subir detalle) a trozos de 5 segundos y lo vuelve a unir con su sonido. Reanudable: los trozos ya hechos no se repiten."""
+    import math
+    pid = inp["pid"]
+    src = _pfile(pid, inp["name"])
+    if not os.path.isfile(src) or not isinstance(inp.get("wf"), dict):
+        return {"error": "missing", "detail": {"message": "Falta el vídeo o la pasada que hay que darle"}}
+    info = subprocess.run([_ffmpeg(), "-i", src], capture_output=True, text=True, timeout=60).stderr or ""
+    m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", info)
+    dur = (int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))) if m else 0.0
+    if dur < 0.3:
+        return {"error": "bad", "detail": {"message": "No pude leer ese vídeo"}}
+    TR = 121 / 24.0
+    tope = max(1, min(12, int(inp.get("trozos", 6))))
+    n = min(tope, int(math.ceil(dur / TR - 0.02)))
+    pasada = re.sub(r"[^a-z0-9]", "", str(inp.get("id") or "mj").lower())[:8] or "mj"
+    base = re.sub(r"\.\w+$", "", os.path.basename(src))
+    desc = re.sub(r"\s+", " ", str(inp.get("desc") or "")).strip()[:600] or "the scene of the source video"
+    hechos = []
+    for k in range(n):
+        pieza = "%s-t%03d.mp4" % (base, k)
+        salida = "%s-%s-t%03d.mp4" % (base, pasada, k)
+        if not (os.path.isfile(_pfile(pid, salida)) and os.path.getsize(_pfile(pid, salida)) > 1000):
+            if not os.path.isfile(_pfile(pid, pieza)):      # cada trozo, a 24 fps y relleno hasta 121 fotogramas repitiendo el último (el final se recorta al unir)
+                res = subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-ss", "%.4f" % (k * TR), "-i", src, "-an", "-vf", "fps=24,tpad=stop_mode=clone:stop_duration=6", "-frames:v", "121",
+                                      "-c:v", "libx264", "-preset", "veryfast", "-crf", "12", "-pix_fmt", "yuv420p", _pfile(pid, pieza)], capture_output=True, text=True, timeout=600)
+                if res.returncode != 0:
+                    return {"error": "ffmpeg", "detail": {"message": "No pude trocear el vídeo: " + (res.stderr or "")[-200:]}}
+            tag = "%s%s%03d" % (re.sub(r"[^a-z0-9]", "", base.lower())[:20], pasada, k)
+            wf = json.loads(json.dumps(inp["wf"]))
+            for node in wf.values():
+                for kk, v in list(node.get("inputs", {}).items()):
+                    if isinstance(v, str) and "CALIMA_" in v:
+                        node["inputs"][kk] = v.replace("CALIMA_VID", tag + ".mp4").replace("CALIMA_TAG", tag).replace("CALIMA_DESC", desc)
+            res = run_prompt({"workflow": wf, "timeout": 2400, "save": {"pid": pid, "name": salida}, "solo_guardar": True, "copias": [{"pid": pid, "name": pieza, "as": tag + ".mp4"}]})
+            if not res.get("saved"):
+                return {"error": "ia", "detail": {"message": "Falló el trozo %d de %d (los anteriores quedan hechos: vuelve a lanzarlo y sigue desde ahí). %s" % (k + 1, n, json.dumps(res.get("detail") or "", ensure_ascii=False)[:160])}, "hechos": len(hechos), "total": n}
+        hechos.append(_pfile(pid, salida))
+    out = _pfile(pid, inp.get("out") or (base + "-" + pasada + ".mp4"))
+    lst = os.path.join(_pdir(pid), base + "-" + pasada + ".txt")
+    with open(lst, "w") as fh:
+        fh.write("".join("file '%s'\n" % p for p in hechos))
+    cmd = [_ffmpeg(), "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", lst, "-i", src, "-map", "0:v:0", "-map", "1:a:0?", "-t", "%.3f" % min(dur, n * TR),
+           "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out + ".tmp.mp4"]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
+    try:
+        os.remove(lst)
+    except OSError:
+        pass
+    if res.returncode != 0 or not os.path.isfile(out + ".tmp.mp4"):
+        return {"error": "ffmpeg", "detail": {"message": "No pude unir los trozos: " + (res.stderr or "")[-200:]}}
+    os.replace(out + ".tmp.mp4", out)
+    for k in range(n):                                  # los trozos de trabajo ya no hacen falta
+        for nm in ("%s-t%03d.mp4" % (base, k), "%s-%s-t%03d.mp4" % (base, pasada, k)):
+            try:
+                os.remove(_pfile(pid, nm))
+            except OSError:
+                pass
+    return {"saved": os.path.basename(out), "size": os.path.getsize(out), "trozos": n, "segundos": round(min(dur, n * TR), 1), "recortado": dur > n * TR + 0.3}
+
+
 def op_minis(inp):
     """Miniatura de cada plano ya rodado (un fotograma de hacia la mitad) para el guion gráfico. Se guarda al lado del clip y solo se rehace si el clip cambia."""
     out = {}
@@ -2349,7 +2410,7 @@ def op_modelos(inp):
     return {"files": sorted(out, key=lambda x: x["path"])}
 
 
-OPS = {"copiar": op_copiar, "bajar": op_bajar, "voz": op_voz, "portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "nodos": op_nodos, "hoja_ref": op_hoja_ref, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra, "alfa": op_alfa, "minis": op_minis}
+OPS = {"copiar": op_copiar, "bajar": op_bajar, "voz": op_voz, "portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "nodos": op_nodos, "hoja_ref": op_hoja_ref, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra, "alfa": op_alfa, "minis": op_minis, "mejora": op_mejora}
 
 
 _viejo = {"t": 0.0, "si": False}
@@ -2399,7 +2460,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 30, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 31, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
