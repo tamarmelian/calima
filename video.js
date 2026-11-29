@@ -1758,9 +1758,9 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
   let L = Object.assign({ texto: '', ratio: '16:9' }, store.get('suelto', {}));
   let sImg = null; let sFin = null; let sBusy = '';
   const saveS = () => store.set('suelto', L);
-  function animar(blob) {
+  function animar(blob, limpia) {      // limpia: imagen creada aquí desde texto, no sale de una foto subida
     if (sImg) URL.revokeObjectURL(sImg.url);
-    sImg = { blob, url: URL.createObjectURL(blob) };
+    sImg = { blob, url: URL.createObjectURL(blob), clean: !!limpia };
     mode = 'suelto'; store.set('videoMode', mode); show();
   }
   async function sueltoGo() {
@@ -1801,7 +1801,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       input.workflow = g;
       if (text) {
         const llm = llmName();
-        if (llm) input.texto = { es: text, neg: '', mejorar: L.mejorar !== false, modo: 'nl', has_ref: !!sImg, llm: llmGraph({ llm, prompt: 'x', maxLength: 400, seed: 1 }) };
+        if (llm) input.texto = { es: text, neg: '', mejorar: L.mejorar !== false, modo: 'nl', has_ref: !!sImg && !sImg.clean, llm: llmGraph({ llm, prompt: 'x', maxLength: 400, seed: 1 }) };
         else for (const n of Object.values(g)) for (const [k, v] of Object.entries(n.inputs || {})) if (typeof v === 'string') n.inputs[k] = v.replace('CALIMA_IMG', text).replace('CALIMA_NEG', '');
       }
       sBusy = sImg ? 'Animando tu imagen: unos 3 minutos' : 'Creando la imagen y animándola: unos 4 minutos'; paint();
@@ -1827,7 +1827,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       ta, h('div', { style: { display: 'flex', gap: '8px', margin: '8px 0' } }, micBtn(() => $('#sueltoTxt'))),
       h('button.row', { disabled: working, onclick: () => (sImg ? (URL.revokeObjectURL(sImg.url), sImg = null, paint()) : imgIn.click()) },
         sImg ? h('img', { src: sImg.url, alt: '', style: { width: '64px', height: '64px', objectFit: 'cover', borderRadius: '10px', marginRight: '12px' } }) : null,
-        h('span', sImg ? 'Se anima esta imagen' : 'Partir de una imagen (opcional)', h('small', sImg ? 'Toca para quitarla y generar desde el texto.' : 'Si no pones ninguna, la imagen se crea a partir del texto y luego se anima.')), h('em', sImg ? 'Quitar' : 'Elegir')),
+        h('span', sImg ? 'Se anima esta imagen' : 'Partir de una imagen (opcional)', h('small', sImg ? (sImg.clean ? 'Creada en Calima: se anima tal cual, sea del tipo que sea. Toca para quitarla.' : 'Subida desde el dispositivo: con fotos de personas reales no se hace contenido sexual. Toca para quitarla.') : 'Si no pones ninguna, la imagen se crea a partir del texto y luego se anima.')), h('em', sImg ? 'Quitar' : 'Elegir')),
       sImg && con ? h('button.row', { disabled: working, onclick: () => (sFin ? (URL.revokeObjectURL(sFin.url), sFin = null, paint()) : finIn.click()) },
         sFin ? h('img', { src: sFin.url, alt: '', style: { width: '64px', height: '64px', objectFit: 'cover', borderRadius: '10px', marginRight: '12px' } }) : null,
         h('span', sFin ? 'El vídeo acaba en esta imagen' : 'Imagen final (opcional)', h('small', sFin ? 'La IA inventa el camino entre la primera y la última. Toca para quitarla.' : 'Primer y último fotograma: para transiciones, transformaciones o un antes y después.')), h('em', sFin ? 'Quitar' : 'Elegir')) : null,
