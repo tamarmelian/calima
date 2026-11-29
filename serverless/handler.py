@@ -2135,6 +2135,48 @@ def op_copiar(inp):
     return {"name": os.path.basename(dst), "size": os.path.getsize(dst)}
 
 
+def _hoja_ref(pid, refs, w=768, h=448, salida="ingredientes.jpg"):
+    """Hoja de referencia para el LoRA Ingredients de LTX: fondo negro, sin texto, y por cada personaje un primer plano de la cara y la imagen entera."""
+    from PIL import Image, ImageOps
+    refs = [r for r in refs if os.path.isfile(_pfile(pid, r))][:3]
+    if not refs:
+        return None
+    hoja = Image.new("RGB", (w, h), (0, 0, 0))
+    vertical = h > w
+    n = len(refs)
+    m = 8
+    for k, r in enumerate(refs):
+        im = ImageOps.exif_transpose(Image.open(_pfile(pid, r))).convert("RGB")
+        if vertical:                                # una franja horizontal por personaje
+            x0, y0, cw, ch = 0, k * h // n, w, h // n
+        else:                                       # una franja vertical por personaje
+            x0, y0, cw, ch = k * w // n, 0, w // n, h
+        lado = min(im.width, int(im.height * 0.62))
+        cara = im.crop(((im.width - lado) // 2, 0, (im.width + lado) // 2, lado))
+        if (cw >= ch) or n == 1:                    # cara a un lado y cuerpo al otro
+            a = (cw * 45 // 100 - m * 2, ch - m * 2)
+            b = (cw - a[0] - m * 3, ch - m * 2)
+            pa, pb = (x0 + m, y0 + m), (x0 + a[0] + m * 2, y0 + m)
+        else:                                       # cara arriba y cuerpo abajo
+            a = (cw - m * 2, ch * 45 // 100 - m * 2)
+            b = (cw - m * 2, ch - a[1] - m * 3)
+            pa, pb = (x0 + m, y0 + m), (x0 + m, y0 + a[1] + m * 2)
+        for trozo, caja, pos in ((cara, a, pa), (im, b, pb)):
+            t = ImageOps.contain(trozo, caja, Image.LANCZOS)
+            hoja.paste(t, (pos[0] + (caja[0] - t.width) // 2, pos[1] + (caja[1] - t.height) // 2))
+    out = _pfile(pid, salida)
+    hoja.save(out, "JPEG", quality=93)
+    return salida
+
+
+def op_hoja_ref(inp):
+    name = _hoja_ref(inp["pid"], [_safe(x) for x in (inp.get("refs") or [])], int(inp.get("w") or 768), int(inp.get("h") or 448), _safe(inp.get("out") or "ingredientes.jpg"))
+    if not name:
+        return {"error": "missing", "detail": {"message": "No hay imágenes de referencia en el proyecto"}}
+    with open(_pfile(inp["pid"], name), "rb") as fh:
+        return {"name": name, "data": base64.b64encode(fh.read()).decode("ascii")}
+
+
 def op_nodo(inp):
     """Definición de nodos de ComfyUI por nombre (para comprobar entradas antes de montar un grafo)."""
     out = {}
@@ -2162,7 +2204,7 @@ def op_modelos(inp):
     return {"files": sorted(out, key=lambda x: x["path"])}
 
 
-OPS = {"copiar": op_copiar, "bajar": op_bajar, "voz": op_voz, "portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "nodos": op_nodos, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra}
+OPS = {"copiar": op_copiar, "bajar": op_bajar, "voz": op_voz, "portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "nodos": op_nodos, "hoja_ref": op_hoja_ref, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra}
 
 
 def handler(job):
@@ -2180,7 +2222,7 @@ def handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 19, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 20, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
