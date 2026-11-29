@@ -331,6 +331,10 @@ export const LTX_FX = [
   { id: 'dibujo', name: 'Pasar a dibujo animado', rx: /iclora-cartoon|ic-lora-cel/i, hint: 'Redibuja el plano como animación tradicional, copiando la interpretación.', w: 1152, h: 672, n: 97,
     pos: 'Live-action footage of CALIMA_DESC, re-animated as traditional hand-drawn cel animation with clean ink outlines and flat painted colors.',
     neg: '' },
+  { id: 'reencuadre', name: 'Reencuadrar (rellenar con IA)', rx: /ic-lora-in-outpainting/i, reframe: true,
+    hint: 'Pasa un plano horizontal a vertical o cuadrado sin recortarlo: la IA pinta lo que falta arriba y abajo (o a los lados). El formato lo marca el del proyecto.',
+    pos: 'CALIMA_DESC. The frame is extended beyond its original borders with a seamless, natural continuation of the same environment, same lighting, same perspective and same camera movement.',
+    neg: 'borders, black bars, letterbox, frame, split screen, duplicated subject, text, watermark' },
 ];
 /** Grafo de un efecto de LTX: una pasada destilada al tamaño del efecto, con el clip (CALIMA_VID) como guía. Conserva el sonido del clip. */
 export function ltxFxGraph(fx, { files, lora, vertical, cuadrado, fuerza = 1 }) {
@@ -339,7 +343,7 @@ export function ltxFxGraph(fx, { files, lora, vertical, cuadrado, fuerza = 1 }) 
   else if (vertical) [w, hh] = [hh, w];
   const N = fx.n || 121; const F = 24;
   const n = (c, i) => ({ class_type: c, inputs: i });
-  return {
+  const g = {
     x_te: n('CLIPLoader', { clip_name: files.te, type: 'ltxv', device: 'default' }),
     x_pos: n('CLIPTextEncode', { clip: ['x_te', 0], text: fx.pos }),
     x_neg: n('CLIPTextEncode', { clip: ['x_te', 0], text: [fx.neg, 'worst quality, inconsistent motion, blurry, jittery, distorted'].filter(Boolean).join(', ') }),
@@ -364,6 +368,15 @@ export function ltxFxGraph(fx, { files, lora, vertical, cuadrado, fuerza = 1 }) 
     x_v: n('CreateVideo', { images: ['x_dec', 0], audio: ['x_c', 1], fps: F }),
     x_s: n('SaveVideo', { video: ['x_v', 0], filename_prefix: 'calima/CALIMA_TAG', format: 'mp4', codec: 'h264' }),
   };
+  if (fx.reframe) {      // el plano entero cabe dentro del formato nuevo; lo que sobra se marca en verde y LTX lo pinta; al final se vuelve a poner el original encima
+    g.x_n = n('ImageFromBatch', { image: ['x_c', 0], batch_index: 0, length: N });
+    g.x_fit = n('ImagePadForOutpaintTargetSize', { image: ['x_n', 0], target_width: w, target_height: hh, feathering: 0, upscale_method: 'lanczos' });
+    g.x_pre = n('LTXVInpaintPreprocess', { images: ['x_fit', 0], mask: ['x_fit', 1] });
+    g.x_gd.inputs.image = ['x_pre', 0];
+    g.x_bl = n('LTXVLaplacianPyramidBlend', { image_a: ['x_dec', 0], image_b: ['x_fit', 0], mask: ['x_fit', 1], trim_to_shortest: true, mask_low_res_dilation: 5 });
+    g.x_v.inputs.images = ['x_bl', 0];
+  }
+  return g;
 }
 /** LoRA de LTX que cambian cómo se mueve o se ve un plano al rodarlo. Cada uno con lo que pide su ficha: fuerza, palabra clave o mando de velocidad. */
 export const LTX_MOV = [
