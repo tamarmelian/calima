@@ -524,6 +524,26 @@ def _fuente():
     return path
 
 
+def _ambiente(clips, inis, durs, folder):
+    """Pista con el sonido propio de cada plano, en fila y recortado igual que la imagen. None si ningún plano trae sonido."""
+    cmd, g, n, alguno = [_ffmpeg(), "-y", "-loglevel", "error"], [], 0, False
+    for i, p in enumerate(clips):
+        info = subprocess.run([_ffmpeg(), "-i", p], capture_output=True, text=True, timeout=30).stderr or ""
+        if re.search(r"Stream #\d+:\d+.*Audio:", info):
+            cmd += ["-i", p]
+            g.append("[%d:a]atrim=start=%.4f:duration=%.4f,asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,apad=whole_dur=%.4f[a%d]" % (n, inis[i], durs[i], durs[i], i))
+            n += 1
+            alguno = True
+        else:
+            g.append("anullsrc=r=48000:cl=stereo,atrim=duration=%.4f[a%d]" % (durs[i], i))
+    if not alguno:
+        return None
+    g.append("".join("[a%d]" % i for i in range(len(clips))) + "concat=n=%d:v=0:a=1[out]" % len(clips))
+    dst = os.path.join(folder, "ambiente.wav")
+    res = subprocess.run(cmd + ["-filter_complex", ";".join(g), "-map", "[out]", dst], capture_output=True, text=True, timeout=900)
+    return dst if res.returncode == 0 and os.path.isfile(dst) and os.path.getsize(dst) > 1000 else None
+
+
 def op_montar(inp):
     """Une los planos en orden con la transición elegida, aplica el efecto, escala la calidad y pone la canción."""
     t0 = time.time()
@@ -623,6 +643,14 @@ def op_montar(inp):
     hay_audio = bool(audio and os.path.isfile(audio))
     if hay_audio:
         cmd += ["-ss", str(max(0.0, float(inp.get("start", 0)))), "-i", audio]
+    amb = None
+    if inp.get("sonido_planos") and not inp.get("bucle"):      # el sonido que graba LTX en cada plano (ambiente, pasos, voces), con los mismos cortes que la imagen
+        try:
+            amb = _ambiente(clips, inis, durs, folder)
+        except Exception:
+            amb = None
+        if amb:
+            cmd += ["-i", amb]
     dur = float(inp["duration"]) if inp.get("duration") else None
     post = []
     efecto = _EFECTOS.get(str(inp.get("efecto") or ""))
@@ -713,15 +741,20 @@ def op_montar(inp):
     post.append("format=yuv420p")
     grafo.append(base + ",".join(post) + "[v]")
     cmd += ["-filter_complex", ";".join(grafo), "-map", "[v]"]
-    if hay_audio:
-        cmd += ["-map", "%d:a:0" % n_in, "-c:a", "aac", "-b:a", "192k", "-shortest"]
+    if amb or hay_audio:
         af = []
         if inp.get("norm", True):                    # al nivel que piden YouTube y Spotify, sin picos
             af.append("loudnorm=I=-14:TP=-1.5:LRA=11")
         if fade and dur and dur > fade * 3:
             af.append(f"afade=t=in:st=0:d={min(fade, 0.3)},afade=t=out:st={dur - fade:.3f}:d={fade}")
-        if af:
-            cmd += ["-af", ",".join(af), "-ar", "48000"]
+        if hay_audio and amb:                        # canción delante y el sonido de los planos por debajo; los filtros van dentro del mismo grafo
+            vol = max(0.05, min(1.0, float(inp.get("sonido_vol", 0.35))))
+            cmd[cmd.index("-filter_complex") + 1] += ";[%d:a]aresample=48000[sa];[%d:a]volume=%.2f[sb];[sa][sb]amix=inputs=2:duration=first:normalize=0%s[am]" % (n_in, n_in + 1, vol, "".join("," + x for x in af))
+            cmd += ["-map", "[am]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-shortest"]
+        else:
+            cmd += ["-map", "%d:a:0" % n_in, "-c:a", "aac", "-b:a", "192k", "-shortest"]
+            if af:
+                cmd += ["-af", ",".join(af), "-ar", "48000"]
     else:
         cmd += ["-an"]
     if dur:
@@ -2297,7 +2330,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 25, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 26, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
