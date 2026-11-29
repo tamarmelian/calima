@@ -118,7 +118,7 @@ function prepare(text, st, m, o) {
 const video = initVideo({
   app, prepare, model, icoBtn, sheet: (t, b) => sheet(t, b),
   limits: (text, hasRef) => checkLimits({ positive: text, negative: '', hasRef }),
-  memoria: () => memoriaEnvio(),
+  memoria: () => memoriaEnvio(), votar: (id, v, t, motivos) => votarTexto(id, v, t, motivos), motivos: () => MOTIVOS,
   onGallery: () => { if (view === 'gallery') showGallery(); },
   download: async (id) => { const it = await itemsById([id]); if (!it.length) return false; await saveItems(it); return true; },
   view: () => view, setView: (v) => { view = v; }, showCreate: () => showCreate(),
@@ -629,11 +629,24 @@ function memoriaEnvio() {
   const txt = (v) => m.votos.filter((x) => x.v === v).slice(-8).map((x) => x.t);
   return { gusta: txt(1), evita: txt(-1), notas: m.notas.split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 8) };
 }
-async function vote(it, v) {
+const MOTIVOS = [['cuerpo', 'Cuerpo deformado o partido', 'deformed or split body, broken anatomy'], ['cara', 'Cara rara', 'distorted or melted face'], ['manos', 'Manos mal', 'bad hands, extra or fused fingers'],
+  ['reves', 'Imagen al revés o partida', 'upside down image, split frame, collage'], ['nopedi', 'No es lo que pedí', 'does not follow the description'], ['estilo', 'Estilo equivocado', 'wrong visual style'],
+  ['mov', 'Movimiento raro', 'unnatural jerky motion, morphing'], ['feo', 'Feo sin más', 'ugly, low quality result']];
+/** Nota suelta a algo que no está en la galería (un plano de un vídeo): entra en la misma memoria que los votos. */
+function votarTexto(id, v, texto, motivos = []) {
+  const m = memoria();
+  m.votos = m.votos.filter((x) => x.id !== id);
+  const pegas = motivos.map((k) => (MOTIVOS.find((x) => x[0] === k) || [])[2]).filter(Boolean).join('; ');
+  if (v && texto) m.votos.push({ id, v, t: (pegas ? `AVOID ${pegas} | ` : '') + String(texto).slice(0, 220) });
+  m.votos = m.votos.slice(-80);
+  store.set('memoria', m);
+}
+async function vote(it, v, motivos = []) {
   const m = memoria();
   m.votos = m.votos.filter((x) => x.id !== it.id);
   const t = [it.promptEn || it.prompt, it.styleName && `style: ${it.styleName}`, it.model && `model: ${short(it.model)}`, it.kind === 'video' ? 'music video' : ''].filter(Boolean).join(' | ').slice(0, 260);
-  if (v && t) m.votos.push({ id: it.id, v, t, m: it.model || '', s: it.styleName || '' });
+  const pegas = v < 0 ? motivos.map((k) => (MOTIVOS.find((x) => x[0] === k) || [])[2]).filter(Boolean).join('; ') : '';
+  if (v && t) m.votos.push({ id: it.id, v, t: (pegas ? `AVOID ${pegas} | ` : '') + t, m: it.model || '', s: it.styleName || '' });
   m.votos = m.votos.slice(-80);
   store.set('memoria', m);
   it.vote = v;
@@ -642,12 +655,18 @@ async function vote(it, v) {
 }
 function voteSheet(it) {
   sheet('¿Qué tal ha salido?', (s) => {
-    const opt = (v, label, note) => h('button.row', { onclick: async () => { await vote(it, v); s.close(); toast(v ? 'Apuntado. La IA lo tendrá en cuenta.' : 'Sin nota.'); } }, h('span', label, h('small', note)), h('em', (it.vote || 0) === v ? 'Elegido' : ''));
-    s.body.append(
-      opt(1, 'Bien', 'Así me gusta: que tire hacia esto.'),
-      opt(0, 'Normal', 'Ni fu ni fa. No cuenta.'),
-      opt(-1, 'Mal', 'Esto no: que lo evite.'),
-      h('p.note', 'La IA no se reentrena sola: lo que apuntas aquí se le pasa como gustos tuyos cada vez que mejora un prompt o dirige un vídeo.'));
+    const pegas = new Set();
+    const pinta = () => {
+      const opt = (v, label, note) => h('button.row', { onclick: async () => { await vote(it, v, [...pegas]); s.close(); toast(v ? 'Apuntado. La IA lo tendrá en cuenta.' : 'Sin nota.'); if (view === 'gallery') showGallery(); } }, h('span', label, h('small', note)), h('em', (it.vote || 0) === v ? 'Elegido' : ''));
+      s.body.replaceChildren(
+        opt(1, 'Bien', 'Así me gusta: que tire hacia esto.'),
+        opt(0, 'Regular', 'Ni fu ni fa. No cuenta.'),
+        h('h3', 'Si está mal, ¿qué falla?'),
+        h('div.chips', { style: { margin: '0', padding: '0 0 8px', flexWrap: 'wrap', overflow: 'visible' } }, MOTIVOS.map(([k, n]) => h('button', { class: pegas.has(k) ? 'chip on' : 'chip', onclick: () => { pegas.has(k) ? pegas.delete(k) : pegas.add(k); pinta(); } }, n))),
+        opt(-1, pegas.size ? `Mal: ${pegas.size} ${pegas.size === 1 ? 'pega marcada' : 'pegas marcadas'}` : 'Mal', 'Esto no: que lo evite. Marca arriba qué falla y lo esquiva mejor.'),
+        h('p.note', 'La IA no se reentrena sola: lo que apuntas aquí se le pasa como gustos tuyos cada vez que mejora un prompt o dirige un vídeo. Vale igual para imágenes y para vídeos.'));
+    };
+    pinta();
   });
 }
 function memoriaSheet(done) {

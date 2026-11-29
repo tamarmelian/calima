@@ -462,6 +462,7 @@ export function initVideo(ctx) {
   };
 
   const duration = () => {
+    if (D.span === 'full' && D.start) D.start = 0;      // canción entera es desde el segundo cero
     const song = D.song?.duration || 0;
     if (D.span === '30') return song ? Math.min(30, Math.max(5, song - D.start)) : 30;
     if (D.span === 'custom') return Math.max(5, Math.min(Number(D.custom) || 30, song ? song - D.start : 600));
@@ -985,11 +986,11 @@ Use one to three characters. All characters are adults.`;
 
   /** Videoclip entero en la gráfica: letra, idea, guion, planos y montaje. */
   async function autopilot(keep) {
-    if ((caps.server || 0) < 18) {      // la gráfica se pone al día sola: no hay que ir a Ajustes
+    if ((caps.server || 0) < 19) {      // la gráfica se pone al día sola: no hay que ir a Ajustes
       busy = 'Poniendo al día la gráfica'; paint();
       try { await loadCaps(true); } catch { /* se avisa abajo */ }
       busy = ''; paint();
-      if ((caps.server || 0) < 18) return toast('La gráfica sigue con una versión antigua. Espera un par de minutos y prueba otra vez.', 7000);
+      if ((caps.server || 0) < 19) return toast('La gráfica sigue con una versión antigua. Espera un par de minutos y prueba otra vez.', 7000);
     }
     if (!llmName()) return toast('Falta el modelo de texto en el volumen.', 6000);
     if (!D.song && !D.idea.trim() && !D.lyrics.trim()) return toast('Sube la canción o cuenta de qué va.');
@@ -1056,6 +1057,8 @@ User: ${texto.trim()}`;
       if (['full', '30', 'custom'].includes(String(r.span))) D.span = String(r.span);
       if (Number(r.custom) >= 5) { D.custom = Math.min(600, Math.round(Number(r.custom))); if (r.span === undefined) D.span = 'custom'; }
       if (Number(r.start) >= 0 && r.start !== undefined) D.start = Math.round(Number(r.start));
+      // si el usuario pide el videoclip o la canción entera, manda eso por encima de lo que conteste el modelo
+      if (/\b(complet[oa]|enter[oa]|toda la canci[oó]n|de principio a fin|desde el principio hasta el final)\b/i.test(texto) && !/\b\d+\s*(s|seg|segundos)\b/i.test(texto)) { D.span = 'full'; D.start = 0; }
       for (const k of ['lips', 'dance']) if (TRI[r[k]]) { D[k] = r[k]; D.asked = true; }
       if (r.trans !== undefined && has(TRANS, r.trans === 'corte' ? '' : r.trans)) D.trans = r.trans === 'corte' ? '' : r.trans;
       if (r.fx !== undefined && has(FX, r.fx === 'ninguno' ? '' : r.fx)) D.fx = r.fx === 'ninguno' ? '' : r.fx;
@@ -1416,6 +1419,18 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
   function shotSheet(i) {
     const s = D.shots[i];
     ctx.sheet(`Plano ${i + 1} · ${fmtTime(i * tramo())}`, (sh) => {
+      if (s.state === 'done' && ctx.votar) {      // nota del plano: entra en la memoria de gustos que lee el director
+        const pegas = new Set(s.pegas || []);
+        const caja = h('div');
+        const pon = (v) => { s.voto = v; s.pegas = v < 0 ? [...pegas] : []; ctx.votar(`plano-${D.id}-${i}`, v, [s.image, s.motion].filter(Boolean).join('. '), s.pegas); save(); toast(v > 0 ? 'Apuntado: más planos así.' : v < 0 ? 'Apuntado: esto no lo repite.' : 'Sin nota.'); pintaNota(); };
+        const pintaNota = () => caja.replaceChildren(
+          h('h3', '¿Qué tal este plano?'),
+          h('div', { style: { display: 'flex', gap: '8px' } }, [[1, 'Bien'], [0, 'Regular'], [-1, 'Mal']].map(([v, n]) => h('button', { class: (s.voto || 0) === v && s.voto !== undefined ? 'chip on' : 'chip', onclick: () => pon(v) }, n))),
+          h('div.chips', { style: { margin: '6px 0 0', padding: '0', flexWrap: 'wrap', overflow: 'visible' } }, ctx.motivos().map(([k, n]) => h('button', { class: pegas.has(k) ? 'chip on' : 'chip', onclick: () => { pegas.has(k) ? pegas.delete(k) : pegas.add(k); if (s.voto === -1) pon(-1); else pintaNota(); } }, n))),
+          h('p.note', 'Marca qué falla y dale a «Mal»: el director lo evita en los siguientes vídeos.'));
+        pintaNota();
+        sh.body.append(caja);
+      }
       const file = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: async () => {
         if (!file.files[0]) return;
         const [w, hh] = SIZES[D.ratio] || SIZES['16:9'];

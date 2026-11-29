@@ -124,7 +124,7 @@ input[type=range] { flex: 1; accent-color: var(--calima); height: 28px; }
 .idea { font-size: 13px; color: var(--polvo); padding: 8px 2px 0; text-align: left; display: block; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--linea); }
 
 /* ---------- hojas */
-.veil { position: fixed; inset: 0; z-index: 20; background: rgba(10, 8, 6, .62); display: flex; align-items: flex-end; justify-content: center; }
+.veil { position: fixed; inset: 0; z-index: 40; background: rgba(10, 8, 6, .62); display: flex; align-items: flex-end; justify-content: center; }
 .sheet {
   width: 100%; max-width: 560px; max-height: 88dvh; background: var(--ceniza); border-radius: 22px 22px 0 0;
   display: flex; flex-direction: column; animation: up .22s ease;
