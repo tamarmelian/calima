@@ -1,7 +1,7 @@
 // Calima: estilos, familias de modelos, tamaños y límites de contenido.
 // Todo lo de este archivo son datos y funciones puras (sin DOM ni red).
 
-export const VERSION = '3.17.0';
+export const VERSION = '3.18.0';
 
 // ---------------------------------------------------------------- familias
 // mode: 'tags' = etiquetas separadas por comas, 'nl' = frases en lenguaje natural.
@@ -49,6 +49,14 @@ export const FAMILIES = {
     label: 'Z-Image', mode: 'nl', res: 'xl', latent: 'sd3', noNeg: true, flow: 'aura', shift: 3,
     steps: 8, cfg: 1, sampler: 'res_multistep', scheduler: 'simple', qpos: '', qneg: '',
   },
+  qwen: {      // Qwen-Image 2512: el de más calidad y el que mejor escribe texto dentro de la imagen
+    label: 'Qwen-Image', mode: 'nl', res: 'qwen', latent: 'sd3', flow: 'aura', shift: 3.1,
+    steps: 30, cfg: 4, sampler: 'euler', scheduler: 'simple', qpos: '', qneg: 'blurry, low quality, deformed, extra fingers, watermark, plastic skin, oversaturated',
+  },
+  chroma: {    // Chroma1-HD: el alternativo, más suelto y artístico
+    label: 'Chroma', mode: 'nl', res: 'xl', latent: 'sd3',
+    steps: 30, cfg: 4, sampler: 'euler', scheduler: 'beta', qpos: '', qneg: 'low quality, blurry, deformed, bad anatomy, extra fingers, watermark, text, jpeg artifacts',
+  },
   sd3: {
     label: 'SD 3.x', mode: 'nl', res: 'xl', latent: 'sd3',
     steps: 28, cfg: 4.5, sampler: 'euler', scheduler: 'sgm_uniform',
@@ -56,13 +64,15 @@ export const FAMILIES = {
   },
 };
 
-export const FAMILY_ORDER = ['sdxl', 'pony', 'illustrious', 'noob', 'bigasp', 'sd15', 'flux', 'zimage', 'sd3'];
+export const FAMILY_ORDER = ['sdxl', 'pony', 'illustrious', 'noob', 'bigasp', 'sd15', 'flux', 'zimage', 'qwen', 'chroma', 'sd3'];
 
 /** Adivina la familia por el nombre del archivo. El usuario puede corregirla. */
 export function guessFamily(name, kind = 'ckpt') {
   const n = String(name).toLowerCase();
   if (/z[-_ ]?image/.test(n)) return 'zimage';
   if (/flux/.test(n)) return 'flux';
+  if (/qwen[-_ ]?image/.test(n)) return 'qwen';
+  if (/chroma/.test(n)) return 'chroma';
   if (kind === 'unet') return null;
   if (/noob|nai[-_ ]?xl/.test(n)) return 'noob';
   if (/illustrious|illu[-_ ]?xl|ilxl|\bwai\b/.test(n)) return 'illustrious';
@@ -109,6 +119,7 @@ export const RATIOS = ['1:1', '4:5', '2:3', '9:16', '3:2', '16:9'];
 
 const RES = {
   xl: { '1:1': [1024, 1024], '4:5': [896, 1152], '2:3': [832, 1216], '9:16': [768, 1344], '3:2': [1216, 832], '16:9': [1344, 768] },
+  qwen: { '1:1': [1328, 1328], '4:5': [1104, 1472], '2:3': [1056, 1584], '9:16': [928, 1664], '3:2': [1584, 1056], '16:9': [1664, 928] },
   sd15: { '1:1': [512, 512], '4:5': [512, 640], '2:3': [512, 768], '9:16': [448, 800], '3:2': [768, 512], '16:9': [800, 448] },
 };
 

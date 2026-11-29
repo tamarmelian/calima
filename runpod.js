@@ -145,6 +145,15 @@ export function encodersFor(family) {
     const qwen = pick(caps.clipsSingle, /qwen[-_]?3[-_]?4b/i);
     return qwen && vae ? { qwen, vae } : null;
   }
+  if (family === 'qwen') {
+    const te = pick(caps.clipsSingle, /qwen_2\.5_vl_7b/i);
+    const qv = pick(caps.vaes, /qwen_image_vae/i);
+    return te && qv ? { te, vae: qv } : null;
+  }
+  if (family === 'chroma') {
+    const t5 = pick(caps.clipsSingle, /t5xxl_fp16/i) || pick(caps.clipsSingle, /t5xxl/i);
+    return t5 && vae ? { t5, vae } : null;
+  }
   return null;
 }
 
@@ -179,6 +188,8 @@ export function buildGraph(p) {
     model = [add('UNETLoader', { unet_name: p.model.name, weight_dtype: 'default' }), 0];
     clip = p.family === 'zimage'
       ? [add('CLIPLoader', { clip_name: p.enc.qwen, type: 'lumina2' }), 0]
+      : p.family === 'qwen' ? [add('CLIPLoader', { clip_name: p.enc.te, type: 'qwen_image' }), 0]
+      : p.family === 'chroma' ? [add('CLIPLoader', { clip_name: p.enc.t5, type: 'chroma' }), 0]
       : [add('DualCLIPLoader', { clip_name1: p.enc.t5, clip_name2: p.enc.clip_l, type: 'flux' }), 0];
     vae = [add('VAELoader', { vae_name: p.enc.vae }), 0];
   } else {

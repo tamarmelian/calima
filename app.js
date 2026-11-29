@@ -294,9 +294,11 @@ function modelSheet(after) {
   });
 }
 
-const ARCH = { sdxl: 'sdxl', pony: 'sdxl', illustrious: 'sdxl', noob: 'sdxl', bigasp: 'sdxl', sd15: 'sd15', flux: 'flux' };
+const ARCH = { sdxl: 'sdxl', pony: 'sdxl', illustrious: 'sdxl', noob: 'sdxl', bigasp: 'sdxl', sd15: 'sd15', flux: 'flux', chroma: 'flux', qwen: 'qwen' };
+/** Por el nombre, cuando la cabecera del archivo no dice para qué modelo es: los de vídeo (LTX, Wan) y los de edición no salen entre los de imagen. */
+const archPorNombre = (n) => /wan[\d._-]|lightx2v/i.test(n) ? 'wan' : /ltx|btsmovie|xpldv/i.test(n) ? 'ltx' : /qwen.*edit|qie[-_]?\d|edit[-_]?2511/i.test(n) ? 'qwenedit' : /qwen|samsung\.safetensors/i.test(n) ? 'qwen' : /chroma/i.test(n) ? 'flux' : '';
 const BASE_TXT = { pony: 'Pony', noob: 'NoobAI', illustrious: 'Illustrious', bigasp: 'bigASP', '': 'SDXL en general' };
-const loraMeta = (name) => (caps.loraInfo || {})[name] || (caps.loraInfo || {})[name.replace(/\\/g, '/')] || { arch: /wan[\d._-]|lightx2v/i.test(name) ? 'wan' : '', base: '', tags: [] };
+const loraMeta = (name) => { const i = (caps.loraInfo || {})[name] || (caps.loraInfo || {})[name.replace(/\\/g, '/')] || { arch: '', base: '', tags: [] }; return i.arch ? i : { ...i, arch: archPorNombre(name) }; };
 /** 2 = hecho para este modelo, 1 = misma arquitectura pero otra base o sin identificar, 0 = no vale. */
 function loraFit(name, m) {
   const info = loraMeta(name);
@@ -526,8 +528,9 @@ function showCreate() {
 
 // -------------------------------------------------------------------- galería
 let picked = null;
-let galFilter = 'todo'; let galBusca = ''; let galOrden = 'nuevo';
+let galFilter = 'todo'; let galBusca = ''; let galOrden = 'nuevo'; let galPide = false; let galFallo = 0;
 async function showGallery() {
+  const veniaDeAqui = view === 'gallery';
   view = 'gallery';
   const todos = (await gallery.all()).filter((i) => i.kind !== 'personaje');
   const q = galBusca.trim().toLowerCase();
@@ -542,7 +545,7 @@ async function showGallery() {
   const grid = h('div.grid', items.map((it, i) => h('button', {
     class: sel?.has(it.id) ? 'sel' : '', 'aria-label': it.prompt || 'Imagen',
     onclick: () => { if (picked) { picked.has(it.id) ? picked.delete(it.id) : picked.add(it.id); showGallery(); } else openViewer(items, i); },
-  }, it.thumb ? h('img', { src: blobUrl('t' + it.id, it.thumb), loading: 'lazy', alt: '' }) : h('span', it.kind === 'video' ? 'Vídeo' : ''),
+  }, it.thumb ? h('img', { src: blobUrl('t' + it.id, it.thumb), loading: 'lazy', decoding: 'async', alt: '' }) : h('span', it.kind === 'video' ? 'Vídeo' : ''),
     it.kind === 'video' || it.vote === 1 ? h('span', { style: { position: 'absolute', left: '6px', bottom: '6px', background: 'rgba(0,0,0,.65)', color: '#fff', borderRadius: '8px', padding: '2px 7px', fontSize: '11px', pointerEvents: 'none' } }, [it.kind === 'video' ? '▶ vídeo' : '', it.vote === 1 ? '★' : ''].filter(Boolean).join(' ')) : null)));
   for (const b of grid.children) b.style.position = 'relative';
   const chosen = () => items.filter((i) => sel.has(i.id));
@@ -551,7 +554,10 @@ async function showGallery() {
   if (typeof video !== 'undefined' && video.servidor && galFilter !== 'imagen' && !sel && configured()) {
     const cache = video.servidorCache();
     const fresco = cache && Date.now() - cache.at < 10 * 60000;
-    if (!fresco) video.servidor(!cache).then(() => { if (view === 'gallery') showGallery(); }).catch(() => {});
+    if (!fresco && !galPide && Date.now() - galFallo > 60000) {      // una sola petición a la vez: antes se repintaba la galería en bucle mientras el servidor contestaba y no dejaba ni deslizar
+      galPide = true;
+      video.servidor(true).then(() => { galPide = false; if (view === 'gallery') showGallery(); }).catch(() => { galPide = false; galFallo = Date.now(); });
+    }
     const lista = (cache?.lista || []).filter((p) => p.montado !== false && p.size > 0 && !todos.some((i) => i.pid === p.pid && i.bytes === p.size));
     const fecha = (t) => new Date(t * 1000).toLocaleString('es-ES', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
     remotos = h('div', { style: { padding: '10px 16px 0' } },
@@ -566,6 +572,8 @@ async function showGallery() {
           : h('p.note', 'Todo lo del servidor ya está en este dispositivo.'),
       cache ? h('button.link', { onclick: () => { toast('Actualizando la lista del servidor…'); video.servidor(true).then(() => { if (view === 'gallery') showGallery(); }).catch((e) => toast(e.message || 'No pude', 5000)); } }, 'Actualizar la lista del servidor') : null);
   }
+  const antes = veniaDeAqui ? app.querySelector('.scroll')?.scrollTop || 0 : 0;      // al repintar no se pierde por dónde ibas
+  requestAnimationFrame(() => { const sc = app.querySelector('.scroll'); if (sc && antes) sc.scrollTop = antes; });
   app.replaceChildren(head, h('main',
     h('div.chips', { style: { padding: '8px 16px 0', flexWrap: 'wrap', overflow: 'visible' } }, [['todo', 'Todo'], ['imagen', 'Imágenes'], ['video', 'Vídeos'], ['fav', 'Favoritas']].map(([k, t]) => h('button', { class: galFilter === k ? 'chip on' : 'chip', onclick: () => { galFilter = k; picked = null; showGallery(); } }, `${t} (${cuenta[k]})`)),
       typeof video !== 'undefined' && video.personajes ? h('button', { class: 'chip', onclick: () => video.personajes() }, 'Personajes') : null,
