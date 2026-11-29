@@ -75,6 +75,14 @@ def start_comfy():
             _token = c.session_token() if c.auth_required() else ""
         except Exception as exc:  # sin el nodo también funciona
             print("[calima] sin token:", exc)
+    try:                                        # guion para abrir ComfyUI con su pantalla desde un Pod con este mismo volumen (LTX Director a mano)
+        guion = os.path.join(os.path.dirname(COMFY.rstrip("/")), "abrir_comfy.sh")
+        if not os.path.isfile(guion) or _GUION not in open(guion, encoding="utf-8").read():
+            with open(guion, "w", encoding="utf-8") as fh:
+                fh.write(_GUION)
+            os.chmod(guion, 0o755)
+    except Exception as exc:
+        print("[calima] guion:", exc)
     try:                                        # dependencias de los paquetes de nodos añadidos: se reponen si el trabajador nace sin ellas
         _pip_nodos(_nodos_reqs())
     except Exception as exc:
@@ -96,6 +104,19 @@ def start_comfy():
 
 
 _AQUI = os.path.dirname(os.path.abspath(__file__))
+_GUION = """#!/bin/bash
+# Calima: abre ComfyUI con su pantalla en el puerto 8188, desde un Pod que tenga montado este volumen.
+# Sirve para usar a mano el LTX Director y los flujos oficiales. Uso:  bash /workspace/abrir_comfy.sh
+R="$(cd "$(dirname "$0")" && pwd)"
+cd "$R/ComfyUI" || { echo "No encuentro ComfyUI en $R"; exit 1; }
+export PIP_CACHE_DIR="$R/pip_cache"
+pip install -q -r requirements.txt
+for f in custom_nodes/*/requirements.txt; do pip install -q -r "$f" || echo "aviso: $f"; done
+mkdir -p user/default/workflows/LTX-2.5-oficiales user/default/workflows/LTX-Director
+cp -n custom_nodes/ComfyUI-LTXVideo/example_workflows/2.5/*.json user/default/workflows/LTX-2.5-oficiales/ 2>/dev/null
+cp -n custom_nodes/WhatDreamsCost-ComfyUI/example_workflows/*.json user/default/workflows/LTX-Director/ 2>/dev/null
+exec python main.py --listen 0.0.0.0 --port 8188
+"""
 _PACKS = {"ltxvideo": "Lightricks/ComfyUI-LTXVideo", "kjnodes": "kijai/ComfyUI-KJNodes", "director": "WhatDreamsCost/WhatDreamsCost-ComfyUI",
           "msr": "liconstudio/ComfyUI-LTX2.5-MSR"}
 
