@@ -268,6 +268,74 @@ export function addLtx(g, src, { files, positive, w, hh, seed, prefix }) {
   return g;
 }
 
+/** Efectos de LTX sobre un plano ya rodado. Cada uno es un IC-LoRA: el clip entra como guía y el texto sigue la fórmula con la que se entrenó. CALIMA_DESC es la descripción del plano. */
+export const LTX_FX = [
+  { id: 'noche', name: 'De día a noche', rx: /ic-lora-day-to-night/i, hint: 'Reilumina el plano como si fuera de noche, con el mismo encuadre y movimiento.',
+    pos: 'A realistic nighttime scene: CALIMA_DESC. Photorealistic moonlight, deep natural shadows, cool tones with a few warm practical lights. Only the lighting changes from day to night; identical composition, framing, camera movement and motion.',
+    neg: 'daytime, bright sunlight, blue sky, overexposed, pitch black, crushed shadows' },
+  { id: 'agua', name: 'Añadir agua', rx: /ic-lora-water-simulation/i, hint: 'Mete agua que se mueve con la escena: corriente por el suelo, salpicaduras, reflejos.',
+    pos: 'Reference shows CALIMA_DESC. Edited shows the same scene with water added. ADD WATER a clear shallow stream flowing across the ground and around the subject with white foam crests, splashes and wet reflective surfaces. Subject identity, clothing, framing, and background geometry are identical to the reference; only water-related elements differ between reference and edited.',
+    neg: 'deformed water, unnatural fluid, frozen water, morphing face' },
+  { id: 'color', name: 'Dar color', rx: /ic-lora-colorization/i, hint: 'Para planos en blanco y negro o muy apagados: les devuelve un color natural.',
+    pos: 'Reference shows CALIMA_DESC, rendered in monochrome. Edited shows the same scene with natural colors restored. COLORIZE CALIMA_DESC, with rich natural colors, warm skin tones and soft natural light. Subject identity, framing, and background geometry are identical to the reference; only color information differs between reference and edited.',
+    neg: 'black and white, monochrome, desaturated, color bleeding' },
+  { id: 'foco', name: 'Enfocar', rx: /ic-lora-deblur/i, hint: 'Recupera nitidez en planos desenfocados. No quita el barrido de movimiento.',
+    pos: 'Reference shows CALIMA_DESC, heavily out of focus with soft defocused blur and no fine detail. Edited shows the same scene in sharp focus with crisp detail and clean edges. DEBLUR CALIMA_DESC Subject identity, framing, and background geometry are identical to the reference; only focus and sharpness differ between reference and edited.',
+    neg: 'blurry, out of focus, defocused, soft, hazy, smeared, oversharpened, haloing, ringing' },
+  { id: 'limpio', name: 'Quitar compresión', rx: /ic-lora-decompression/i, hint: 'Limpia cuadraditos, bandas y bordes sucios de un vídeo muy comprimido.',
+    pos: 'Reference shows CALIMA_DESC, heavily compressed with visible macroblocking, chroma bleed, and ringing artifacts. Edited shows the same scene restored to high quality with sharp detail, clean edges, and no compression artifacts. ENHANCE QUALITY CALIMA_DESC. Subject identity, framing, and background geometry are identical to the reference; only compression artifacts and image quality differ between reference and edited.',
+    neg: 'macroblocking, compression artifacts, banding, ringing' },
+  { id: 'vacio', name: 'Vaciar de gente', rx: /ic-lora-clean-plate/i, hint: 'Deja el decorado sin personas ni vehículos. Funciona si se ve bastante fondo alrededor.',
+    pos: 'An empty clean plate of the exact same location: identical background, environment, structures and lighting as the source video, with no people, no humans, no figures, and no body parts such as arms, hands or legs anywhere in the frame. Static photorealistic footage, natural light, high detail.',
+    neg: 'person, people, human, figure, limb, arm, hand, leg, body part, shadow of a person, leftover figures, ghosting, semi-transparent remnants' },
+  { id: 'dibujo', name: 'Pasar a dibujo animado', rx: /iclora-cartoon|ic-lora-cel/i, hint: 'Redibuja el plano como animación tradicional, copiando la interpretación.', w: 1152, h: 672, n: 97,
+    pos: 'Live-action footage of CALIMA_DESC, re-animated as traditional hand-drawn cel animation with clean ink outlines and flat painted colors.',
+    neg: '' },
+];
+/** Grafo de un efecto de LTX: una pasada destilada al tamaño del efecto, con el clip (CALIMA_VID) como guía. Conserva el sonido del clip. */
+export function ltxFxGraph(fx, { files, lora, vertical, cuadrado, fuerza = 1 }) {
+  let [w, hh] = [fx.w || 960, fx.h || 544];
+  if (cuadrado) [w, hh] = [768, 768];
+  else if (vertical) [w, hh] = [hh, w];
+  const N = fx.n || 121; const F = 24;
+  const n = (c, i) => ({ class_type: c, inputs: i });
+  return {
+    x_te: n('CLIPLoader', { clip_name: files.te, type: 'ltxv', device: 'default' }),
+    x_pos: n('CLIPTextEncode', { clip: ['x_te', 0], text: fx.pos }),
+    x_neg: n('CLIPTextEncode', { clip: ['x_te', 0], text: [fx.neg, 'worst quality, inconsistent motion, blurry, jittery, distorted'].filter(Boolean).join(', ') }),
+    x_cond: n('LTXVConditioning', { positive: ['x_pos', 0], negative: ['x_neg', 0], frame_rate: F }),
+    x_un: n('UNETLoader', { unet_name: files.unet, weight_dtype: 'default' }),
+    x_lo: n('LoraLoaderModelOnly', { model: ['x_un', 0], lora_name: lora, strength_model: fuerza }),
+    x_icp: n('GetICLoRAParameters', { iclora_model: ['x_lo', 0] }),
+    x_vv: n('VAELoader', { vae_name: files.vv }), x_va: n('VAELoader', { vae_name: files.va }),
+    x_in: n('LoadVideo', { file: 'CALIMA_VID' }), x_c: n('GetVideoComponents', { video: ['x_in', 0] }),
+    x_fit: n('ImageScale', { image: ['x_c', 0], upscale_method: 'lanczos', width: w, height: hh, crop: 'center' }),
+    x_lat: n('EmptyLTXVLatentVideo', { width: w, height: hh, length: N, batch_size: 1 }),
+    x_gd: n('LTXVAddGuide', { positive: ['x_cond', 0], negative: ['x_cond', 1], vae: ['x_vv', 0], latent: ['x_lat', 0], image: ['x_fit', 0], frame_idx: 0, strength: 1, iclora_parameters: ['x_icp', 0] }),
+    x_la: n('LTXVEmptyLatentAudio', { audio_vae: ['x_va', 0], frames_number: N, frame_rate: F, batch_size: 1 }),
+    x_cat: n('LTXVConcatAVLatent', { video_latent: ['x_gd', 2], audio_latent: ['x_la', 0] }),
+    x_nz: n('RandomNoise', { noise_seed: 42 }), x_ks: n('KSamplerSelect', { sampler_name: 'euler_ancestral' }),
+    x_sg: n('ManualSigmas', { sigmas: '1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0' }),
+    x_g: n('CFGGuider', { model: ['x_lo', 0], positive: ['x_gd', 0], negative: ['x_gd', 1], cfg: 1 }),
+    x_k: n('SamplerCustomAdvanced', { noise: ['x_nz', 0], guider: ['x_g', 0], sampler: ['x_ks', 0], sigmas: ['x_sg', 0], latent_image: ['x_cat', 0] }),
+    x_sp: n('LTXVSeparateAVLatent', { av_latent: ['x_k', 0] }),
+    x_cr: n('LTXVCropGuides', { positive: ['x_gd', 0], negative: ['x_gd', 1], latent: ['x_sp', 0] }),
+    x_dec: n('VAEDecodeTiled', { samples: ['x_cr', 2], vae: ['x_vv', 0], tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 16 }),
+    x_v: n('CreateVideo', { images: ['x_dec', 0], audio: ['x_c', 1], fps: F }),
+    x_s: n('SaveVideo', { video: ['x_v', 0], filename_prefix: 'calima/CALIMA_TAG', format: 'mp4', codec: 'h264' }),
+  };
+}
+/** LoRA de LTX que cambian cómo se mueve o se ve un plano al rodarlo. Cada uno con lo que pide su ficha: fuerza, palabra clave o mando de velocidad. */
+export const LTX_MOV = [
+  { id: 'lenta2', name: 'Cámara lenta ×2', rx: /lora-slow-motion-control/i, speed: 0.5, fuerza: 1, hint: 'La acción va a la mitad de velocidad, como rodada a 48 fps.' },
+  { id: 'lenta5', name: 'Cámara lenta ×5', rx: /lora-slow-motion-control/i, speed: 0.2, fuerza: 1, hint: 'Como una cámara de alta velocidad: salpicaduras, golpes, pelo y tela.' },
+  { id: 'bucle', name: 'Cinemagraph (foto que respira)', rx: /lora-cinemagraph/i, fuerza: 1.1, hint: 'Cámara clavada y solo se mueve un elemento (agua, luces, humo). Sin personas moviéndose.',
+    pre: 'CINEMAGRAPH_MOTION, tripod locked-off static camera, zero camera movement, only one element moves, everything else stays perfectly still, seamless natural loop. ' },
+  { id: 'despiece', name: 'Despiece (vista explosionada)', rx: /xpldv/i, fuerza: 0.5, hint: 'El objeto se abre en piezas flotando. Para producto y mecánica.',
+    pre: 'An animated exploded view: the exterior parts separate and float apart to reveal the components underneath. ' },
+  { id: 'rodaje', name: 'Detrás de las cámaras', rx: /BTSMovieSet/i, fuerza: 1, hint: 'Lo convierte en un plató de rodaje: focos, grúas, equipo técnico alrededor.',
+    pre: 'Behind the scenes on a movie set, film crew, camera rigs and lights visible around the action. ' },
+];
 export function animateFiles() {
   const f = { unet: pick(caps.unets, /wan_animate_2/i), lora: pick(caps.loras, /lightx2v_I2V_14B_480p_cfg_step_distill/i), te: pick(caps.clipsSingle, /umt5_xxl/i),
     vae: pick(caps.vaes, /Wan2_1_VAE_bf16/i) || pick(caps.vaes, /wan_2\.1_vae/i) };
@@ -666,14 +734,26 @@ Use one to three characters. All characters are adults.`;
     Object.keys(g).filter((k) => k.startsWith('w_')).forEach((k) => delete g[k]);
     const [w, hh] = LTX_SIZES[D.ratio] || LTX_SIZES['16:9'];
     addLtx(g, src, { files: ltxFiles(), positive: 'Use the provided start image as the first frame. CALIMA_IMG. CALIMA_MOV', w, hh, seed: 1, prefix: 'calima/CALIMA_TAG' });
-    if (D.ltxLora && caps.loras.includes(D.ltxLora)) {      // un LoRA de LTX encima del modelo: cámara lenta, bucle, estilo…
-      g.l_lo = { class_type: 'LoraLoaderModelOnly', inputs: { model: ['l_un', 0], lora_name: D.ltxLora, strength_model: Number(D.ltxFuerza) || 1 } };
+    const m = movLtx();
+    if (m) {      // un LoRA de LTX encima del modelo, con lo que pide su ficha
+      g.l_lo = { class_type: 'LoraLoaderModelOnly', inputs: { model: ['l_un', 0], lora_name: m.file, strength_model: m.fuerza * (Number(D.ltxFuerza) || 1) } };
       g.l_g.inputs.model = ['l_lo', 0];
+      if (m.pre) g.l_pos.inputs.text = m.pre + g.l_pos.inputs.text;
+      // cámara lenta: al modelo se le dice que rueda a más fotogramas por segundo de los que luego se reproducen
+      if (m.speed) g.l_cond.inputs.frame_rate = Math.round(24 / m.speed);
     }
     return g;
   }
-  const lorasLtx = () => caps.loras.filter((n) => /ltx-2\.5/i.test(n));
-  const nombreLora = (n) => short(n).replace(/\.safetensors$/i, '').replace(/^ltx-2\.5-(22b-)?/i, '').replace(/^(ic-)?lora-/i, '').replace(/-/g, ' ');
+  const lora = (rx) => caps.loras.find((n) => rx.test(n));
+  const movsLtx = () => LTX_MOV.filter((m) => lora(m.rx));
+  const movLtx = () => { const m = LTX_MOV.find((x) => x.id === D.ltxMov); const file = m && lora(m.rx); return file ? { ...m, file } : null; };
+  const fxsLtx = () => (ltxFiles() ? LTX_FX.filter((f) => lora(f.rx)) : []);
+  /** Pasada de efecto de LTX para el montaje: cada plano entra como guía de su IC-LoRA. */
+  function efectoLtx() {
+    const fx = fxsLtx().find((f) => f.id === D.fxIA);
+    if (!fx) return null;
+    return { id: 'fx' + fx.id, wf: ltxFxGraph(fx, { files: ltxFiles(), lora: lora(fx.rx), vertical: D.ratio === '9:16', cuadrado: D.ratio === '1:1', fuerza: Number(D.fxFuerza) || 1 }) };
+  }
   function plantillaMov(conRef) {
     const files = animateFiles();
     if (!files || !D.mov?.uploaded) return null;
@@ -758,7 +838,7 @@ Use one to three characters. All characters are adults.`;
   }
   const esCanvas = () => !D.auto.kind && D.kind === 'canvas';
   const montaje = () => ({ trans: esCanvas() ? 'fundido' : (D.trans || ''), efecto: D.fx || '', calidad: D.q || 0, fluido: !!D.smooth, vertical: D.ratio === '9:16', shot: tramo(), recorta: !!D.beat,
-    bucle: esCanvas() ? 8 : 0, letra_pos: esCanvas() ? '' : (D.lyr || ''), letra_modo: D.lyrStyle || '', norm: D.norm !== false, ia: esCanvas() ? null : mejoraIA() });
+    bucle: esCanvas() ? 8 : 0, letra_pos: esCanvas() ? '' : (D.lyr || ''), letra_modo: D.lyrStyle || '', norm: D.norm !== false, ia: esCanvas() ? null : [efectoLtx(), mejoraIA()].filter(Boolean) });
 
   /** Lo que tarda y cuesta, a ojo: un plano son unos dos minutos de gráfica de 24 GB. */
   const estimate = (n) => { const min = Math.round(n * 2 + 4); return `unos ${min < 60 ? min + ' min' : (Math.round(min / 6) / 10) + ' h'} de gráfica, alrededor de ${(min * 0.0125).toFixed(2)} $`; };
@@ -887,11 +967,11 @@ Use one to three characters. All characters are adults.`;
 
   /** Videoclip entero en la gráfica: letra, idea, guion, planos y montaje. */
   async function autopilot(keep) {
-    if ((caps.server || 0) < 16) {      // la gráfica se pone al día sola: no hay que ir a Ajustes
+    if ((caps.server || 0) < 17) {      // la gráfica se pone al día sola: no hay que ir a Ajustes
       busy = 'Poniendo al día la gráfica'; paint();
       try { await loadCaps(true); } catch { /* se avisa abajo */ }
       busy = ''; paint();
-      if ((caps.server || 0) < 16) return toast('La gráfica sigue con una versión antigua. Espera un par de minutos y prueba otra vez.', 7000);
+      if ((caps.server || 0) < 17) return toast('La gráfica sigue con una versión antigua. Espera un par de minutos y prueba otra vez.', 7000);
     }
     if (!llmName()) return toast('Falta el modelo de texto en el volumen.', 6000);
     if (!D.song && !D.idea.trim() && !D.lyrics.trim()) return toast('Sube la canción o cuenta de qué va.');
@@ -1262,6 +1342,16 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
               h('select', { 'aria-label': 'Posición', onchange: (e) => { x.pos = e.target.value; save(); } }, [['abajo', 'Abajo'], ['centro', 'Centro'], ['arriba', 'Arriba']].map(([v, n]) => h('option', { value: v, selected: v === x.pos }, n))),
               h('button.link.warn', { onclick: () => { E.titulos.splice(k, 1); pinta(); } }, 'Quitar')))),
           h('button.btn.ghost', { onclick: () => { E.titulos.push({ t: '', a: 0, b: 3, pos: 'abajo' }); pinta(); } }, 'Añadir rótulo'),
+          fxsLtx().length ? [h('h3', 'Efectos con IA'),
+            h('p.note', 'Retoca los planos ya rodados con LTX, sin volver a generarlos. Unos 2 minutos de gráfica por plano la primera vez; después queda guardado y montar otra vez no cuesta.'),
+            h('div.chips', { style: { margin: '0', padding: '0 0 6px' } }, [{ id: '', name: 'Ninguno' }, ...fxsLtx()].map((f) => h('button', { class: (D.fxIA || '') === f.id ? 'chip on' : 'chip', onclick: () => { D.fxIA = f.id; pinta(); } }, f.name))),
+            D.fxIA ? h('p.note', (fxsLtx().find((f) => f.id === D.fxIA) || {}).hint || '') : null] : null,
+          h('h3', 'Atajos'),
+          h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+            h('button.link', { onclick: () => { E.items.reverse(); pinta(); } }, 'Invertir el orden'),
+            h('button.link', { onclick: () => { E.items.forEach((x) => { x.dur = 2; }); pinta(); } }, 'Cortes rápidos (2 s)'),
+            h('button.link', { onclick: () => { E.items.forEach((x) => { x.ini = 0; x.dur = 0; }); pinta(); } }, 'Planos enteros'),
+            h('button.link', { onclick: () => { E.items.forEach((x) => { x.on = true; }); pinta(); } }, 'Recuperar los quitados')),
           h('button.btn', { style: { background: 'var(--calima)' }, onclick: () => { sh.close(); assemble(true); } }, 'Montar con esta edición'),
           h('button.btn.ghost', { onclick: () => { if (confirm('¿Volver al orden original y quitar recortes y rótulos?')) { D.edit = { ver: D.ver, items: base(), titulos: [] }; Object.assign(E, D.edit); pinta(); } } }, 'Deshacer toda la edición'));
       };
@@ -1285,6 +1375,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       const out = await runJob({ op: 'montar', pid: D.id, shots, audio: D.song ? audioName() : null, start: D.beat?.start ?? D.start, duration: durEd || Math.min(duration(), shots.length * tramo()), fade: D.fade ? 0.6 : 0, out: 'final.mp4', ...montaje(), letra: D.segs || [], titulos }, 90 * 60000);
       await fetchFinal(out);
       busy = ''; paint();
+      if (String(out.ia || '').startsWith('fallo')) toast('El vídeo está montado, pero el retoque con IA falló y se usaron los planos sin retocar: ' + String(out.ia).slice(7, 160), 9000);
       return;
       const blob = await getFile(out.name, out.size);
       const slug = (D.song?.name || D.idea || 'videoclip').toLowerCase().normalize('NFD').replace(/\.\w{2,4}$/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'videoclip';
@@ -1539,8 +1630,8 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       D.auto.look ? null : h('div.chips', { style: { margin: '0', padding: '0 0 6px' } }, LOOKS.map((l) => h('button', { class: l === D.look ? 'chip on' : 'chip', disabled: working, onclick: () => { D.look = l; save(); paint(); } }, l))),
       ltxFiles() ? [h('h3', 'Motor de vídeo'),
         h('div.row', h('span', 'Planos que no cantan', h('small', D.motor === 'ltx' ? 'LTX-2.5: sale a 720p y con movimiento más rico. Los planos que cantan siguen con el modelo de labios.' : 'Wan 2.2: el de siempre, 480p.')), sel([['', 'Wan 2.2'], ['ltx', 'LTX-2.5 (nuevo)']], D.motor || '', (v) => { D.motor = v; })),
-        D.motor === 'ltx' && lorasLtx().length ? h('div.row', h('span', 'LoRA de LTX', h('small', /ic-lora|msr/i.test(D.ltxLora || '') ? 'Este es de los que piden un vídeo o una hoja de referencia como guía: todavía no se le pasa, así que puede no hacer efecto.' : 'Se aplica encima del modelo en los planos que no cantan: cámara lenta, bucle…')), sel([['', 'Ninguno'], ...lorasLtx().map((n) => [n, nombreLora(n)])], D.ltxLora || '', (v) => { D.ltxLora = v; })) : null,
-        D.motor === 'ltx' && D.ltxLora ? h('div.row', h('span', 'Fuerza del LoRA'), sel([[0.6, 'Suave'], [1, 'Normal'], [1.3, 'Fuerte']], D.ltxFuerza || 1, (v) => { D.ltxFuerza = Number(v); })) : null] : null,
+        D.motor === 'ltx' && movsLtx().length ? h('div.row', h('span', 'Movimiento especial', h('small', movLtx() ? movLtx().hint : 'Cámara lenta de verdad, foto que respira, despiece… Se aplica a todos los planos que no cantan.')), sel([['', 'Normal'], ...movsLtx().map((m) => [m.id, m.name])], D.ltxMov || '', (v) => { D.ltxMov = v; })) : null,
+        D.motor === 'ltx' && movLtx() ? h('div.row', h('span', 'Cuánto se nota'), sel([[0.7, 'Suave'], [1, 'Normal'], [1.25, 'Fuerte']], D.ltxFuerza || 1, (v) => { D.ltxFuerza = Number(v); })) : null] : null,
       h('h3', 'Formato'), seg(['16:9', '9:16', '1:1'], D.ratio, (v) => { D.ratio = v; }, (v) => ({ '16:9': 'Horizontal', '9:16': 'Vertical', '1:1': 'Cuadrado' }[v])),
       h('button.row', { disabled: working, onclick: () => { D.fade = !D.fade; save(); paint(); } }, h('span', 'Fundido al empezar y al acabar'), h('em', D.fade ? 'Sí' : 'No')),
       D.song ? [h('h3', 'Labios y baile'),
@@ -1568,6 +1659,8 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       D.lyr ? h('div.row', h('span', 'Estilo de la letra', h('small', D.segs?.some((x) => x.w) ? 'Con el segundo exacto de cada palabra.' : 'Palabra a palabra queda clavado si sacas la letra del audio con esta versión.')), sel([['', 'Frase a frase'], ['palabra', 'Palabra a palabra, grande']], D.lyrStyle || '', (v) => { D.lyrStyle = v; })) : null,
       D.song ? h('button.row', { disabled: working, onclick: () => { D.norm = D.norm === false; save(); paint(); } }, h('span', 'Volumen normalizado', h('small', 'Deja la canción al nivel que piden YouTube y Spotify (-14 LUFS), sin picos.')), h('em', D.norm !== false ? 'Sí' : 'No')) : null,
       D.lyr && !D.segs?.length ? h('p.note', 'Para poner la letra hacen falta sus tiempos: dale a «Sacar la letra del audio» más arriba, o deja que la saque el director al crear el videoclip.') : null,
+      fxsLtx().length ? h('div.row', h('span', 'Efecto con IA (LTX)', h('small', (fxsLtx().find((f) => f.id === D.fxIA) || {}).hint ? fxsLtx().find((f) => f.id === D.fxIA).hint + ' Cada plano se vuelve a pasar por LTX (unos 2 minutos de gráfica por plano) y sale a 540p; combínalo con «Mejora con IA» para subirlo.' : 'Retoca los planos ya rodados sin volver a generarlos: de día a noche, añadir agua, dar color, pasar a dibujo…')), sel([['', 'Ninguno'], ...fxsLtx().map((f) => [f.id, f.name])], D.fxIA || '', (v) => { D.fxIA = v; })) : null,
+      fxsLtx().length && D.fxIA ? h('div.row', h('span', 'Fuerza del efecto'), sel([[0.8, 'Suave'], [1, 'Normal'], [1.2, 'Fuerte']], D.fxFuerza || 1, (v) => { D.fxFuerza = Number(v); })) : null,
       h('div.row', h('span', 'Mejora con IA', h('small', 'Escalador Real-ESRGAN y el doble de fotogramas (32 fps) en cada plano. Añade unos 4 minutos de gráfica por plano: úsalo para la versión final, no para pruebas.')), sel([['', 'No'], ['720', 'HD 720p'], ['1080', 'Full HD 1080p']], D.ia || '', (v) => { D.ia = v; })),
       D.ia && seedFiles() ? h('div.row', h('span', 'Motor de mejora', h('small', 'SeedVR2 restaura mirando varios fotogramas a la vez (caras y texturas más limpias, sin parpadeo). Real-ESRGAN va fotograma a fotograma.')), sel([['', 'SeedVR2 (vídeo)'], ['esrgan', 'Real-ESRGAN']], D.iaEng || '', (v) => { D.iaEng = v; })) : null,
       D.ia ? null : h('div.row', h('span', 'Calidad', h('small', 'Escalado nítido al montar')), sel(QUAL, D.q, (v) => { D.q = Number(v); })),
