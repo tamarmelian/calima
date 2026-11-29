@@ -476,6 +476,25 @@ def op_get(inp):
     return {"data": base64.b64encode(raw).decode("ascii"), "size": size, "offset": off, "eof": off + len(raw) >= size}
 
 
+def op_minis(inp):
+    """Miniatura de cada plano ya rodado (un fotograma de hacia la mitad) para el guion gráfico. Se guarda al lado del clip y solo se rehace si el clip cambia."""
+    out = {}
+    for name in (inp.get("names") or [])[:80]:
+        try:
+            p = _pfile(inp["pid"], name)
+        except Exception:
+            continue
+        if not os.path.isfile(p) or os.path.getsize(p) < 1000:
+            continue
+        mini = p + ".mini.jpg"
+        if not os.path.isfile(mini) or os.path.getmtime(mini) < os.path.getmtime(p):
+            subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-ss", "2", "-i", p, "-frames:v", "1", "-vf", "scale=240:-2", "-q:v", "6", mini], capture_output=True, timeout=60)
+        if os.path.isfile(mini) and os.path.getsize(mini) > 0:
+            with open(mini, "rb") as fh:
+                out[name] = base64.b64encode(fh.read()).decode("ascii")
+    return {"minis": out}
+
+
 def op_alfa(inp):
     """Recorta el sujeto de un clip con su mate (blanco = sujeto) y lo deja listo para un juego: hoja de sprites PNG con transparencia, los fotogramas sueltos en un zip y, si se puede, un WebM con canal alfa."""
     import math
@@ -2330,7 +2349,7 @@ def op_modelos(inp):
     return {"files": sorted(out, key=lambda x: x["path"])}
 
 
-OPS = {"copiar": op_copiar, "bajar": op_bajar, "voz": op_voz, "portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "nodos": op_nodos, "hoja_ref": op_hoja_ref, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra, "alfa": op_alfa}
+OPS = {"copiar": op_copiar, "bajar": op_bajar, "voz": op_voz, "portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "nodos": op_nodos, "hoja_ref": op_hoja_ref, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra, "alfa": op_alfa, "minis": op_minis}
 
 
 _viejo = {"t": 0.0, "si": False}
@@ -2380,7 +2399,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 29, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 30, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
