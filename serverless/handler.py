@@ -2115,6 +2115,7 @@ def op_bajar(inp):
                 return
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             tmp = dst + ".part"
+            ult = ""
             for _ in range(8):
                 ya = os.path.getsize(tmp) if os.path.isfile(tmp) else 0
                 cab = {"Range": "bytes=%d-" % ya, "User-Agent": "calima"}
@@ -2131,17 +2132,20 @@ def op_bajar(inp):
                     if exc.code in (401, 403):
                         raise RuntimeError("Hugging Face pide permiso para este modelo: falta aceptar su licencia o poner HF_TOKEN")
                     time.sleep(3)
-                except Exception:
+                except Exception as exc:
+                    ult = str(exc)
+                    if getattr(exc, "errno", None) in (28, 122):      # sin sitio en el volumen: reintentar no arregla nada
+                        raise RuntimeError("el volumen está lleno: hay que ampliarlo o borrar modelos")
                     time.sleep(3)
             else:
-                raise RuntimeError("no pude terminar la descarga")
+                raise RuntimeError("no pude terminar la descarga" + (": " + ult[:80] if ult else ""))
             os.replace(tmp, dst)
             hechos.append({"name": nombre, "size": os.path.getsize(dst)})
         except Exception as exc:
             fallos.append({"name": nombre, "error": str(exc)[:160]})
     for it in (inp.get("files") or [])[:12]:
         url, carpeta = str(it.get("url") or ""), str(it.get("dir") or "")
-        if not (re.match(r"^https://huggingface\.co/(Comfy-Org|Kijai|Lightricks|Baberg|DigitalByte|SOLRICKS|CQdesign|LiconStudio|yuvraj108c|joyfox|elix3r|Cseti|stabilityai)/[\w.\-]+/resolve/main/[\w.\-/]+\.safetensors$", url)
+        if not (re.match(r"^https://huggingface\.co/(Comfy-Org|Kijai|Lightricks|Baberg|DigitalByte|SOLRICKS|CQdesign|LiconStudio|yuvraj108c|joyfox|elix3r|Cseti|stabilityai|Danrisi|rzgar|tori29umai)/[\w.\-]+/resolve/main/[\w.\-/]+\.safetensors$", url)
                 or re.match(r"^https://huggingface\.co/buckets/tamarmelian/[\w.\-]+/resolve/[\w.\-/]+\.safetensors$", url)) or carpeta not in _CARPETAS:
             fallos.append({"name": url[-60:], "error": "origen o carpeta no permitidos"})
             continue
@@ -2283,7 +2287,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 23, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 24, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
