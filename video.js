@@ -20,6 +20,10 @@ const KINDS = [
   { id: 'short', name: 'Short', hint: 'un short para redes: engancha en los dos primeros segundos, cortes rápidos y una sola idea', en: 'a short for social media: a scroll-stopping first two seconds, fast cuts, one clear idea, bold close framings that read on a phone, a last image that loops back to the first' },
   { id: 'canvas', name: 'Canvas de Spotify', hint: 'un bucle vertical de 8 segundos para el Canvas de Spotify: una sola imagen hipnótica en movimiento, sin cortes, sin nadie cantando y sin texto', en: 'a seamless 8 second vertical loop for a Spotify Canvas: ONE hypnotic image with continuous gentle motion that can repeat forever (drifting smoke, slow orbit, flowing fabric, pulsing light), the same subject and place in every shot, no cuts in the action, nobody singing or talking, no text' },
   { id: 'promo', name: 'Promo', hint: 'un adelanto de lanzamiento: ambiente, el artista, tensión que sube y un plano final para el título', en: 'a teaser for a release: mood pieces, glimpses of the artist, rising tension, and a final hero shot with empty space for the title' },
+  { id: 'corto', name: 'Cortometraje', hint: 'un corto con planteamiento, giro y cierre; los personajes hablan poco y la imagen cuenta la historia', en: 'a short film with a clear setup, a turn and a closing image; visual storytelling first, consistent characters and locations, cinematic coverage with establishing shots, mediums and close-ups' },
+  { id: 'serie', name: 'Capítulo de serie', hint: 'una escena o capítulo de serie: mismos personajes y decorados, tensión que crece y un final que deja con ganas', en: 'an episode scene of a TV series: recurring characters in recurring sets, rising tension, shot-reverse-shot coverage of conversations, ending on a cliffhanger' },
+  { id: 'drama', name: 'Telenovela / drama', hint: 'drama de personajes: miradas, reproches, secretos y primeros planos intensos', en: 'a melodrama scene: intense close-ups, charged looks, confrontations and revelations between the characters, warm interior lighting' },
+  { id: 'trailer', name: 'Tráiler de película', hint: 'un tráiler: los mejores momentos de una película que no existe, ritmo creciente y un último plano potente', en: 'a movie trailer: the best moments of a feature film, escalating pace, big establishing shots, action beats and a striking final image' },
 ];
 // Lenguaje de cámara: lo elige el director (o tú en cada plano) y se traduce a lo que entiende el modelo de vídeo.
 const PLANOS = [['', 'Como diga el guion', ''], ['general', 'Plano general', 'wide establishing shot'], ['entero', 'Plano entero', 'full body shot'], ['medio', 'Plano medio', 'medium shot from the waist up'],
@@ -661,6 +665,30 @@ export function initVideo(ctx) {
   }
   /** Personajes guardados en este dispositivo (con su imagen), para usarlos en cualquier proyecto. */
   const pjAll = async () => (await gallery.all()).filter((i) => i.kind === 'personaje');
+  /** Reparto a la vista: los personajes guardados, con su cara, para elegir quién sale en este vídeo con un toque. */
+  let pjLista = []; const pjUrls = new Map();
+  async function pjCarga() {
+    try { pjLista = (await pjAll()).sort((a, b) => (b.created || 0) - (a.created || 0)); } catch { pjLista = []; }
+    for (const p of pjLista) if (p.thumb && !pjUrls.has(p.id)) pjUrls.set(p.id, URL.createObjectURL(p.thumb));
+    paint();
+  }
+  function reparto(working) {
+    if (!pjLista.length) return null;
+    return h('div', null,
+      h('p.note', 'Tu reparto: toca a quien quieras que salga en este vídeo. En naranja, los que ya están dentro.'),
+      h('div', { style: { display: 'flex', gap: '10px', overflowX: 'auto', padding: '4px 0 10px', scrollbarWidth: 'none' } }, pjLista.map((p) => {
+        const dentro = D.chars.findIndex((c) => c.pj === p.id);
+        return h('button', { disabled: working, 'aria-pressed': dentro >= 0 ? 'true' : 'false', style: { flex: 'none', width: '92px', textAlign: 'center', color: 'inherit', touchAction: 'pan-x' },
+          onclick: () => {
+            if (dentro >= 0) { D.chars.splice(dentro, 1); save(); paint(); return; }
+            if (!String(p.look || '').trim()) return toast(`A ${p.name} le falta el aspecto escrito. Ábrelo en «Mis personajes guardados» y descríbelo.`, 6000);
+            pjUse(p);
+          } },
+          h('div', { style: { width: '92px', height: '92px', borderRadius: '16px', overflow: 'hidden', background: 'var(--ceniza)', boxSizing: 'border-box', border: dentro >= 0 ? '3px solid var(--calima)' : '1px solid var(--linea)', opacity: dentro >= 0 ? 1 : 0.75 } },
+            pjUrls.has(p.id) ? h('img', { src: pjUrls.get(p.id), alt: '', style: { width: '100%', height: '100%', objectFit: 'cover', display: 'block' } }) : null),
+          h('small', { style: { display: 'block', marginTop: '4px', fontSize: '12px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: dentro >= 0 ? 'var(--calima)' : 'var(--polvo)', fontWeight: dentro >= 0 ? 700 : 400 } }, p.name));
+      })));
+  }
   async function pjSave(c) {
     const blob = c.ref && refs.get(c.ref)?.blob || (c.pj && await gallery.blob(c.pj));
     if (!blob) return toast('Este personaje no tiene imagen todavía: créala, súbela o haz una foto.');
@@ -684,7 +712,7 @@ export function initVideo(ctx) {
     const id = 'pj-' + Date.now().toString(36);
     let t = { thumb: null, w: 0, h: 0 };
     try { t = await makeThumb(blob, 320); } catch { /* sin miniatura */ }
-    await gallery.put({ id, kind: 'personaje', created: Date.now(), name: String(nombre || 'Personaje').trim().slice(0, 40), look: look || '', upload: !!upload, mime: 'image/jpeg', thumb: t.thumb, pw: t.w, ph: t.h }, await toJpeg(blob));
+    await gallery.put({ id, kind: 'personaje', created: Date.now(), name: String(nombre || 'Personaje').trim().slice(0, 40), look: look || '', upload: !!upload, mime: 'image/jpeg', thumb: t.thumb, pw: t.w, ph: t.h }, await toJpeg(blob)); pjCarga();
     return id;
   }
   /** Galería de personajes: verlos en grande, corregir nombre y aspecto, usarlos en el vídeo, duplicarlos o borrarlos. */
@@ -1977,6 +2005,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       D.shots.length && done ? h('p.note', 'Para cambiar transición, efecto o calidad de un videoclip ya rodado no hace falta generar nada: toca «Montar otra vez» abajo.') : null,
       h('textarea.inp', { placeholder: 'Notas para el director (opcional): referencias de películas, sitios, qué no quieres ver…', value: D.director, oninput: (e) => { D.director = e.target.value; save(); } }),
       h('h3', 'Protagonistas'),
+      reparto(working),
       D.chars.length ? null : h('p.note', 'Opcional. Describe al cantante o a los personajes para que salgan iguales en todos los planos.'),
       D.chars.map((c, i) => h('div', null,
         h('div.row', h('input', { type: 'text', value: c.name, placeholder: 'Nombre', 'aria-label': 'Nombre', style: { maxWidth: 'none', flex: 1 }, oninput: (e) => { c.name = e.target.value; save(); } }),
@@ -2041,7 +2070,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     D.shots.forEach((s, i) => { if (s.state === 'running' && !running) s.state = 'new'; if (s.own && !owns.has(i)) delete s.own; });
     if (D.job) follow();
     if (P.job) podFollow();
-    refsDeGuardados();
+    refsDeGuardados(); pjCarga();
     const tab = (id, label) => h('button', { class: mode === id ? 'on' : '', onclick: () => { mode = id; store.set('videoMode', id); show(); } }, label);
     ctx.app.replaceChildren(
       h('header.bar', ctx.icoBtn('back', 'Volver', ctx.showCreate), h('h1', 'Vídeo')),
