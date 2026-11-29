@@ -1,10 +1,11 @@
 // Calima: apartado Vídeo. Un videoclip se hace por planos de unos 5 segundos: cada plano es un trabajo
 // (imagen fija + animación con Wan 2.2) que deja su clip en una carpeta del volumen. Al final la gráfica
 // une los planos con la canción y el resultado baja a trozos a este dispositivo.
-import { $, h, toast, store, gallery, makeThumb, toJpeg, fitImage, saveFiles } from './core.js';
+import { $, h, toast, store, gallery, makeThumb, toJpeg, fitImage, saveFiles, loadBitmap } from './core.js';
 import { sizeFor } from './data.js';
 import { caps, short, runJob, rp, uploadRef, explain, loadCaps } from './runpod.js';
 import { llmGraph, parseJson } from './comic.js';
+import { initHistorias, TIPOS } from './historias.js';
 
 const FPS = 16;
 const FRAMES = 81;                 // 5 s largos por plano
@@ -638,8 +639,8 @@ export function initVideo(ctx) {
   const llmName = () => caps.clipsSingle.find((n) => /qwen3\.?5.*(4b|9b)/i.test(n)) || caps.clipsSingle.find((n) => /qwen3\.?5|gemma4/i.test(n));
   const doneCount = () => D.shots.filter((s) => s.state === 'done').length;
 
-  async function ask(prompt, max, image) {
-    const llm = llmName();
+  async function ask(prompt, max, image, grande) {
+    const llm = (grande && caps.clipsSingle.find((n) => /qwen3\.?5.*9b/i.test(n))) || llmName();
     if (!llm) throw new Error('Falta el modelo de texto en el volumen (qwen3.5 en models/text_encoders).');
     const input = { op: 'prompt', workflow: llmGraph({ llm, prompt, image: image?.image, maxLength: max, seed: Math.floor(Math.random() * 2 ** 31) }) };
     if (image) input.images = [image.file];
@@ -647,6 +648,16 @@ export function initVideo(ctx) {
     return (out.text || []).join('\n');
   }
 
+  // Series, películas y shorts: escriben su guion en su apartado y cada capítulo, acto o short se rueda como un proyecto del director.
+  function rodarHistoria(data) {
+    if (busy || running > 0 || piloting || D.job) { toast('Hay un rodaje en marcha: espera a que termine antes de empezar otro.', 6000); return null; }
+    D = Object.assign(blank(), data, { auto: { kind: false, look: false }, asked: true, lips: 'no', dance: 'no' }); audio = null; thumbs.clear(); owns.clear(); save();
+    mode = 'clip'; store.set('videoMode', mode); show();
+    toast('Rodaje preparado con su guion, su género y sus personajes. Repásalo y dale a hacerlo entero.', 7000);
+    return D.id;
+  }
+  const rodajeDe = (pid) => { const p = projs()[pid]; if (!p || !p.data) return null; const sh = p.data.shots || []; return { total: sh.length, hechos: sh.filter((x) => x.state === 'done').length, final: !!p.data.final }; };
+  const historias = initHistorias({ ctx, ask: (p, max) => ask(p, max, null, true), llmOk: () => !!llmName(), LOOKS, LOOK_EN, rodar: rodarHistoria, rodaje: rodajeDe, abrirRodaje: (pid) => editar(pid) });
   function pickSong(file) {
     if (!file) return;
     const url = URL.createObjectURL(file);
@@ -1964,6 +1975,107 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     sBusy = ''; busy = ''; paint();
   }
   // ------------------------------------------------------------------ retocar una zona de un vídeo: se pinta con el dedo sobre un fotograma y LTX rehace solo eso
+  /** Editar una imagen de la galería con Qwen Edit: cambiar algo escribiéndolo, borrar lo que se pinte, recortar el objeto sobre blanco (para los juegos) o ponerla en la pose de otra imagen. */
+  const EDIT_MODOS = [
+    ['libre', 'Cambiar algo', 'Escribe el cambio: «ponle una chaqueta roja», «que sea de noche», «cámbiale el fondo por una playa»…'],
+    ['quitar', 'Quitar algo', 'Pinta con el dedo lo que sobra y la IA lo borra y rellena con el fondo.'],
+    ['recortar', 'Recortar objeto', 'Deja solo el objeto principal sobre blanco, sin fondo ni sombras. Va bien para sacar piezas para los juegos.'],
+    ['pose', 'Copiar una pose', 'Elige otra imagen con la pose (un muñeco 3D, un dibujo o una foto) y tu personaje la copia sin cambiar de cara ni de ropa.'],
+  ];
+  const EDIT_GUIA = {
+    quitar: 'Completely remove the masked object. Fill the area using only the background by extending surrounding textures, colors, and patterns. Preserve any elements behind the masked object, such as people or objects, ensuring they are fully visible. The result should look as if the masked object never existed. No traces, outlines, or new objects. Only continue the existing background.',
+    recortar: 'Remove the background completely and place the main subject on a pure white background. Keep the subject exactly the same, with no shadows on the background.',
+    pose: 'Use Image 2 as a reference for pose, composition, and facial expression, loosely following its pose, gesture, camera angle, framing, and expression, then replace the character entirely with the character from Image 1, applying the art style, facial features, hairstyle, and outfit design of Image 1, ensuring the final image looks like the character from Image 1 inspired by the pose and expression of Image 2.',
+  };
+  const EDIT_LORA = { quitar: /QIE2511_ObjectRemove/i, pose: /QIE2511_3Dpose2Chara_V/i };      // recortar va mejor sin LoRA: el de extracción no despega a las personas del fondo
+  async function editarImagen(blob, it) {
+    if (!qwenFiles()) return toast('Para editar imágenes hace falta Qwen Image Edit en el volumen. Actualiza la lista de modelos en Ajustes.', 7000);
+    let bmp; try { bmp = await loadBitmap(blob); } catch { return toast('No pude abrir esa imagen.'); }
+    const k0 = Math.sqrt(1048576 / (bmp.width * bmp.height));
+    const W = Math.max(512, Math.min(1664, Math.round(bmp.width * k0 / 16) * 16)); const H = Math.max(512, Math.min(1664, Math.round(bmp.height * k0 / 16) * 16));
+    const cw = 640; const ch = Math.round(cw * H / W);
+    const fondo = document.createElement('canvas'); fondo.width = cw; fondo.height = ch; fondo.getContext('2d').drawImage(bmp, 0, 0, cw, ch);
+    ctx.sheet('Editar la imagen', (sh) => {
+      let modo = 'libre'; let grosor = 46; let pintando = false; let ult = null; let hay = false; let pose = null;
+      const capa = h('canvas', { width: cw, height: ch, style: { position: 'absolute', inset: 0, width: '100%', height: '100%', touchAction: 'none', cursor: 'crosshair' } });
+      const k = capa.getContext('2d');
+      const pos = (e) => { const r = capa.getBoundingClientRect(); return [(e.clientX - r.left) * cw / r.width, (e.clientY - r.top) * ch / r.height]; };
+      const traza = (a, b) => { k.strokeStyle = 'rgb(255, 0, 0)'; k.lineWidth = grosor; k.lineCap = 'round'; k.lineJoin = 'round'; k.beginPath(); k.moveTo(a[0], a[1]); k.lineTo(b[0], b[1]); k.stroke(); hay = true; };
+      capa.onpointerdown = (e) => { if (modo !== 'quitar') return; e.preventDefault(); capa.setPointerCapture(e.pointerId); pintando = true; ult = pos(e); traza(ult, [ult[0] + 0.1, ult[1] + 0.1]); };
+      capa.onpointermove = (e) => { if (!pintando) return; const p = pos(e); traza(ult, p); ult = p; };
+      capa.onpointerup = capa.onpointercancel = () => { pintando = false; };
+      const txt = h('textarea.inp', { style: { minHeight: '80px' } });
+      const nota = h('p.note'); const pinceles = h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', margin: '8px 0' } },
+        h('div.seg', { style: { flex: 1 } }, [[22, 'Fino'], [46, 'Medio'], [90, 'Gordo']].map(([g, t]) => h('button', { class: g === grosor ? 'on' : '', onclick: (e) => { grosor = g; [...e.currentTarget.parentNode.children].forEach((b) => b.classList.toggle('on', b === e.currentTarget)); } }, t))),
+        h('button.link', { onclick: () => { k.clearRect(0, 0, cw, ch); hay = false; } }, 'Borrar'));
+      const poseBtn = h('button.btn.ghost', { style: { width: '100%', margin: '8px 0' }, onclick: () => { const f = h('input', { type: 'file', accept: 'image/*' }); f.onchange = () => { if (f.files[0]) { pose = f.files[0]; poseBtn.textContent = 'Pose elegida: ' + f.files[0].name.slice(0, 28); } }; f.click(); } }, 'Elegir la imagen de la pose');
+      const pon = () => {
+        const m = EDIT_MODOS.find((x) => x[0] === modo);
+        nota.textContent = m[2] + (EDIT_LORA[modo] && !lora(EDIT_LORA[modo]) ? ' (Falta su LoRA en el volumen: se hace solo con el modelo y puede salir peor.)' : '');
+        txt.style.display = modo === 'libre' ? '' : 'none'; pinceles.style.display = modo === 'quitar' ? 'flex' : 'none'; poseBtn.style.display = modo === 'pose' ? '' : 'none';
+        capa.style.opacity = modo === 'quitar' ? 0.6 : 0; capa.style.pointerEvents = modo === 'quitar' ? 'auto' : 'none';
+      };
+      sh.body.append(
+        h('div.seg', { style: { marginBottom: '8px', flexWrap: 'wrap' } }, EDIT_MODOS.map(([v, t]) => h('button', { class: v === modo ? 'on' : '', onclick: (e) => { modo = v; [...e.currentTarget.parentNode.children].forEach((b) => b.classList.toggle('on', b === e.currentTarget)); pon(); } }, t))),
+        nota,
+        h('div', { style: { position: 'relative', borderRadius: '12px', overflow: 'hidden', lineHeight: 0 } }, h('img', { src: fondo.toDataURL('image/jpeg', 0.85), alt: '', style: { width: '100%', display: 'block' } }), capa),
+        pinceles, poseBtn, txt,
+        h('button.btn', { style: { background: 'var(--calima)', width: '100%', marginTop: '8px' }, onclick: async () => {
+          const text = txt.value.trim();
+          if (modo === 'libre' && !text) return toast('Escribe qué quieres cambiar.');
+          if (modo === 'quitar' && !hay) return toast('Pinta primero lo que quieres quitar.');
+          if (modo === 'pose' && !pose) return toast('Elige la imagen con la pose.');
+          const c = document.createElement('canvas'); c.width = W; c.height = H; const kk = c.getContext('2d'); kk.drawImage(bmp, 0, 0, W, H);
+          if (modo === 'quitar') kk.drawImage(capa, 0, 0, W, H);
+          const src = await new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.95));
+          sh.close();
+          await editarGo({ modo, src, pose, text, W, H, it });
+        } }, 'Editar'));
+      pon();
+    });
+  }
+  async function editarGo({ modo, src, pose, text, W, H, it }) {
+    const q = qwenFiles(); const sello = Date.now().toString(36);
+    const foto = !!(it.photo ?? it.ref) || !!pose;
+    toast('Editando la imagen: un minuto o dos (más si la gráfica arranca en frío)…', 8000);
+    try {
+      const up = await uploadRef(src, `edit-${sello}.jpg`);
+      const up2 = pose ? await uploadRef(await toJpeg(pose), `edit-${sello}-pose.jpg`) : null;
+      const la = EDIT_LORA[modo] ? lora(EDIT_LORA[modo]) : null;
+      const es = modo === 'libre' && llmName();
+      const guia = modo === 'libre' ? (es ? 'CALIMA_IMG' : text) + '. Keep everything else in the picture exactly the same.' : EDIT_GUIA[modo];
+      const img2 = up2 ? { image2: ['q_in2', 0] } : {};
+      const g = {
+        q_un: { class_type: 'UNETLoader', inputs: { unet_name: q.unet, weight_dtype: 'default' } },
+        q_lo: { class_type: 'LoraLoaderModelOnly', inputs: { model: ['q_un', 0], lora_name: q.lora, strength_model: 1 } },
+        ...(la ? { q_la: { class_type: 'LoraLoaderModelOnly', inputs: { model: ['q_lo', 0], lora_name: la, strength_model: 1 } } } : {}),
+        q_ms: { class_type: 'ModelSamplingAuraFlow', inputs: { model: [la ? 'q_la' : 'q_lo', 0], shift: 3.1 } },
+        q_cn: { class_type: 'CFGNorm', inputs: { model: ['q_ms', 0], strength: 1 } },
+        q_te: { class_type: 'CLIPLoader', inputs: { clip_name: q.te, type: 'qwen_image' } },
+        q_vae: { class_type: 'VAELoader', inputs: { vae_name: q.vae } },
+        q_in1: { class_type: 'LoadImage', inputs: { image: up.image } },
+        ...(up2 ? { q_in2: { class_type: 'LoadImage', inputs: { image: up2.image } } } : {}),
+        q_pos: { class_type: 'TextEncodeQwenImageEditPlus', inputs: { clip: ['q_te', 0], vae: ['q_vae', 0], image1: ['q_in1', 0], ...img2, prompt: guia } },
+        q_neg: { class_type: 'TextEncodeQwenImageEditPlus', inputs: { clip: ['q_te', 0], vae: ['q_vae', 0], image1: ['q_in1', 0], ...img2, prompt: '' } },
+        q_posm: { class_type: 'FluxKontextMultiReferenceLatentMethod', inputs: { conditioning: ['q_pos', 0], reference_latents_method: 'index_timestep_zero' } },
+        q_negm: { class_type: 'FluxKontextMultiReferenceLatentMethod', inputs: { conditioning: ['q_neg', 0], reference_latents_method: 'index_timestep_zero' } },
+        q_lat: { class_type: 'EmptySD3LatentImage', inputs: { width: W, height: H, batch_size: 1 } },
+        q_k: { class_type: 'KSampler', inputs: { model: ['q_cn', 0], seed: Math.floor(Math.random() * 2 ** 40), steps: 4, cfg: 1, sampler_name: 'euler', scheduler: 'simple', positive: ['q_posm', 0], negative: ['q_negm', 0], latent_image: ['q_lat', 0], denoise: 1 } },
+        q_dec: { class_type: 'VAEDecode', inputs: { samples: ['q_k', 0], vae: ['q_vae', 0] } },
+        q_sv: { class_type: 'SaveImage', inputs: { images: ['q_dec', 0], filename_prefix: 'calima/edit-' + sello } },
+      };
+      const out = await runJob({ op: 'prompt', workflow: g, images: [up.file, ...(up2 ? [up2.file] : [])],
+        ...(modo === 'libre' ? { texto: { es: text, neg: '', mejorar: false, modo: 'tags', has_ref: foto, ...(es ? { llm: llmGraph({ llm: llmName(), prompt: 'x', maxLength: 300, seed: 1 }) } : {}) } } : {}) }, 15 * 60000);
+      const img = (out.images || []).find((x) => /^image\//.test(x.mime));
+      if (!img) throw new Error(out.detail?.message || 'La gráfica no devolvió la imagen.');
+      const b = b64Blob(img.data, img.mime); const t = await makeThumb(b);
+      const titulo = EDIT_MODOS.find((x) => x[0] === modo)[1];
+      const item = { id: `edit-${sello}`, created: Date.now(), name: `edit-${sello}.png`, prompt: modo === 'libre' ? text : `${titulo}: ${it.prompt || it.name || ''}`.slice(0, 300), styleName: 'Editada', mime: b.type || 'image/png', kind: 'image', thumb: t.thumb, pw: t.w, ph: t.h, photo: foto };
+      await gallery.put(item, b); ctx.autosave?.([item]); ctx.onGallery?.();
+      toast('Hecho: la imagen editada está en la galería.', 6000);
+      return true;
+    } catch (e) { toast(e.message || explain(e), 8000); return false; }
+  }
   async function retocar(blob, it) {
     if (!ltxFiles() || !lora(/ic-lora-in-outpainting/i)) return toast('Para retocar hace falta LTX y su LoRA de retoque en el volumen. Actualiza la lista de modelos en Ajustes.', 7000);
     const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.src = URL.createObjectURL(blob);
@@ -2183,6 +2295,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     if (!body) return;
     if (mode === 'podcast') return paintPod(body);
     if (mode === 'suelto') return paintSuelto(body);
+    if (TIPOS[mode]) return historias.paint(body, mode);
     const working = !!busy || running > 0 || piloting;
     const m = imgModel();
     const seg = (list, value, set, label = (x) => x) => h('div.seg', list.map((x) => h('button', { class: x === value ? 'on' : '', disabled: working, onclick: () => { set(x); save(); paint(); } }, label(x))));
@@ -2357,10 +2470,10 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     if (D.job) follow();
     if (P.job) podFollow();
     refsDeGuardados(); pjCarga(); minisCarga();
-    const tab = (id, label) => h('button', { class: mode === id ? 'on' : '', onclick: () => { mode = id; store.set('videoMode', id); show(); } }, label);
+    const tab = (id, label, sub) => h('button', { class: mode === id ? 'on' : '', 'aria-pressed': mode === id ? 'true' : 'false', onclick: () => { mode = id; store.set('videoMode', id); show(); } }, h('b', label), h('small', sub));
     ctx.app.replaceChildren(
       h('header.bar', ctx.icoBtn('back', 'Volver', ctx.showCreate), h('h1', 'Vídeo')),
-      h('main', h('div.seg', { style: { margin: '10px 16px 0' } }, tab('clip', 'Videoclip'), tab('suelto', 'Vídeo suelto'), tab('podcast', 'Podcast')),
+      h('main', h('div.modos', tab('clip', 'Videoclip', 'Con tu canción'), tab('serie', 'Serie', 'Capítulos y giros'), tab('peli', 'Película', 'Tres actos'), tab('short', 'Short', 'Vertical y rápido'), tab('suelto', 'Vídeo suelto', 'Un clip de 5 s'), tab('podcast', 'Podcast', 'Voz con imagen')),
         h('button.btn', { style: { margin: '8px 16px 0' }, onclick: proyectos }, 'Mis proyectos: ver, descargar o editar'),
         h('div.scroll', { id: 'videoBody', style: { flex: 1, marginTop: '10px', borderTop: '1px solid var(--linea)', paddingTop: '6px' } })));
     paint();
@@ -2411,5 +2524,5 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     show();
     if (D.shots.some((x) => x.state === 'done')) editor();
   }
-  return { show, stored, servidor, servidorCache, traer, editar, personajes: pjSheet, pjNuevo, animar, retocar };
+  return { show, stored, servidor, servidorCache, traer, editar, personajes: pjSheet, pjNuevo, animar, retocar, editarImagen };
 }
