@@ -75,6 +75,10 @@ def start_comfy():
             _token = c.session_token() if c.auth_required() else ""
         except Exception as exc:  # sin el nodo también funciona
             print("[calima] sin token:", exc)
+    try:                                        # dependencias de los paquetes de nodos añadidos: se reponen si el trabajador nace sin ellas
+        _pip_nodos(_nodos_reqs())
+    except Exception as exc:
+        print("[calima] nodos:", exc)
     env = dict(os.environ, CALIMA_SERVERLESS="1")
     _proc = subprocess.Popen([sys.executable, "main.py", "--listen", "127.0.0.1", "--port", str(PORT)] + os.environ.get("CALIMA_ARGS", "").split(),
                              cwd=COMFY, env=env)
@@ -89,6 +93,121 @@ def start_comfy():
         except Exception:
             time.sleep(1)
     raise RuntimeError("ComfyUI no respondió a tiempo")
+
+
+_AQUI = os.path.dirname(os.path.abspath(__file__))
+_PACKS = {"ltxvideo": "Lightricks/ComfyUI-LTXVideo", "kjnodes": "kijai/ComfyUI-KJNodes", "director": "WhatDreamsCost/WhatDreamsCost-ComfyUI",
+          "msr": "liconstudio/ComfyUI-LTX2.5-MSR"}
+
+
+def _nodos_reqs():
+    try:
+        with open(os.path.join(_AQUI, "nodos.json"), encoding="utf-8") as fh:
+            return list(json.load(fh).get("reqs") or [])
+    except Exception:
+        return []
+
+
+def _pip_nodos(reqs):
+    """Instala lo que piden los paquetes de nodos, sin dejar que cambien torch ni numpy. Un sello evita repetirlo mientras el entorno siga vivo."""
+    import sysconfig, hashlib
+    lib = sysconfig.get_paths()["purelib"]
+    cons = os.path.join(_AQUI, "nodos_constraints.txt")
+    notas = []
+    for r in reqs:
+        if not os.path.isfile(r):
+            continue
+        sello = os.path.join(lib, ".calima_" + hashlib.md5((r + str(int(os.path.getmtime(r)))).encode()).hexdigest()[:12])
+        if os.path.isfile(sello):
+            continue
+        cmd = [sys.executable, "-m", "pip", "install", "-q", "--no-input", "-r", r] + (["-c", cons] if os.path.isfile(cons) else [])
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=1500)
+        notas.append({"req": r.replace(COMFY, ""), "ok": res.returncode == 0, "log": (res.stderr or res.stdout or "")[-500:]})
+        if res.returncode == 0:
+            try:
+                open(sello, "w").close()
+            except OSError:
+                pass
+    return notas
+
+
+def op_nodos(inp):
+    """Instala paquetes de nodos de una lista cerrada en el ComfyUI del volumen y lo reinicia. Sin «packs» solo cuenta cómo está el entorno."""
+    import shutil, sysconfig, zipfile, tempfile
+    global _proc
+    cn = os.path.join(COMFY, "custom_nodes")
+    git = shutil.which("git")
+    info = {"python": sys.executable, "prefix": sys.prefix, "purelib": sysconfig.get_paths()["purelib"], "git": bool(git),
+            "instalados": sorted(x for x in os.listdir(cn) if os.path.isdir(os.path.join(cn, x)) and not x.startswith("__")), "reqs": [r.replace(COMFY, "") for r in _nodos_reqs()]}
+    packs = [p for p in (inp.get("packs") or []) if p in _PACKS]
+    if packs:
+        cons = os.path.join(_AQUI, "nodos_constraints.txt")
+        if not os.path.isfile(cons):
+            fr = subprocess.run([sys.executable, "-m", "pip", "freeze"], capture_output=True, text=True, timeout=120).stdout
+            fijos = [l for l in fr.splitlines() if re.match(r"^(torch|torchvision|torchaudio|numpy|xformers)==", l)]
+            with open(cons, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(fijos) + "\n")
+        reqs, hechos = _nodos_reqs(), []
+        for p in packs:
+            repo = _PACKS[p]
+            dst = os.path.join(cn, repo.split("/")[1])
+            try:
+                if os.path.isdir(os.path.join(dst, ".git")) and git:
+                    res = subprocess.run([git, "-C", dst, "pull", "--ff-only"], capture_output=True, text=True, timeout=300)
+                    nota = "actualizado" if res.returncode == 0 else "pull: " + (res.stderr or "")[-200:]
+                elif os.path.isdir(dst) and not inp.get("forzar"):
+                    nota = "ya estaba"
+                elif git:
+                    res = subprocess.run([git, "clone", "--depth", "1", "https://github.com/%s" % repo, dst], capture_output=True, text=True, timeout=600)
+                    nota = "instalado" if res.returncode == 0 else "clone: " + (res.stderr or "")[-200:]
+                else:
+                    tmp = tempfile.mkdtemp(dir=cn, prefix="__tmp")
+                    z = os.path.join(tmp, "p.zip")
+                    with urllib.request.urlopen("https://github.com/%s/archive/HEAD.zip" % repo, timeout=300) as r, open(z, "wb") as fh:
+                        shutil.copyfileobj(r, fh)
+                    with zipfile.ZipFile(z) as zf:
+                        zf.extractall(tmp)
+                    raiz = next(os.path.join(tmp, x) for x in os.listdir(tmp) if os.path.isdir(os.path.join(tmp, x)))
+                    if os.path.isdir(dst):
+                        shutil.rmtree(dst)
+                    shutil.move(raiz, dst)
+                    shutil.rmtree(tmp, ignore_errors=True)
+                    nota = "instalado (zip)"
+                rq_txt = os.path.join(dst, "requirements.txt")
+                if os.path.isfile(rq_txt) and rq_txt not in reqs:
+                    reqs.append(rq_txt)
+            except Exception as exc:
+                nota = "fallo: " + str(exc)[:200]
+            hechos.append({"pack": p, "repo": repo, "nota": nota})
+        with open(os.path.join(_AQUI, "nodos.json"), "w", encoding="utf-8") as fh:
+            json.dump({"reqs": reqs}, fh)
+        info["hechos"] = hechos
+        info["pip"] = _pip_nodos(reqs)
+    if inp.get("quitar") in _PACKS and not packs:          # vuelta atrás: aparta el paquete sin borrarlo
+        dst = os.path.join(cn, _PACKS[inp["quitar"]].split("/")[1])
+        if os.path.isdir(dst):
+            os.rename(dst, dst + ".disabled")
+            info["quitado"] = inp["quitar"]
+    if packs or inp.get("reiniciar") or info.get("quitado"):
+        try:
+            _proc.terminate()
+            _proc.wait(timeout=40)
+        except Exception:
+            try:
+                _proc.kill()
+            except Exception:
+                pass
+        t0 = time.time()
+        start_comfy()
+        info["reinicio_s"] = round(time.time() - t0)
+    prob = {}
+    for name in (inp.get("probar") or [])[:24]:
+        try:
+            prob[name] = bool(rq("/object_info/" + urllib.parse.quote(str(name))).get(name))
+        except Exception:
+            prob[name] = False
+    info["nodos"] = prob
+    return info
 
 
 def _safe(name):
@@ -2022,7 +2141,7 @@ def op_modelos(inp):
     return {"files": sorted(out, key=lambda x: x["path"])}
 
 
-OPS = {"copiar": op_copiar, "bajar": op_bajar, "voz": op_voz, "portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra}
+OPS = {"copiar": op_copiar, "bajar": op_bajar, "voz": op_voz, "portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "nodos": op_nodos, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra}
 
 
 def handler(job):
@@ -2040,7 +2159,7 @@ def handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 18, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 19, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
