@@ -365,6 +365,8 @@ export const LTX_FX = [
     pos: 'CALIMA_DESC. The frame is extended beyond its original borders with a seamless, natural continuation of the same environment, same lighting, same perspective and same camera movement.',
     neg: 'borders, black bars, letterbox, frame, split screen, duplicated subject, text, watermark' },
 ];
+/** Retoque de una zona con máscara pintada (mismo LoRA que el reencuadre). El texto dice qué debe haber en lo pintado. */
+export const LTX_RETOQUE = { id: 'retoque', mask: true, pos: 'CALIMA_IMG. The edited region blends seamlessly with the rest of the scene, same lighting, same perspective, consistent across all frames.', neg: 'green screen, green patch, seams, borders, flicker, text, watermark' };
 /** Grafo de un efecto de LTX: una pasada destilada al tamaño del efecto, con el clip (CALIMA_VID) como guía. Conserva el sonido del clip. */
 export function ltxFxGraph(fx, { files, lora, vertical, cuadrado, fuerza = 1 }) {
   let [w, hh] = [fx.w || 960, fx.h || 544];
@@ -397,6 +399,17 @@ export function ltxFxGraph(fx, { files, lora, vertical, cuadrado, fuerza = 1 }) 
     x_v: n('CreateVideo', { images: ['x_dec', 0], audio: ['x_c', 1], fps: F }),
     x_s: n('SaveVideo', { video: ['x_v', 0], filename_prefix: 'calima/CALIMA_TAG', format: 'mp4', codec: 'h264' }),
   };
+  if (fx.mask) {      // retoque de una zona: la máscara pintada (blanco = cambiar) marca qué rehace LTX; el resto vuelve tal cual del original
+    g.x_mi = n('LoadImage', { image: 'CALIMA_MASK' });
+    g.x_ms = n('ImageScale', { image: ['x_mi', 0], upscale_method: 'bilinear', width: w, height: hh, crop: 'center' });
+    g.x_mr = n('RepeatImageBatch', { image: ['x_ms', 0], amount: N });      // una máscara por fotograma: si no, la mezcla final se queda en un solo fotograma
+    g.x_mk = n('ImageToMask', { image: ['x_mr', 0], channel: 'red' });
+    g.x_n = n('ImageFromBatch', { image: ['x_fit', 0], batch_index: 0, length: N });      // como mucho los 5 segundos que rueda LTX de una vez
+    g.x_pre = n('LTXVInpaintPreprocess', { images: ['x_n', 0], mask: ['x_mk', 0] });
+    g.x_gd.inputs.image = ['x_pre', 0];
+    g.x_bl = n('LTXVLaplacianPyramidBlend', { image_a: ['x_dec', 0], image_b: ['x_n', 0], mask: ['x_mk', 0], trim_to_shortest: true, mask_low_res_dilation: 5 });
+    g.x_v.inputs.images = ['x_bl', 0];
+  }
   if (fx.reframe) {      // el plano entero cabe dentro del formato nuevo; lo que sobra se marca en verde y LTX lo pinta; al final se vuelve a poner el original encima
     g.x_n = n('ImageFromBatch', { image: ['x_c', 0], batch_index: 0, length: N });
     g.x_fit = n('ImagePadForOutpaintTargetSize', { image: ['x_n', 0], target_width: w, target_height: hh, feathering: 0, upscale_method: 'lanczos' });
@@ -1837,6 +1850,75 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     } catch (e) { toast(e.message || explain(e), 8000); }
     sBusy = ''; busy = ''; paint();
   }
+  // ------------------------------------------------------------------ retocar una zona de un vídeo: se pinta con el dedo sobre un fotograma y LTX rehace solo eso
+  async function retocar(blob, it) {
+    if (!ltxFiles() || !lora(/ic-lora-in-outpainting/i)) return toast('Para retocar hace falta LTX y su LoRA de retoque en el volumen. Actualiza la lista de modelos en Ajustes.', 7000);
+    const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.src = URL.createObjectURL(blob);
+    try { await new Promise((ok, ko) => { v.onloadeddata = ok; v.onerror = ko; setTimeout(ko, 9000); }); } catch { return toast('No pude abrir ese vídeo.'); }
+    v.currentTime = Math.min(1, (v.duration || 2) / 2);
+    await new Promise((ok) => { v.onseeked = ok; setTimeout(ok, 3000); });
+    const vw = v.videoWidth; const vh = v.videoHeight;
+    const cw = 640; const ch = Math.round(cw * vh / vw);
+    const fondo = document.createElement('canvas'); fondo.width = cw; fondo.height = ch; fondo.getContext('2d').drawImage(v, 0, 0, cw, ch);
+    URL.revokeObjectURL(v.src);
+    ctx.sheet('Retocar una zona', (sh) => {
+      let grosor = 46; let pintando = false; let ult = null; let hay = false;
+      const capa = h('canvas', { width: cw, height: ch, style: { position: 'absolute', inset: 0, width: '100%', height: '100%', touchAction: 'none', cursor: 'crosshair' } });
+      const k = capa.getContext('2d');
+      const pos = (e) => { const r = capa.getBoundingClientRect(); return [(e.clientX - r.left) * cw / r.width, (e.clientY - r.top) * ch / r.height]; };
+      const traza = (a, b) => { k.strokeStyle = 'rgba(255, 112, 67, 0.6)'; k.lineWidth = grosor; k.lineCap = 'round'; k.lineJoin = 'round'; k.globalCompositeOperation = 'source-over'; k.beginPath(); k.moveTo(a[0], a[1]); k.lineTo(b[0], b[1]); k.stroke(); hay = true; };
+      capa.onpointerdown = (e) => { e.preventDefault(); capa.setPointerCapture(e.pointerId); pintando = true; ult = pos(e); traza(ult, [ult[0] + 0.1, ult[1] + 0.1]); };
+      capa.onpointermove = (e) => { if (!pintando) return; const p = pos(e); traza(ult, p); ult = p; };
+      capa.onpointerup = capa.onpointercancel = () => { pintando = false; };
+      const txt = h('textarea.inp', { placeholder: 'Qué quieres que haya en la zona pintada: «una chaqueta de cuero roja», «el cielo lleno de estrellas», «sin el coche, solo la calle vacía»…', style: { minHeight: '80px' } });
+      sh.body.append(
+        h('p.note', 'Pinta con el dedo lo que quieres cambiar. Lo demás del vídeo se queda igual. La zona pintada se aplica a todo el clip, así que funciona mejor si lo que cambias no se mueve mucho de sitio.'),
+        h('div', { style: { position: 'relative', borderRadius: '12px', overflow: 'hidden', lineHeight: 0 } }, h('img', { src: fondo.toDataURL('image/jpeg', 0.85), alt: '', style: { width: '100%', display: 'block' } }), capa),
+        h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', margin: '8px 0' } },
+          h('div.seg', { style: { flex: 1 } }, [[22, 'Fino'], [46, 'Medio'], [90, 'Gordo']].map(([g, t]) => h('button', { class: g === grosor ? 'on' : '', onclick: (e) => { grosor = g; [...e.currentTarget.parentNode.children].forEach((b) => b.classList.toggle('on', b === e.currentTarget)); } }, t))),
+          h('button.link', { onclick: () => { k.clearRect(0, 0, cw, ch); hay = false; } }, 'Borrar')),
+        txt,
+        h('button.btn', { style: { background: 'var(--calima)', width: '100%' }, onclick: async () => {
+          const text = txt.value.trim();
+          if (!hay) return toast('Pinta primero la zona que quieres cambiar.');
+          if (!text) return toast('Escribe qué quieres que aparezca ahí.');
+          const m = document.createElement('canvas'); m.width = cw; m.height = ch;
+          const mk = m.getContext('2d'); mk.fillStyle = '#000'; mk.fillRect(0, 0, cw, ch);
+          const src = k.getImageData(0, 0, cw, ch); const dst = mk.getImageData(0, 0, cw, ch);
+          for (let i = 0; i < src.data.length; i += 4) if (src.data[i + 3] > 8) { dst.data[i] = dst.data[i + 1] = dst.data[i + 2] = 255; }
+          mk.putImageData(dst, 0, 0);
+          const mascara = await new Promise((ok) => m.toBlob(ok, 'image/png'));
+          sh.close();
+          mode = 'suelto'; store.set('videoMode', mode); show();
+          await retoqueGo(blob, mascara, text, vw, vh);
+        } }, 'Retocar el vídeo'));
+    });
+  }
+  async function retoqueGo(blob, mascara, text, vw, vh) {
+    const sello = Date.now().toString(36); const pid = 'sueltos';
+    const origen = `retoque-src-${sello}.mp4`; const salida = `retoque-${sello}.mp4`;
+    sBusy = 'Subiendo el vídeo'; paint();
+    try {
+      await putFile(blob, origen, pid, 'el vídeo');
+      const up = await uploadRef(mascara, `mascara-${sello}.png`);
+      const vertical = vh > vw * 1.15; const cuadrado = !vertical && vw < vh * 1.15;
+      const g = JSON.parse(JSON.stringify(ltxFxGraph(LTX_RETOQUE, { files: ltxFiles(), lora: lora(/ic-lora-in-outpainting/i), vertical, cuadrado }))
+        .replace('CALIMA_VID', `rt-${sello}.mp4`).replace('CALIMA_TAG', `rt-${sello}`).replace('CALIMA_MASK', up.image));
+      const input = { op: 'prompt', workflow: g, timeout: 1500, copias: [{ pid, name: origen, as: `rt-${sello}.mp4` }], images: [up.file], save: { pid, name: salida }, solo_guardar: true };
+      const llm = llmName();
+      if (llm) input.texto = { es: text, neg: '', mejorar: false, modo: 'nl', has_ref: false, llm: llmGraph({ llm, prompt: 'x', maxLength: 300, seed: 1 }) };
+      else for (const n of Object.values(g)) for (const [k, v] of Object.entries(n.inputs || {})) if (typeof v === 'string') n.inputs[k] = v.replace('CALIMA_IMG', text).replace('CALIMA_NEG', '');
+      sBusy = 'Rehaciendo la zona pintada: unos 4 minutos'; paint();
+      const out = await runJob(input, 40 * 60000);
+      if (out.error) throw new Error(out.detail?.message || 'La gráfica devolvió un error');
+      if (!out.saved) throw new Error('La gráfica no devolvió el vídeo retocado.');
+      sBusy = 'Trayendo el vídeo'; paint();
+      await fetchFinal({ name: salida, size: 2e9 }, pid, { name: 'retoque', prompt: 'Retoque: ' + text });
+      runJob({ op: 'rm', pid, name: origen }).catch(() => {});
+    } catch (e) { toast(e.message || explain(e), 8000); }
+    sBusy = ''; busy = ''; paint();
+  }
+
   async function bajaAlfa(nombre, size, mime) {
     sBusy = 'Bajando ' + nombre; paint();
     try { const b = await getFile(nombre, size, sAlfa.pid); await saveFiles([new File([b], nombre, { type: mime })]); } catch (e) { toast(e.message || explain(e), 7000); }
@@ -2164,5 +2246,5 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     show();
     if (D.shots.some((x) => x.state === 'done')) editor();
   }
-  return { show, stored, servidor, servidorCache, traer, editar, personajes: pjSheet, pjNuevo, animar };
+  return { show, stored, servidor, servidorCache, traer, editar, personajes: pjSheet, pjNuevo, animar, retocar };
 }
