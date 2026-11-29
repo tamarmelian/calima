@@ -1,7 +1,7 @@
 // Calima: apartado Vídeo. Un videoclip se hace por planos de unos 5 segundos: cada plano es un trabajo
 // (imagen fija + animación con Wan 2.2) que deja su clip en una carpeta del volumen. Al final la gráfica
 // une los planos con la canción y el resultado baja a trozos a este dispositivo.
-import { $, h, toast, store, gallery, makeThumb, toJpeg, fitImage } from './core.js';
+import { $, h, toast, store, gallery, makeThumb, toJpeg, fitImage, saveFiles } from './core.js';
 import { sizeFor } from './data.js';
 import { caps, short, runJob, rp, uploadRef, explain, loadCaps } from './runpod.js';
 import { llmGraph, parseJson } from './comic.js';
@@ -1756,7 +1756,9 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
 
   // ------------------------------------------------------------------ vídeo suelto: de un texto, o de una imagen tuya, a un clip de 5 segundos. Sin canción ni guion.
   let L = Object.assign({ texto: '', ratio: '16:9' }, store.get('suelto', {}));
-  let sImg = null; let sFin = null; let sBusy = '';
+  let sImg = null; let sFin = null; let sBusy = ''; let sAlfa = null;
+  const conAlfa = () => !!ltxFiles() && !!lora(/ic-lora-alpha-gen/i);
+  const JUEGO = ' Single subject centered with the entire body inside the frame, isolated on a plain flat dark gray studio background, no other objects, no ground shadows.';
   const saveS = () => store.set('suelto', L);
   function animar(blob, limpia) {      // limpia: imagen creada aquí desde texto, no sale de una foto subida
     if (sImg) URL.revokeObjectURL(sImg.url);
@@ -1799,6 +1801,10 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         ltxUltimo(g, ['w_fin', 0]);
       }
       input.workflow = g;
+      if (L.alfa && conAlfa()) {      // para juegos: un solo sujeto sobre fondo liso (se recorta mejor) y, si se pide, visto desde arriba
+        const extra = JUEGO + (L.cenital !== false ? ' Top-down view from directly above, orthographic overhead camera.' : '');
+        for (const n of Object.values(g)) for (const [k, v] of Object.entries(n.inputs || {})) if (typeof v === 'string' && v.includes('CALIMA_IMG')) n.inputs[k] = v.replace('CALIMA_IMG', 'CALIMA_IMG.' + extra);
+      }
       if (text) {
         const llm = llmName();
         if (llm) input.texto = { es: text, neg: '', mejorar: L.mejorar !== false, modo: 'nl', has_ref: !!sImg && !sImg.clean, llm: llmGraph({ llm, prompt: 'x', maxLength: 400, seed: 1 }) };
@@ -1808,10 +1814,32 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       const out = await runJob(input, 40 * 60000);
       if (out.error) throw new Error(out.detail?.message || 'La gráfica devolvió un error');
       if (!out.saved) throw new Error('La gráfica no devolvió el clip.');
+      sAlfa = null;
+      if (L.alfa && conAlfa()) {      // fondo transparente: LTX saca el mate del sujeto y el servidor monta la hoja de sprites
+        sBusy = 'Recortando el sujeto del fondo: unos 3 minutos'; paint();
+        const mate = `mate-${sello}.mp4`;
+        const fxg = JSON.parse(JSON.stringify(ltxFxGraph({ pos: 'alpha matte of the main subject, white subject on a pure black background', neg: '' },
+          { files: ltxFiles(), lora: lora(/ic-lora-alpha-gen/i), vertical: L.ratio === '9:16', cuadrado: L.ratio === '1:1' })).replace('CALIMA_VID', `alfa-${sello}.mp4`).replace('CALIMA_TAG', `alfa-${sello}`));
+        const m1 = await runJob({ op: 'prompt', workflow: fxg, timeout: 1500, copias: [{ pid, name, as: `alfa-${sello}.mp4` }], save: { pid, name: mate }, solo_guardar: true }, 40 * 60000);
+        if (!m1.saved) throw new Error('No salió el recorte del sujeto.');
+        sBusy = 'Montando la hoja de sprites'; paint();
+        const a = await runJob({ op: 'alfa', pid, name, mate, fps: Number(L.alfaFps) || 12, alto: Number(L.alfaAlto) || 384, cols: 8 }, 20 * 60000);
+        if (a.error) throw new Error(a.detail?.message || 'No pude montar los sprites');
+        const png = new Blob([await getFile(a.hoja, a.hoja_size, pid)], { type: 'image/png' });
+        let t = { thumb: null, w: 0, h: 0 };
+        try { t = await makeThumb(png, 480); } catch { /* sin miniatura */ }
+        await gallery.put({ id: `sprites-${sello}`, created: Date.now(), name: `sprites-${sello}.png`, prompt: `${text || 'Sprites'} · hoja de ${a.cols}×${a.rows}: ${a.frames} fotogramas de ${a.fw}×${a.fh} a ${a.fps} fps`, styleName: 'Sprites', mime: 'image/png', thumb: t.thumb, pw: t.w, ph: t.h }, png);
+        sAlfa = { pid, ...a };
+      }
       const img = (out.images || []).find((x) => /^image\//.test(x.mime));
       sBusy = 'Trayendo el vídeo'; paint();
       await fetchFinal({ name, size: 2e9, poster: img ? null : null }, pid, { name: (text || 'clip').slice(0, 40), prompt: text || 'Imagen animada' });
     } catch (e) { toast(e.message || explain(e), 8000); }
+    sBusy = ''; busy = ''; paint();
+  }
+  async function bajaAlfa(nombre, size, mime) {
+    sBusy = 'Bajando ' + nombre; paint();
+    try { const b = await getFile(nombre, size, sAlfa.pid); await saveFiles([new File([b], nombre, { type: mime })]); } catch (e) { toast(e.message || explain(e), 7000); }
     sBusy = ''; busy = ''; paint();
   }
   function paintSuelto(body) {
@@ -1835,6 +1863,17 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       h('div.seg', ['16:9', '9:16', '1:1'].map((x) => h('button', { class: x === L.ratio ? 'on' : '', disabled: working, onclick: () => { L.ratio = x; saveS(); paint(); } }, { '16:9': 'Horizontal', '9:16': 'Vertical', '1:1': 'Cuadrado' }[x]))),
       h('button.row', { disabled: working, onclick: () => { L.mejorar = L.mejorar === false; saveS(); paint(); } }, h('span', 'Que la IA mejore lo que escribo', h('small', 'Lo traduce al inglés y lo convierte en una descripción de cine. Apágalo para que se use tal cual.')), h('em', L.mejorar === false ? 'No' : 'Sí')),
       con && ltxLibreFiles() ? h('button.row', { disabled: working, onclick: () => { store.set('ltxLibre', !store.get('ltxLibre', false)); paint(); } }, h('span', 'NSFW (contenido adulto)', h('small', 'Activado: se rueda con la versión sin censura de LTX.')), h('em', { style: libre ? { color: 'var(--calima)', fontWeight: 700 } : null }, libre ? 'ACTIVADO' : 'Desactivado')) : null,
+      conAlfa() ? h('button.row', { disabled: working, onclick: () => { L.alfa = !L.alfa; saveS(); paint(); } }, h('span', 'Fondo transparente (para juegos)', h('small', 'Además del vídeo, recorta al sujeto y te deja una hoja de sprites PNG, los fotogramas sueltos y un WebM con transparencia. Suma unos 3 minutos.')), h('em', { style: L.alfa ? { color: 'var(--calima)', fontWeight: 700 } : null }, L.alfa ? 'Sí' : 'No')) : null,
+      L.alfa && conAlfa() ? [
+        h('button.row', { disabled: working, onclick: () => { L.cenital = L.cenital === false; saveS(); paint(); } }, h('span', 'Vista cenital', h('small', 'Visto desde arriba, como en tus juegos. Solo afecta cuando la imagen se crea desde el texto.')), h('em', L.cenital === false ? 'No' : 'Sí')),
+        h('div.row', h('span', 'Tamaño de cada sprite'), h('select', { disabled: working, 'aria-label': 'Alto del sprite', onchange: (e) => { L.alfaAlto = Number(e.target.value); saveS(); } }, [[128, '128 px'], [256, '256 px'], [384, '384 px'], [512, '512 px']].map(([v, t]) => h('option', { value: v, selected: v === (L.alfaAlto || 384) }, t)))),
+        h('div.row', h('span', 'Fotogramas por segundo'), h('select', { disabled: working, 'aria-label': 'Fotogramas por segundo', onchange: (e) => { L.alfaFps = Number(e.target.value); saveS(); } }, [[8, '8 (retro)'], [12, '12'], [24, '24 (suave)']].map(([v, t]) => h('option', { value: v, selected: v === (L.alfaFps || 12) }, t)))),
+      ] : null,
+      sAlfa && !working ? h('div.vivo.hecho', h('div.vivo-h', h('strong', 'Sprites listos')),
+        h('div.paso.ok', h('i', '✓'), h('div', h('span', `Hoja de ${sAlfa.cols}×${sAlfa.rows} en la galería: ${sAlfa.frames} fotogramas de ${sAlfa.fw}×${sAlfa.fh} a ${sAlfa.fps} fps`))),
+        h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+          h('button.btn.ghost', { style: { flex: 1 }, onclick: () => bajaAlfa(sAlfa.zip, sAlfa.zip_size, 'application/zip') }, 'Bajar los PNG (zip)'),
+          sAlfa.webm ? h('button.btn.ghost', { style: { flex: 1 }, onclick: () => bajaAlfa(sAlfa.webm, sAlfa.webm_size, 'video/webm') }, 'Bajar WebM con alfa') : null)) : null,
       h('p.note', con ? `Se rueda con LTX-2.5${libre ? ' sin censura' : ''}, a 720p y con sonido.` : 'Se rueda con Wan 2.2 (LTX no está disponible).'),
       working ? h('div.vivo', h('div.vivo-h', h('i.pulso'), h('strong', sBusy)), h('p.note', 'Puedes dejar la app abierta en segundo plano; al acabar aparece en la galería.'))
         : h('button.btn', { style: { background: 'var(--calima)', width: '100%', margin: '10px 0 0' }, onclick: sueltoGo }, sImg ? 'Animar la imagen' : 'Crear el vídeo'));
