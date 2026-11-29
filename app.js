@@ -526,12 +526,15 @@ function showCreate() {
 
 // -------------------------------------------------------------------- galería
 let picked = null;
-let galFilter = 'todo';
+let galFilter = 'todo'; let galBusca = ''; let galOrden = 'nuevo';
 async function showGallery() {
   view = 'gallery';
   const todos = (await gallery.all()).filter((i) => i.kind !== 'personaje');
-  const items = todos.filter((i) => galFilter === 'todo' || (galFilter === 'video') === (i.kind === 'video'));
-  const cuenta = { todo: todos.length, imagen: todos.filter((i) => i.kind !== 'video').length, video: todos.filter((i) => i.kind === 'video').length };
+  const q = galBusca.trim().toLowerCase();
+  const items = todos.filter((i) => (galFilter === 'todo' || (galFilter === 'fav' ? i.vote === 1 : (galFilter === 'video') === (i.kind === 'video')))
+    && (!q || [i.prompt, i.promptEn, i.name, i.styleName, i.model].some((t) => String(t || '').toLowerCase().includes(q))))
+    .sort((a, b) => (galOrden === 'viejo' ? 1 : -1) * ((a.created || 0) - (b.created || 0)));
+  const cuenta = { todo: todos.length, imagen: todos.filter((i) => i.kind !== 'video').length, video: todos.filter((i) => i.kind === 'video').length, fav: todos.filter((i) => i.vote === 1).length };
   const sel = picked;
   const head = h('header.bar', icoBtn('back', 'Volver', () => { picked = null; showCreate(); }),
     h('h1', sel ? `${sel.size} elegidas` : 'Galería'),
@@ -539,7 +542,9 @@ async function showGallery() {
   const grid = h('div.grid', items.map((it, i) => h('button', {
     class: sel?.has(it.id) ? 'sel' : '', 'aria-label': it.prompt || 'Imagen',
     onclick: () => { if (picked) { picked.has(it.id) ? picked.delete(it.id) : picked.add(it.id); showGallery(); } else openViewer(items, i); },
-  }, it.thumb ? h('img', { src: blobUrl('t' + it.id, it.thumb), loading: 'lazy', alt: '' }) : h('span', it.kind === 'video' ? 'Vídeo' : ''))));
+  }, it.thumb ? h('img', { src: blobUrl('t' + it.id, it.thumb), loading: 'lazy', alt: '' }) : h('span', it.kind === 'video' ? 'Vídeo' : ''),
+    it.kind === 'video' || it.vote === 1 ? h('span', { style: { position: 'absolute', left: '6px', bottom: '6px', background: 'rgba(0,0,0,.65)', color: '#fff', borderRadius: '8px', padding: '2px 7px', fontSize: '11px', pointerEvents: 'none' } }, [it.kind === 'video' ? '▶ vídeo' : '', it.vote === 1 ? '★' : ''].filter(Boolean).join(' ')) : null)));
+  for (const b of grid.children) b.style.position = 'relative';
   const chosen = () => items.filter((i) => sel.has(i.id));
   // Lo que está en el servidor y todavía no en este dispositivo: sale solo, con su miniatura, y se abre con un toque.
   let remotos = null;
@@ -562,9 +567,14 @@ async function showGallery() {
       cache ? h('button.link', { onclick: () => { toast('Actualizando la lista del servidor…'); video.servidor(true).then(() => { if (view === 'gallery') showGallery(); }).catch((e) => toast(e.message || 'No pude', 5000)); } }, 'Actualizar la lista del servidor') : null);
   }
   app.replaceChildren(head, h('main',
-    h('div.chips', { style: { padding: '8px 16px 0', flexWrap: 'wrap', overflow: 'visible' } }, [['todo', 'Todo'], ['imagen', 'Imágenes'], ['video', 'Vídeos']].map(([k, t]) => h('button', { class: galFilter === k ? 'chip on' : 'chip', onclick: () => { galFilter = k; picked = null; showGallery(); } }, `${t} (${cuenta[k]})`)),
+    h('div.chips', { style: { padding: '8px 16px 0', flexWrap: 'wrap', overflow: 'visible' } }, [['todo', 'Todo'], ['imagen', 'Imágenes'], ['video', 'Vídeos'], ['fav', 'Favoritas']].map(([k, t]) => h('button', { class: galFilter === k ? 'chip on' : 'chip', onclick: () => { galFilter = k; picked = null; showGallery(); } }, `${t} (${cuenta[k]})`)),
+      typeof video !== 'undefined' && video.personajes ? h('button', { class: 'chip', onclick: () => video.personajes() }, 'Personajes') : null,
+      h('button', { class: 'chip', onclick: () => { galOrden = galOrden === 'viejo' ? 'nuevo' : 'viejo'; showGallery(); } }, galOrden === 'viejo' ? 'Antiguas primero' : 'Recientes primero'),
       typeof video !== 'undefined' && video.stored ? h('button', { class: 'chip', onclick: () => video.stored() }, 'Traer vídeos de RunPod') : null),
-    h('div.scroll', { style: { flex: 1 } }, remotos, items.length ? grid
+    todos.length > 8 || q ? h('div', { style: { padding: '8px 16px 0' } }, h('input.inp', { type: 'search', value: galBusca, placeholder: 'Buscar por descripción, estilo o modelo', 'aria-label': 'Buscar en la galería', style: { width: '100%', maxWidth: 'none' },
+      onchange: (e) => { galBusca = e.target.value; showGallery(); } })) : null,
+    h('div.scroll', { style: { flex: 1 } }, q ? null : remotos, items.length ? grid
+      : q ? h('p.empty', `Nada en la galería con «${galBusca}».`)
       : h('p.empty', galFilter === 'video' ? 'Aún no hay vídeos bajados a este dispositivo.' : 'Aún no hay nada aquí.', h('br'), 'Los vídeos hechos en la gráfica aparecen arriba, en «En el servidor».')),
     sel && sel.size ? h('div.dock',
       h('button.btn', { onclick: async () => { await saveItems(chosen()); picked = null; showGallery(); } }, 'Guardar'),
@@ -601,6 +611,8 @@ function openViewer(items, start) {
       act('ref', 'Referencia', async (it) => { const b = await gallery.blob(it.id); close(); showCreate(); if (b) setRef(b, !(it.photo ?? it.ref)); }),
       act('reuse', 'Reusar', (it) => { close(); reuse(it); showCreate(); toast('Prompt y ajustes cargados'); }),
       act('thumb', 'Puntuar', voteSheet),
+      act('reuse', 'Editar vídeo', (it) => { if (it.kind !== 'video') return toast('Esto es para los vídeos: abre sus planos en el editor.'); close(); video.editar(it.pid); }),
+      act('ref', 'Personaje', async (it) => { if (it.kind === 'video') return toast('Para guardar un personaje hace falta una imagen, no un vídeo.'); const b = await gallery.blob(it.id); if (!b) return; const n = prompt('Nombre del personaje', 'Personaje'); if (n === null) return; await video.pjNuevo(b, n, it.promptEn || it.prompt || '', !!(it.photo ?? it.ref)); toast('Guardado en Personajes. Repasa su aspecto escrito antes de usarlo.', 6000); }),
       act('info', 'Datos', infoSheet),
       act('trash', 'Borrar', async (it) => { if (confirm('¿Borrar esta imagen de la galería?')) { await gallery.remove([it.id]); close(); if (view === 'gallery') showGallery(); else { results = results.filter((r) => r.id !== it.id); paintStage(); } } })));
   slides.addEventListener('scroll', () => requestAnimationFrame(sync), { passive: true });

@@ -560,18 +560,35 @@ export function initVideo(ctx) {
     D.chars.push({ name: p.name, look: p.look || '', ...(p.upload ? { upload: true } : {}), ref, refUp: false, pj: p.id });
     save(); paint();
   }
-  /** Lista de personajes guardados: usar en este vídeo o borrar. */
+  /** Guarda como personaje cualquier imagen (de la galería, una foto, una subida). */
+  async function pjNuevo(blob, nombre, look, upload) {
+    const id = 'pj-' + Date.now().toString(36);
+    let t = { thumb: null, w: 0, h: 0 };
+    try { t = await makeThumb(blob, 320); } catch { /* sin miniatura */ }
+    await gallery.put({ id, kind: 'personaje', created: Date.now(), name: String(nombre || 'Personaje').trim().slice(0, 40), look: look || '', upload: !!upload, mime: 'image/jpeg', thumb: t.thumb, pw: t.w, ph: t.h }, await toJpeg(blob));
+    return id;
+  }
+  /** Galería de personajes: verlos en grande, corregir nombre y aspecto, usarlos en el vídeo, duplicarlos o borrarlos. */
   async function pjSheet() {
-    const list = await pjAll();
+    const list = (await pjAll()).sort((a, b) => (b.created || 0) - (a.created || 0));
     ctx.sheet('Mis personajes', (sh) => {
-      sh.body.append(h('p.note', list.length ? 'Toca «Usar» para meterlo en este vídeo con su cara y su ropa.' : 'Todavía no has guardado ninguno. Crea un protagonista abajo (con foto, imagen subida o imagen hecha por la IA) y dale a «Guardar en mis personajes».'));
-      for (const p of list) {
-        sh.body.append(h('div.row',
-          p.thumb ? h('img', { src: URL.createObjectURL(p.thumb), alt: '', style: { width: '56px', height: '56px', objectFit: 'cover', borderRadius: '10px', marginRight: '10px' } }) : null,
-          h('span', p.name, h('small', (p.look || '').slice(0, 80))),
-          h('button.link', { onclick: () => { sh.close(); pjUse(p); } }, 'Usar'),
-          h('button.link.warn', { onclick: async () => { if (!confirm(`¿Borrar a «${p.name}» de tus personajes?`)) return; await gallery.remove([p.id]); sh.close(); pjSheet(); } }, 'Borrar')));
-      }
+      const guarda = async (p) => { const b = await gallery.blob(p.id); if (b) await gallery.put(p, b); };
+      const enUso = (p) => D.chars.some((c) => c.pj === p.id);
+      sh.body.append(
+        h('p.note', list.length ? `${list.length} guardados en este dispositivo. Valen para cualquier vídeo: «Usar» lo mete con su cara y su ropa. El aspecto escrito es lo que el director pega en cada plano, así que conviene tenerlo fino.` : 'Todavía no has guardado ninguno. Hazle una foto a alguien con permiso, sube una imagen, créalo con la IA en «Protagonistas» o guarda como personaje cualquier imagen de la galería.'),
+        h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+          h('button.btn.ghost', { style: { flex: 1 }, onclick: () => { sh.close(); camara(async (b) => { await pjNuevo(b, 'Personaje', '', true); pjSheet(); }); } }, 'Nuevo con foto'),
+          h('button.btn.ghost', { style: { flex: 1 }, onclick: () => { const f = h('input', { type: 'file', accept: 'image/*' }); f.onchange = async () => { if (f.files[0]) { await pjNuevo(f.files[0], f.files[0].name.replace(/\.\w+$/, ''), '', true); sh.close(); pjSheet(); } }; f.click(); } }, 'Nuevo con imagen')),
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '12px', marginTop: '10px' } }, list.map((p) => h('div', { style: { background: 'var(--ceniza)', border: '1px solid var(--linea)', borderRadius: '14px', overflow: 'hidden' } },
+          p.thumb ? h('img', { src: URL.createObjectURL(p.thumb), alt: p.name, style: { width: '100%', aspectRatio: '1', objectFit: 'cover', display: 'block' } }) : h('div', { style: { aspectRatio: '1', display: 'grid', placeItems: 'center' } }, 'Sin imagen'),
+          h('div', { style: { padding: '8px 10px' } },
+            h('input', { type: 'text', value: p.name, 'aria-label': 'Nombre', style: { width: '100%', maxWidth: 'none' }, onchange: (e) => { p.name = e.target.value.trim() || p.name; guarda(p); } }),
+            h('textarea.inp', { value: p.look || '', placeholder: 'Aspecto: edad, pelo, cara, complexión, ropa y colores', 'aria-label': 'Aspecto', style: { minHeight: '64px', fontSize: '13px' }, onchange: (e) => { p.look = e.target.value; guarda(p); } }),
+            p.upload ? h('small', { style: { display: 'block', color: 'var(--polvo)' } }, 'De foto o imagen subida: sin desnudos ni contenido sexual.') : null,
+            h('div', { style: { display: 'flex', gap: '10px', flexWrap: 'wrap', paddingTop: '4px' } },
+              h('button.link', { disabled: enUso(p), onclick: () => { if (!String(p.look || '').trim()) return toast('Escríbele antes el aspecto: sin eso el director no sabe describirlo.', 6000); sh.close(); pjUse(p); toast(`${p.name} entra en este vídeo.`); } }, enUso(p) ? 'En este vídeo' : 'Usar'),
+              h('button.link', { onclick: async () => { const b = await gallery.blob(p.id); if (b) { await pjNuevo(b, p.name + ' 2', p.look, p.upload); sh.close(); pjSheet(); } } }, 'Duplicar'),
+              h('button.link.warn', { onclick: async () => { if (!confirm(`¿Borrar a «${p.name}» de tus personajes?`)) return; await gallery.remove([p.id]); sh.close(); pjSheet(); } }, 'Borrar')))))));
     });
   }
   /** Las imágenes de los personajes guardados se recuperan del dispositivo al volver a abrir la app. */
@@ -591,7 +608,8 @@ export function initVideo(ctx) {
     busy = 'Creando la imagen de referencia…'; paint();
     try {
       const st = { id: 'ref', name: 'Referencia', kind: 'art', tags: '{prompt}, character reference, upper body portrait, front view, looking at viewer, neutral expression, plain grey studio background, soft even light', nl: 'Character reference portrait of {prompt}. Upper body, front view, looking at the camera, neutral expression, plain grey studio background, soft even light.', neg: 'text, watermark, multiple people, cropped head, busy background' };
-      const [iw, ih] = sizeFor('1:1', m.family);
+      if (c.cuerpo) { st.tags = st.tags.replace('upper body portrait', 'full body, standing, head to toe'); st.nl = st.nl.replace('Upper body', 'Full body, standing, head to toe'); }
+      const [iw, ih] = sizeFor(c.cuerpo ? '9:16' : '1:1', m.family);
       const es = /[áéíóúñ¿¡]|\b(?:con|pelo|ojos|años|mujer|hombre|chaqueta|camiseta|vestido|barba|moreno|rubia?|alto|delgad[oa])\b/i.test(c.look) && llmName();
       const made = ctx.prepare(es ? 'CALIMA_IMG' : c.look.trim(), st, m, { w: iw, h: ih, seed: Math.floor(Math.random() * 2 ** 40), hasRef: false, prefix: 'calima/ref-' + Date.now().toString(36) });
       if (made.stop) throw new Error(made.stop.message || made.stop);
@@ -955,7 +973,7 @@ Use one to three characters. All characters are adults.`;
     const t = plantilla();
     if (t.stop) throw new Error(t.stop);
     return {
-      op: 'director', pid: D.id, ver: D.ver, audio: D.song ? audioName() : null, start: D.start, duration: duration(),
+      op: 'director', ckpt_estilo: { anime: pick(caps.ckpts, /noob/i) || pick(caps.ckpts, /illustrious/i) || undefined }, pid: D.id, ver: D.ver, audio: D.song ? audioName() : null, start: D.start, duration: duration(),
       idea: D.idea, notes: D.director, kind: D.auto.kind ? '' : D.kind, look: D.auto.look ? '' : D.look, lyrics: D.lyrics, segs: D.segs || [],
       chars: D.chars.filter((c) => c.look.trim()).map((c) => ({ name: c.name, look: c.look, ...(c.ref && c.refUp ? { ref: c.ref } : {}) })), has_ref: D.chars.some((c) => c.upload),
       plano_ref: conLtx() ? aLtx(plantillaRef(false)) : plantillaRef(false), plano_voz_ref: D.song && D.lips !== 'no' ? plantillaRef(true) : null,
@@ -967,11 +985,11 @@ Use one to three characters. All characters are adults.`;
 
   /** Videoclip entero en la gráfica: letra, idea, guion, planos y montaje. */
   async function autopilot(keep) {
-    if ((caps.server || 0) < 17) {      // la gráfica se pone al día sola: no hay que ir a Ajustes
+    if ((caps.server || 0) < 18) {      // la gráfica se pone al día sola: no hay que ir a Ajustes
       busy = 'Poniendo al día la gráfica'; paint();
       try { await loadCaps(true); } catch { /* se avisa abajo */ }
       busy = ''; paint();
-      if ((caps.server || 0) < 17) return toast('La gráfica sigue con una versión antigua. Espera un par de minutos y prueba otra vez.', 7000);
+      if ((caps.server || 0) < 18) return toast('La gráfica sigue con una versión antigua. Espera un par de minutos y prueba otra vez.', 7000);
     }
     if (!llmName()) return toast('Falta el modelo de texto en el volumen.', 6000);
     if (!D.song && !D.idea.trim() && !D.lyrics.trim()) return toast('Sube la canción o cuenta de qué va.');
@@ -1675,6 +1693,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         h('textarea.inp', { placeholder: 'Aspecto: edad, pelo, cara, complexión, ropa y colores. En español vale si luego creas la imagen con la IA.', value: c.look, oninput: (e) => { c.look = e.target.value; save(); } }),
         c.ref && refs.get(c.ref) ? h('img', { src: refs.get(c.ref).url, alt: '', style: { width: '96px', height: '96px', objectFit: 'cover', borderRadius: '12px', margin: '6px 0' } }) : null,
         c.ref ? h('p.note', qwenFiles() ? (c.refUp || refs.has(c.ref) ? 'Con imagen de referencia: en cada plano se copian su cara y su ropa de esta imagen.' : 'La referencia se perdió al recargar: vuelve a crearla o súbela otra vez.') : 'Tiene imagen de referencia, pero falta el modelo que la usa o la lista de modelos está sin actualizar (Ajustes).') : null,
+        c.upload ? null : h('button.row', { disabled: working, onclick: () => { c.cuerpo = !c.cuerpo; save(); paint(); } }, h('span', 'Referencia de cuerpo entero', h('small', 'Retrato: clava mejor la cara. Cuerpo entero: clava mejor la ropa y la complexión.')), h('em', c.cuerpo ? 'Sí' : 'No')),
         c.upload ? null : h('button.btn.ghost', { disabled: working, onclick: () => crearRef(c) }, c.ref ? 'Crear otra imagen de referencia' : 'Crear imagen de referencia con la IA'),
         c.ref && (refs.has(c.ref) || c.pj) ? h('button.btn.ghost', { disabled: working, onclick: () => pjSave(c) }, c.pj ? 'Actualizar en mis personajes' : 'Guardar en mis personajes') : null,
         c.upload ? h('p.note', 'Sacado de una imagen subida: sus planos no llevan desnudos ni contenido sexual.') : null)),
@@ -1775,5 +1794,16 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     } finally { D = prev; store.set('video', D); }
     toast('Añadido a Proyectos: ábrelo desde ahí para editarlo.', 5000);
   }
-  return { show, stored, servidor, servidorCache, traer };
+  /** Abre en el editor el proyecto de un vídeo de la galería. */
+  async function editar(pid) {
+    if (!pid) return toast('Este vídeo no viene de un proyecto de Calima, así que no tiene planos que editar.', 6000);
+    if (busy) return toast('Hay un trabajo en marcha: espera a que termine.');
+    if (!projs()[pid]) { toast('Buscando el proyecto en el servidor…', 4000); try { await adoptar(pid); } catch (e) { return toast(e.message || explain(e), 7000); } }
+    const p = projs()[pid];
+    if (!p || p.tipo !== 'clip') return toast('No encuentro los planos de este vídeo en el servidor: puede que se borraran.', 7000);
+    D = Object.assign(blank(), p.data); audio = null; thumbs.clear(); owns.clear(); store.set('video', D); mode = 'clip'; store.set('videoMode', mode);
+    show();
+    if (D.shots.some((x) => x.state === 'done')) editor();
+  }
+  return { show, stored, servidor, servidorCache, traer, editar, personajes: pjSheet, pjNuevo };
 }
