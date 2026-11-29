@@ -397,32 +397,44 @@ def op_montar(inp):
         return {"error": "missing", "detail": {"message": "No hay planos que montar"}}
     out = _pfile(inp["pid"], inp.get("out") or "final.mp4")
     fps_out = 16
-    ia = inp.get("ia") if isinstance(inp.get("ia"), dict) and isinstance(inp["ia"].get("wf"), dict) else None
+    pasadas = inp.get("ia") if isinstance(inp.get("ia"), list) else [inp.get("ia")]
+    pasadas = [x for x in pasadas if isinstance(x, dict) and isinstance(x.get("wf"), dict)][:3]
     ia_nota = ""
-    if ia:                                      # cada plano pasa por el escalador y el interpolador de fotogramas (se guarda para no repetirlo)
+    try:
+        descs = [str(x.get("image") or "") for x in (_estado_read(inp["pid"]).get("shots") or [])]
+    except Exception:
+        descs = []
+    for ia in pasadas:                          # cada plano pasa por la pasada (efecto de LTX, escalador…) y se guarda para no repetirla
         mejores = []
         for p in clips:
-            nombre = "ia%s-%s" % (re.sub(r"[^0-9a-z]", "", str(ia.get("id") or "hd")), os.path.basename(p))
+            base = os.path.basename(p)
+            nombre = "ia%s-%s" % (re.sub(r"[^0-9a-z]", "", str(ia.get("id") or "hd")), base)
             dst = _pfile(inp["pid"], nombre)
             if not (os.path.isfile(dst) and os.path.getsize(dst) > 0):
                 tag = "ia-" + uuid.uuid4().hex[:10]
+                m = re.search(r"p(\d{3})", base)
+                k = int(m.group(1)) - 1 if m else -1
+                desc = re.sub(r"\s+", " ", descs[k] if 0 <= k < len(descs) else "").strip()[:500] or "the scene of the source video"
                 wf = json.loads(json.dumps(ia["wf"]))
                 for node in wf.values():
-                    for k, v in list(node.get("inputs", {}).items()):
+                    for kk, v in list(node.get("inputs", {}).items()):
                         if isinstance(v, str) and "CALIMA_" in v:
-                            node["inputs"][k] = v.replace("CALIMA_VID", tag + ".mp4").replace("CALIMA_TAG", tag)
+                            node["inputs"][kk] = v.replace("CALIMA_VID", tag + ".mp4").replace("CALIMA_TAG", tag).replace("CALIMA_DESC", desc)
                 res = run_prompt({"workflow": wf, "timeout": 900, "save": {"pid": inp["pid"], "name": nombre}, "solo_guardar": True,
-                                  "copias": [{"pid": inp["pid"], "name": os.path.basename(p), "as": tag + ".mp4"}]})
+                                  "copias": [{"pid": inp["pid"], "name": base, "as": tag + ".mp4"}]})
                 if not res.get("saved"):
                     ia_nota = json.dumps(res.get("detail") or "sin resultado", ensure_ascii=False)[:200]
                     mejores = []
                     break
             mejores.append(dst)
-        if mejores:
-            clips, fps_out = mejores, int(ia.get("fps") or 32)
+        if not mejores:
+            break
+        clips = mejores
+        if ia.get("fps"):
+            fps_out = int(ia["fps"])
             inp = dict(inp, fluido=False, calidad=0)
-            if not _TRANS.get(str(inp.get("trans") or "")) and not inp.get("recorta"):      # los planos mejorados duran un pelo menos: se igualan con un fundido mínimo
-                inp = dict(inp, trans="fundido", trans_dur=0.2)
+        if not _TRANS.get(str(inp.get("trans") or "")) and not inp.get("recorta"):      # los planos retocados duran un pelo menos: se igualan con un fundido mínimo
+            inp = dict(inp, trans="fundido", trans_dur=0.2)
     tramo = float(inp.get("shot", 5.0625))
     inis = [max(0.0, min(4.5, float(x.get("ini") or 0))) for x in pedidos]
     durs = [max(0.4, min(tramo - a, float(x.get("dur") or tramo))) for x, a in zip(pedidos, inis)]
@@ -590,8 +602,8 @@ def op_montar(inp):
     except Exception:
         pass
     fin = {"name": os.path.basename(out), "size": os.path.getsize(out), "clips": len(clips), "poster": poster, "seconds": round(time.time() - t0, 1)}
-    if ia:
-        fin["ia"] = "ok" if fps_out != 16 else ("fallo: " + ia_nota)
+    if pasadas:
+        fin["ia"] = ("fallo: " + ia_nota) if ia_nota else "ok"
     return fin
 
 
@@ -1926,7 +1938,7 @@ def op_bajar(inp):
             fallos.append({"name": nombre, "error": str(exc)[:160]})
     for it in (inp.get("files") or [])[:12]:
         url, carpeta = str(it.get("url") or ""), str(it.get("dir") or "")
-        if not (re.match(r"^https://huggingface\.co/(Comfy-Org|Kijai|Lightricks)/[\w.\-]+/resolve/main/[\w.\-/]+\.safetensors$", url)
+        if not (re.match(r"^https://huggingface\.co/(Comfy-Org|Kijai|Lightricks|Baberg|DigitalByte|SOLRICKS|CQdesign|LiconStudio|yuvraj108c)/[\w.\-]+/resolve/main/[\w.\-/]+\.safetensors$", url)
                 or re.match(r"^https://huggingface\.co/buckets/tamarmelian/[\w.\-]+/resolve/[\w.\-/]+\.safetensors$", url)) or carpeta not in _CARPETAS:
             fallos.append({"name": url[-60:], "error": "origen o carpeta no permitidos"})
             continue
@@ -1994,7 +2006,7 @@ def handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 16, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 17, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
