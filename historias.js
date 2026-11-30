@@ -263,5 +263,7 @@ Output only the script, no comments.`, 1500);
     if (H) editor(el); else portada(el, tipo);
     el.scrollTop = y;
   }
-  return { paint, abrir: (id) => { const x = todas()[id]; if (x) H = x; return x?.tipo; } };
+  /** Crea una producción ya rellena (por ejemplo, a partir de un cómic) y la deja abierta. */
+  const importa = (d) => { H = Object.assign(nueva(d.tipo), d, { n: Math.max(TIPOS[d.tipo].nMin, Math.min(TIPOS[d.tipo].nMax, d.partes.length)) }); guarda(); return H.id; };
+  return { paint, importa, abrir: (id) => { const x = todas()[id]; if (x) H = x; return x?.tipo; } };
 }

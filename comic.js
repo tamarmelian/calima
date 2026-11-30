@@ -521,6 +521,20 @@ export function initComic(ctx) {
     });
   }
 
+  /** El mismo guion, con sus personajes y sus diálogos, convertido en serie, película, short o videoclip. */
+  function aVideo() {
+    const sc = D.script;
+    ctx.sheet('Llevar el cómic a vídeo', (sh) => {
+      const op = (tipo, ico, titulo, texto) => h('button.row', { onclick: () => { sh.close(); ctx.aVideo(tipo, sc, D.idea, D.styleId); } }, h('span', `${ico}  ${titulo}`, h('small', texto)), h('em', 'Crear'));
+      sh.body.append(
+        h('p.note', `«${sc.title}»: ${sc.pages.length} páginas, ${sc.characters.length} personajes. Se llevan la historia, los personajes con su aspecto y los diálogos; en vídeo los personajes los dicen con voz.`),
+        op('serie', '📺', 'Serie', `Un capítulo por página: ${Math.min(12, sc.pages.length)} capítulos de unos 30 segundos.`),
+        op('peli', '🎬', 'Película o corto', 'Las páginas repartidas en tres actos de un minuto.'),
+        op('short', '📱', 'Short', 'Toda la historia en un vídeo vertical de 30 segundos.'),
+        op('clip', '🎵', 'Videoclip', 'La historia del cómic como videoclip: tú pones la canción.'));
+    });
+  }
+
   async function bajaPdf() {
     const pags = (await gallery.all()).filter((i) => String(i.id).startsWith(`comic-${D.ultimo.id}-p`)).sort((a, b) => String(a.id).localeCompare(String(b.id)));
     if (!pags.length) return toast('No encuentro las páginas de ese cómic en la galería (¿las borraste?).', 6000);
@@ -590,6 +604,7 @@ export function initComic(ctx) {
       working ? h('p.note', { style: { color: 'var(--calima)' } }, busy) : null,
       h('button.btn', { disabled: working, onclick: write }, sc ? 'Reescribir el guion' : 'Escribir el guion'),
       sc ? h('button.btn', { disabled: working, style: { background: 'var(--calima)' }, onclick: draw }, 'Dibujar el cómic') : null,
+      sc && !working && ctx.aVideo ? h('button.btn.ghost', { onclick: aVideo }, 'Llevar este cómic a vídeo') : null,
       D.ultimo && !working ? h('button.btn.ghost', { onclick: bajaPdf }, `Descargar «${D.ultimo.title || 'el último cómic'}» en PDF`) : null,
       sc ? [h('h3', sc.title),
         sc.characters.map((c) => h('p.note', h('b', { style: { color: 'var(--cal)' } }, c.name), ': ', c.look)),

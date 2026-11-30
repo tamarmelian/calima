@@ -117,7 +117,7 @@ function prepare(text, st, m, o) {
 }
 
 const video = initVideo({
-  app, prepare, model, models: () => models().usable, icoBtn, sheet: (t, b) => sheet(t, b),
+  app, prepare, model, models: () => models().usable, icoBtn, sheet: (t, b) => sheet(t, b), aVideo: (tipo, sc, idea, estilo) => video.deComic(tipo, sc, idea, estilo),
   limits: (text, hasRef) => checkLimits({ positive: text, negative: '', hasRef }),
   memoria: () => memoriaEnvio(), votar: (id, v, t, motivos) => votarTexto(id, v, t, motivos), motivos: () => MOTIVOS,
   onGallery: () => { if (view === 'gallery') showGallery(); },

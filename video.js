@@ -664,14 +664,39 @@ export function initVideo(ctx) {
   }
 
   // Series, películas y shorts: escriben su guion en su apartado y cada capítulo, acto o short se rueda como un proyecto del director.
-  function rodarHistoria(data) {
+  function rodarHistoria(data, voz = true) {
     if (busy || running > 0 || piloting || D.job) { toast('Hay un rodaje en marcha: espera a que termine antes de empezar otro.', 6000); return null; }
-    D = Object.assign(blank(), data, { auto: { kind: false, look: false }, asked: true, lips: 'no', dance: 'no', habla: true, sonidoLtx: 'si' });      // los personajes dicen las frases del guion y el montaje conserva esa voz audio = null; thumbs.clear(); owns.clear(); save();
+    D = Object.assign(blank(), data, { auto: { kind: false, look: false }, asked: true, ...(voz ? { lips: 'no', dance: 'no', habla: true, sonidoLtx: 'si' } : {}) });      // los personajes dicen las frases del guion y el montaje conserva esa voz audio = null; thumbs.clear(); owns.clear(); save();
     mode = 'clip'; store.set('videoMode', mode); show();
-    toast('Rodaje preparado con su guion, su género y sus personajes. Repásalo y dale a hacerlo entero.', 7000);
+    toast(voz ? 'Rodaje preparado con su guion, su género y sus personajes. Repásalo y dale a hacerlo entero.' : 'Videoclip preparado con la historia y los personajes del cómic. Sube la canción y dale a crearlo.', 7000);
     return D.id;
   }
   const rodajeDe = (pid) => { const p = projs()[pid]; if (!p || !p.data) return null; const sh = p.data.shots || []; return { total: sh.length, hechos: sh.filter((x) => x.state === 'done').length, final: !!p.data.final }; };
+  /** Un cómic ya escrito pasa a vídeo: serie (un capítulo por página), película (sus páginas en tres actos), short o videoclip, con los mismos personajes, la historia y los diálogos. */
+  function deComic(tipo, sc, idea, estiloId) {
+    const look = ({ americano: 'Cómic', manga: 'Anime', anime: 'Anime', europeo: 'Cómic', noir: 'Blanco y negro', cartoon: 'Cómic', under: 'Cómic', novela: 'Cine', infantil: 'Acuarela' })[estiloId];
+    const estilo = LOOKS.includes(look) ? look : 'Cine';
+    const pj = sc.characters.filter((c) => c.name && c.look).map((c) => ({ name: c.name, rol: '', look: c.look }));
+    let n = 0;
+    const guion = (pags) => pags.flatMap((p) => p.panels.map((x) => [`ESCENA ${++n}. ${x.scene}`, x.caption ? `NARRADOR: «${x.caption}»` : '', ...x.dialogue.map((d) => `${String(d.who || 'VOZ').toUpperCase()}: «${d.text}»`)].filter(Boolean).join('\n'))).join('\n\n');
+    const cierre = (pags) => { const u = pags[pags.length - 1].panels; const x = u[u.length - 1]; return x ? (x.caption || (x.dialogue[0] && x.dialogue[0].text) || '') : ''; };
+    const parte = (pags, titulo) => { n = 0; return { titulo, sinopsis: pags.map((p) => p.summary).join(' '), giro: '', final: cierre(pags), guion: guion(pags) }; };
+    const pags = sc.pages.filter((p) => p.panels.length);
+    if (!pags.length) return toast('Ese cómic no tiene páginas escritas.');
+    if (tipo === 'clip') {
+      n = 0;
+      rodarHistoria({ nombre: sc.title, idea: pags.map((p) => p.summary).join(' '), director: `Tell this story in order, one shot per scene:\n${guion(pags).slice(0, 2600)}`, kind: 'historia', look: estilo, chars: pj.map((c) => ({ name: c.name, look: c.look })) }, false);
+      return;
+    }
+    let partes;
+    if (tipo === 'serie') partes = pags.slice(0, 12).map((p, i) => parte([p], `Capítulo ${i + 1}`));
+    else if (tipo === 'peli') { const t = Math.ceil(pags.length / 3); partes = [pags.slice(0, t), pags.slice(t, 2 * t), pags.slice(2 * t)].filter((g) => g.length).map((g, i) => parte(g, ['Planteamiento', 'Nudo', 'Desenlace'][i])); while (partes.length < 3) partes.push({ titulo: ['Planteamiento', 'Nudo', 'Desenlace'][partes.length], sinopsis: '', giro: '', final: '', guion: '' }); }
+    else partes = [parte(pags, sc.title)];
+    historias.importa({ tipo, titulo: sc.title, idea: idea || pags.map((p) => p.summary).join(' '), look: estilo, logline: pags[0].summary, mundo: '', personajes: pj, partes, dur: tipo === 'peli' ? 60 : 30, genero: 'comedia', giros: 0 });
+    mode = tipo; store.set('videoMode', mode); show();
+    toast({ serie: 'Serie creada: un capítulo por página del cómic, con su guion. Repasa el género y dale a «Rodar».', peli: 'Película creada: las páginas del cómic repartidas en tres actos, con su guion.', short: 'Short creado con la historia del cómic. Recorta el guion a lo esencial antes de rodar.' }[tipo], 8000);
+  }
+
   /** Une los finales ya montados de varios rodajes (capítulos, actos) en un solo vídeo y lo trae a la galería. */
   async function unirPartes(pids, titulo) {
     if (busy || running > 0 || piloting) { toast('Hay un trabajo en marcha: espera a que termine.'); return false; }
@@ -2610,5 +2635,5 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     show();
     if (D.shots.some((x) => x.state === 'done')) editor();
   }
-  return { show, stored, servidor, servidorCache, traer, editar, personajes: pjSheet, pjNuevo, animar, retocar, editarImagen };
+  return { show, stored, servidor, servidorCache, traer, editar, personajes: pjSheet, pjNuevo, animar, retocar, editarImagen, deComic };
 }
