@@ -2540,7 +2540,8 @@ def op_director(inp, avisa=lambda d: None):
             for x in c.get("props") or []:          # los objetos, siempre con su descripción exacta
                 base = re.sub(r"\b(?:the\s+)?" + re.escape(x["id"]) + r"\b", lambda m: x["look"].strip().rstrip("."), base, count=1, flags=re.I)
             sitio = next((x["look"] for x in c.get("places") or [] if x["id"] == s.get("place")), "")
-            base = ". ".join(t.strip().rstrip(".") for t in (base, s.get("luz") or "", "Setting: " + sitio if sitio else "", c.get("palette") or "") if t and t.strip())
+            luz_p = str(s.get("luz") or "").strip().rstrip(".")      # luz pedida para este plano: va delante y sin la paleta general, que suele traer otra hora del día
+            base = ". ".join(t.strip().rstrip(".") for t in (("%s, %s" % (luz_p, base)) if luz_p else base, "Setting: " + sitio if sitio else "", "" if luz_p else (c.get("palette") or "")) if t and t.strip())
             image = _con_aspecto(base, c["chars"]) + (", adult" if sexual else "")
             if s.get("estilo_fuerte") and look_en:
                 image = "%s. %s" % (look_en.rstrip("."), image)
