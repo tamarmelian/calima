@@ -308,3 +308,5 @@ details.sec[open] > summary small { visibility: hidden; }
 .hcab.h-serie { background: linear-gradient(135deg, rgba(76, 201, 240, .22), rgba(123, 47, 247, .14) 60%, transparent); }
 .hcab.h-peli { background: linear-gradient(135deg, rgba(227, 100, 20, .26), rgba(15, 76, 92, .2) 60%, transparent); }
 .hcab.h-short { background: linear-gradient(135deg, rgba(255, 43, 214, .22), rgba(0, 229, 255, .14) 60%, transparent); }
+
+.vi-sw.real { width: 34px; height: 34px; border-radius: 9px; margin: -3px 0 -3px -6px; background-repeat: no-repeat; }

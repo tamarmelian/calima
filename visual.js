@@ -20,6 +20,32 @@ const ICONOS = {
   serio: '🧐', oscuro: '🌑', ligero: '🪶', epico: '⚔️', intimo: '🕯️', gamberro: '🤘', poetico: '🌙', crudo: '🥩',
 };
 const MODOS = { videoclip: '🎵', serie: '📺', pelicula: '🎬', short: '📱', 'video suelto': '✨', podcast: '🎙️' };
+// Miniaturas reales: una hoja con una imagen pequeña por estilo, hecha en la gráfica. Si está, sustituye a la muestra de color.
+let hoja = null;
+const clave = (t) => norma(t).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+function ponHoja(m) {
+  if (!m || !m.sheet || !Array.isArray(m.keys) || !m.keys.length) return;
+  const cols = m.cols || 10; const rows = Math.ceil(m.keys.length / cols);
+  hoja = { keys: m.keys, cols, rows };
+  let st = document.getElementById('vi-hoja');
+  if (!st) { st = document.createElement('style'); st.id = 'vi-hoja'; document.head.append(st); }
+  st.textContent = `.vi-sw.real { background-image: url(data:image/jpeg;base64,${m.sheet}) !important; background-size: ${cols * 100}% ${rows * 100}%; }`;
+  for (const b of document.querySelectorAll('[data-v]')) { b.querySelectorAll(':scope > .vi-sw, :scope > .vi-em, :scope > .vi-ic').forEach((x) => x.remove()); delete b.dataset.v; }
+  decora(document.body);
+}
+/** Trae la hoja de miniaturas: de lo guardado en el dispositivo o, la primera vez, de la gráfica (un trabajo de un par de segundos). */
+export async function cargaMuestras({ runJob, store, server, version }) {
+  try {
+    const g = store.get('muestras', null);
+    if (g && g.sheet && Date.now() - (g.t || 0) < 7 * 86400000) { if (!hoja) ponHoja(g); return; }      // se refresca una vez por semana, por si has añadido estilos
+    if (g && g.sheet && !hoja) ponHoja(g);
+    if ((server || 0) < 37 || cargaMuestras.pidiendo) return;
+    cargaMuestras.pidiendo = true;
+    const out = await runJob({ op: 'muestras' }, 5 * 60000);
+    if (out && out.sheet && out.keys && out.keys.length) { const m = { v: version, t: Date.now(), keys: out.keys, cols: out.cols, sheet: out.sheet }; try { store.set('muestras', m); } catch { /* sin sitio: se pedirá otra vez */ } ponHoja(m); }
+  } catch { /* sin miniaturas se quedan las muestras de color */ }
+  cargaMuestras.pidiendo = false;
+}
 const norma = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
 
 function decora(root) {
@@ -33,7 +59,11 @@ function decora(root) {
     else {
       const genero = !!b.closest('.hgen');      // en la lista de géneros, «Terror» o «Western» son géneros, no estilos de imagen
       const ico = ICONOS[k] || (genero ? { terror: '👻', western: '🤠' }[k] : '');
-      if (genero ? ico : !MUESTRAS[k] && ico) { i.className = 'vi-em'; i.textContent = ico; }
+      if (genero ? ico : !MUESTRAS[k] && !(hoja && hoja.keys.indexOf(clave(k)) >= 0) && ico) { i.className = 'vi-em'; i.textContent = ico; }
+      else if (!genero && hoja && hoja.keys.indexOf(clave(k)) >= 0) {
+        const n = hoja.keys.indexOf(clave(k)); i.className = 'vi-sw real';
+        i.style.backgroundPosition = `${hoja.cols > 1 ? (n % hoja.cols) * 100 / (hoja.cols - 1) : 0}% ${hoja.rows > 1 ? Math.floor(n / hoja.cols) * 100 / (hoja.rows - 1) : 0}%`;
+      }
       else if (!genero && MUESTRAS[k]) { i.className = 'vi-sw'; i.style.background = MUESTRAS[k]; }
       else continue;
     }

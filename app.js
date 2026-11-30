@@ -1,5 +1,5 @@
 // Calima: interfaz.
-import { initVisual } from './visual.js';
+import { initVisual, cargaMuestras } from './visual.js';
 import {
   VERSION, FAMILIES, FAMILY_ORDER, DEFAULT_STYLES, RATIOS, guessFamily, modelDefaults, ignoresNegative,
   sizeFor, sizeForImage, ratioOf, composePrompt, checkLimits, modelInfo,
@@ -7,7 +7,7 @@ import {
 import { $, h, sleep, toast, store, gallery, stamp, fmtBytes, isIOS, makeThumb, fitImage, toJpeg, saveFiles, loadBitmap } from './core.js';
 import { initComic, llmGraph } from './comic.js';
 import { initVideo, micBtn } from './video.js';
-import { caps, loadCaps, listModels, encodersFor, short, buildGraph, analyzeWorkflow, prepareWorkflow, Jobs, uploadRef, explain, AuthError, conn, configured, setConn, health } from './runpod.js';
+import { caps, loadCaps, runJob, listModels, encodersFor, short, buildGraph, analyzeWorkflow, prepareWorkflow, Jobs, uploadRef, explain, AuthError, conn, configured, setConn, health } from './runpod.js';
 
 const app = $('#app');
 const ICON = {
@@ -157,7 +157,7 @@ async function generate(over = {}) {
   if (!configured()) return connSheet();
   if (!caps.ready) {
     toast('Preguntando a la gráfica qué modelos hay. La primera vez tarda uno o dos minutos.', 6000);
-    try { await loadCaps(); } catch (e) { if (!(e instanceof AuthError)) toast(explain(e), 6000); return; }
+    try { await loadCaps(); muestras(); } catch (e) { if (!(e instanceof AuthError)) toast(explain(e), 6000); return; }
     paintPod(); paintComposer();
   }
   const wf = over.wf !== undefined ? over.wf : workflow();
@@ -834,7 +834,7 @@ function connSheet(done) {
           const st = await health();
           const w = st?.workers || {};
           out.textContent = `Conectado. Preparando la lista de modelos${(w.idle || 0) + (w.running || 0) ? '' : ' (la gráfica está arrancando, uno o dos minutos)'}…`;
-          await loadCaps(true);
+          await loadCaps(true); muestras();
           const list = models().usable;
           if (!workflow() && list[0] && !list.some((m) => m.name === S.model?.name)) { S.model = { kind: list[0].kind, name: list[0].name }; persist(); }
           out.textContent = `Listo: ${list.length} modelos disponibles.`;
@@ -856,7 +856,7 @@ async function showSettings() {
       h('small', configured() ? `Endpoint ${conn.endpoint}${caps.gpu ? ', última gráfica: ' + caps.gpu : ''}` : 'Sin conectar')), h('em', configured() ? 'Cambiar' : 'Conectar')),
     configured() ? h('button.row', { onclick: async () => {
       toast('Preguntando a la gráfica. Si estaba parada, tarda uno o dos minutos.', 6000);
-      try { await loadCaps(true); toast(`${models().usable.length} modelos disponibles`); again(); } catch (e) { toast(explain(e), 6000); }
+      try { await loadCaps(true); muestras(); toast(`${models().usable.length} modelos disponibles`); again(); } catch (e) { toast(explain(e), 6000); }
     } }, h('span', 'Actualizar la lista de modelos', h('small', caps.ready ? `${models().usable.length} modelos` : 'Aún sin cargar'))) : null,
     h('p.note', 'La gráfica se enciende sola al generar y se suelta al terminar. Solo pagas los segundos que trabaja.'),
     h('h3', 'Dónde acaban las imágenes'),
@@ -908,7 +908,7 @@ async function boot() {
   showCreate();
   if (!configured()) return connSheet();
   try {
-    await loadCaps();
+    await loadCaps(); muestras();
     const list = models().usable;
     if (!workflow() && list[0] && !list.some((m) => m.name === S.model?.name)) { S.model = { kind: list[0].kind, name: list[0].name }; persist(); }
   } catch (e) { if (!(e instanceof AuthError)) toast(explain(e), 6000); }
@@ -939,3 +939,5 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').ca
 navigator.storage?.persist?.().catch(() => {});
 boot();
 initVisual();
+function muestras() { cargaMuestras({ runJob, store, server: caps.server, version: VERSION }); }
+muestras();
