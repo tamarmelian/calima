@@ -2466,6 +2466,24 @@ def op_director(inp, avisa=lambda d: None):
         c = est.get("concept") or c
         prota = c["chars"][0] if c.get("chars") else None
         orden = [k for k in orden if k != semilla_ref]
+    for rt in inp.get("retoques") or []:          # lo que el artista retocó a mano en la app manda sobre el guion
+        try:
+            k_ = int(rt.get("n")) - 1
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if not 0 <= k_ < len(est["shots"]):
+            continue
+        sh_ = est["shots"][k_]
+        if str(rt.get("image") or "").strip():
+            sh_["image"] = str(rt["image"]).strip()[:1500]
+        if str(rt.get("motion") or "").strip():
+            sh_["motion"] = str(rt["motion"]).strip()[:800]
+        if "plano" in rt and (rt["plano"] in voc["planos"] or rt["plano"] == ""):
+            sh_["plano"] = rt["plano"]
+        if "cam" in rt and (rt["cam"] in voc["camaras"] or rt["cam"] == ""):
+            sh_["cam"] = rt["cam"]
+        sh_["cam2"] = rt.get("cam2") if rt.get("cam2") in voc["camaras"] else ""
+        sh_["luz"] = str(rt.get("luz") or "")[:200]
     if inp.get("storyboard"):
         for n_ in inp.get("rebocetar") or []:      # los bocetos que el artista quiere de nuevo
             try:
@@ -2522,7 +2540,7 @@ def op_director(inp, avisa=lambda d: None):
             for x in c.get("props") or []:          # los objetos, siempre con su descripción exacta
                 base = re.sub(r"\b(?:the\s+)?" + re.escape(x["id"]) + r"\b", lambda m: x["look"].strip().rstrip("."), base, count=1, flags=re.I)
             sitio = next((x["look"] for x in c.get("places") or [] if x["id"] == s.get("place")), "")
-            base = ". ".join(t.strip().rstrip(".") for t in (base, "Setting: " + sitio if sitio else "", c.get("palette") or "") if t and t.strip())
+            base = ". ".join(t.strip().rstrip(".") for t in (base, s.get("luz") or "", "Setting: " + sitio if sitio else "", c.get("palette") or "") if t and t.strip())
             image = _con_aspecto(base, c["chars"]) + (", adult" if sexual else "")
             if s.get("estilo_fuerte") and look_en:
                 image = "%s. %s" % (look_en.rstrip("."), image)
@@ -2537,7 +2555,8 @@ def op_director(inp, avisa=lambda d: None):
                 frase = re.sub(r'^[^:]{1,30}:\s*', "", s["say"]).strip(' "«»')
                 if frase:
                     dice = 'The character in the shot speaks in Spanish with a clear natural voice and accurate lip movement, saying: "%s"' % frase.replace('"', "'")
-            motion = ". ".join(x for x in (extra, s["motion"], dice, voc["camaras"].get(s.get("cam") or "", ""), look_en) if x)
+            motion = ". ".join(x for x in (extra, s["motion"], dice, voc["camaras"].get(s.get("cam") or "", ""),
+                                           ("then " + voc["camaras"][s["cam2"]]) if s.get("cam2") in voc["camaras"] else "", look_en) if x)
             stop = limites(s["image"] + " " + image + " " + motion, "", has_ref)
             if stop:
                 s["state"], s["note"] = "blocked", stop
