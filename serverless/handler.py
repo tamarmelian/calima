@@ -693,7 +693,68 @@ def op_rm(inp):
 
 _TRANS = {"fundido": ["fade"], "negro": ["fadeblack"], "destello": ["fadewhite"], "deslizar": ["slideleft", "slideright"], "barrido": ["wipeleft", "wiperight"],
           "zoom": ["zoomin"], "circulo": ["circleopen", "circleclose"], "pixel": ["pixelize"], "disolver": ["dissolve"], "radial": ["radial"],
-          "mezcla": ["fade", "slideleft", "zoomin", "fadeblack", "circleopen", "wiperight", "dissolve", "slideup", "fadewhite", "radial", "smoothleft", "pixelize"]}
+          "desenfoque": ["hblur"], "gris": ["fadegrays"], "persiana": ["hlslice", "vuslice", "hrslice", "vdslice"], "cortina": ["vertopen", "horzopen", "vertclose", "horzclose"],
+          "diagonal": ["diagtl", "diagbr", "diagtr", "diagbl"], "esquina": ["wipetl", "wipebr", "wipetr", "wipebl"], "aplastar": ["squeezeh", "squeezev"],
+          "viento": ["hlwind", "hrwind"], "cubrir": ["coverleft", "coverright"], "destapar": ["revealleft", "revealright"], "subir": ["slideup", "slidedown"],
+          "suave": ["smoothleft", "smoothright", "smoothup", "smoothdown"], "distancia": ["distance"], "recorte": ["circlecrop", "rectcrop"],
+          "cine": ["fade", "fadeblack", "hblur", "fade", "dissolve"], "videoclip": ["fadewhite", "zoomin", "hblur", "slideleft", "pixelize", "hlwind", "squeezeh", "radial"],
+          "dibujo": ["slideleft", "circleopen", "wipetl", "slideup", "diagbr", "circleclose", "coverleft"],
+          "mezcla": ["fade", "slideleft", "zoomin", "fadeblack", "circleopen", "wiperight", "dissolve", "slideup", "fadewhite", "radial", "smoothleft", "pixelize", "hblur", "diagtl", "squeezeh", "vertopen", "hlslice", "fadegrays"]}
+_XF = [None]
+
+
+def _xfades():
+    """Las transiciones que sabe hacer el ffmpeg de este trabajador: las más nuevas no están en todas las versiones."""
+    if _XF[0] is None:
+        try:
+            t = subprocess.run([_ffmpeg(), "-hide_banner", "-h", "filter=xfade"], capture_output=True, text=True, timeout=20).stdout or ""
+            _XF[0] = set(re.findall(r"^\s+(\w+)\s+-?\d+\s+\.\.FV", t, re.M)) or {"fade"}
+        except Exception:
+            _XF[0] = {"fade"}
+    return _XF[0]
+
+
+def _tono(p):
+    """Luz, tinte y saturación medios de un plano (un fotograma cada medio segundo)."""
+    try:
+        r = subprocess.run([_ffmpeg(), "-v", "error", "-i", p, "-an", "-vf", "fps=2,scale=160:-2,format=yuv420p,signalstats,metadata=print:file=-", "-f", "null", "-"],
+                           capture_output=True, text=True, timeout=90)
+        v = {}
+        for k in ("YAVG", "UAVG", "VAVG", "SATAVG"):
+            xs = [float(x) for x in re.findall(r"lavfi\.signalstats\.%s=([\d.]+)" % k, r.stdout or "")]
+            if not xs:
+                return None
+            v[k] = sum(xs) / len(xs)
+        return v
+    except Exception:
+        return None
+
+
+def _iguala(clips, fuerza=0.65):
+    """Etalonaje automático: acerca la luz, el tinte y la saturación de cada plano a la mediana del vídeo, para que no salten de color de un plano a otro."""
+    tonos = {p: _tono(p) for p in dict.fromkeys(clips)}
+    ok = [t for t in tonos.values() if t]
+    if len(ok) < 2:
+        return [""] * len(clips), 0
+    med = lambda k: sorted(t[k] for t in ok)[len(ok) // 2]
+    T = {k: med(k) for k in ("YAVG", "UAVG", "VAVG", "SATAVG")}
+    lim = lambda x, a: max(-a, min(a, x))
+    out, n = [], 0
+    for p in clips:
+        t = tonos.get(p)
+        if not t:
+            out.append("")
+            continue
+        dy, du, dv = lim((T["YAVG"] - t["YAVG"]) * fuerza, 20), lim((T["UAVG"] - t["UAVG"]) * fuerza, 9), lim((T["VAVG"] - t["VAVG"]) * fuerza, 9)
+        sat = max(0.78, min(1.3, (T["SATAVG"] / t["SATAVG"]) ** fuerza)) if t["SATAVG"] > 4 and T["SATAVG"] > 4 else 1.0
+        if abs(dy) < 2 and abs(du) < 1 and abs(dv) < 1 and abs(sat - 1) < 0.04:
+            out.append("")
+            continue
+        n += 1
+        out.append(",lutyuv=y='clip(val+%.1f,minval,maxval)':u='clip((val-128)*%.3f+128+%.1f,minval,maxval)':v='clip((val-128)*%.3f+128+%.1f,minval,maxval)'" % (dy, sat, du, sat, dv))
+    return out, n
+
+
 _EFECTOS = {
     "grano": "noise=alls=11:allf=t+u,vignette=PI/5",
     "vhs": "rgbashift=rh=-3:bh=3,gblur=sigma=0.7,noise=alls=20:allf=t,eq=saturation=1.3:contrast=1.06",
@@ -704,6 +765,31 @@ _EFECTOS = {
     "calido": "colorbalance=rs=0.08:gs=0.02:bs=-0.08:rm=0.05:bm=-0.05,eq=saturation=1.12",
     "frio": "colorbalance=rs=-0.07:bs=0.09:rm=-0.04:bm=0.05,eq=saturation=0.95:contrast=1.05",
     "retro": "curves=preset=vintage,noise=alls=9:allf=t,vignette=PI/4.5",
+    "super8": "curves=preset=vintage,eq=saturation=1.15,gblur=sigma=0.6,noise=alls=17:allf=t+u,vignette=PI/3.6",
+    "glitch": "rgbashift=rh=-6:bh=6:rv=2:bv=-2,noise=alls=14:allf=t,eq=contrast=1.1:saturation=1.2",
+    "neon": "split[na][nb];[nb]gblur=sigma=14,eq=saturation=1.8[nc];[na][nc]blend=all_mode=screen:all_opacity=0.28,eq=saturation=1.25:contrast=1.08",
+    "vineta": "vignette=PI/4",
+    "nitido": "unsharp=5:5:1.0:5:5:0.0,eq=contrast=1.04",
+    "scope": "drawbox=x=0:y=0:w=iw:h=ih*0.128:color=black:t=fill,drawbox=x=0:y=ih*0.872:w=iw:h=ih*0.128:color=black:t=fill",
+    "halo": "split[ha][hb];[hb]curves=all='0/0 0.6/0 1/1',gblur=sigma=18[hc];[ha][hc]blend=all_mode=screen:all_opacity=0.45",
+    "espejo": "split[ma][mb];[mb]hflip[mc];[ma][mc]blend=all_expr='if(lt(X,W/2),A,B)'",
+    "estela": "tmix=frames=4:weights='1 0.7 0.45 0.25'",
+    "antiguo": "hue=s=0,curves=all='0/0.05 0.5/0.5 1/0.92',noise=alls=24:allf=t+u,vignette=PI/3.2,eq=contrast=1.15",
+}
+_COLOR = {      # etalonaje: el color de cine se pone al montar y es el mismo en todos los planos
+    "teal": "colorbalance=rs=-0.10:gs=-0.02:bs=0.12:rh=0.10:gh=0.03:bh=-0.10,eq=contrast=1.08:saturation=1.08",
+    "dorado": "colorbalance=rs=0.10:gs=0.04:bs=-0.12:rh=0.06:bh=-0.08,eq=saturation=1.15:contrast=1.04",
+    "noir": "hue=s=0,curves=all='0/0 0.25/0.14 0.75/0.86 1/1',vignette=PI/4,noise=alls=9:allf=t",
+    "sepia": "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131,eq=contrast=1.05,vignette=PI/5",
+    "bleach": "eq=saturation=0.55:contrast=1.28:brightness=-0.02",
+    "pastel": "eq=saturation=0.8:contrast=0.92:brightness=0.04,curves=all='0/0.06 1/0.96'",
+    "technicolor": "eq=saturation=1.55:contrast=1.12,colorbalance=rm=0.04:bm=-0.03",
+    "noche": "colorbalance=rs=-0.12:bs=0.14:rm=-0.08:bm=0.10,eq=brightness=-0.08:saturation=0.75:contrast=1.1",
+    "desvaido": "curves=all='0/0.09 0.5/0.5 1/0.93',eq=saturation=0.85",
+    "matrix": "colorbalance=gs=0.10:gm=0.08:rs=-0.05:bs=-0.05,eq=contrast=1.1:saturation=0.85",
+    "kodak": "curves=r='0/0 0.5/0.54 1/1':b='0/0.03 0.5/0.47 1/0.95',eq=saturation=1.1:contrast=1.05,noise=alls=5:allf=t",
+    "fuji": "curves=g='0/0 0.5/0.53 1/1':r='0/0 0.5/0.48 1/0.98',colorbalance=bs=0.05:rh=0.03,eq=saturation=1.05",
+    "calido": _EFECTOS["calido"], "frio": _EFECTOS["frio"], "vibrante": _EFECTOS["vibrante"], "bn": "hue=s=0,eq=contrast=1.18",
 }
 
 
@@ -798,6 +884,16 @@ def op_montar(inp):
     if editado:
         inp = dict(inp, recorta=True)
     trans = _TRANS.get(str(inp.get("trans") or ""), None)
+    if trans:
+        trans = [t for t in trans if t in _xfades()] or ["fade"]
+    ajuste, igualados = [""] * len(clips), 0
+    if inp.get("iguala") and 1 < len(clips) <= 170:
+        try:
+            ajuste, igualados = _iguala(clips)
+        except Exception:
+            ajuste, igualados = [""] * len(clips), 0
+        if igualados and not trans:
+            inp = dict(inp, recorta=True)
     tam = set()
     for p in dict.fromkeys(clips):
         info = subprocess.run([_ffmpeg(), "-i", p], capture_output=True, text=True, timeout=30).stderr or ""
@@ -816,10 +912,10 @@ def op_montar(inp):
     cmd = [_ffmpeg(), "-y", "-loglevel", "error"]
     grafo = []
     if trans and 1 < len(clips) <= 170:
-        d = max(0.2, min(1.0, float(inp.get("trans_dur", 0.45))))
+        d = max(0.15, min(1.5, float(inp.get("trans_dur") or 0.45), min(durs) * 0.45))
         for i, p in enumerate(clips):
             cmd += ["-i", p]
-            grafo.append("[%d:v]%sfps=%d,setsar=1,format=yuv420p,settb=AVTB,tpad=stop_mode=clone:stop_duration=%.3f,trim=start=%.4f:duration=%.4f,setpts=PTS-STARTPTS[c%d]" % (i, igual, fps_out, d + 1, inis[i], durs[i] + d, i))
+            grafo.append("[%d:v]%sfps=%d,setsar=1,format=yuv420p%s,settb=AVTB,tpad=stop_mode=clone:stop_duration=%.3f,trim=start=%.4f:duration=%.4f,setpts=PTS-STARTPTS[c%d]" % (i, igual, fps_out, ajuste[i], d + 1, inis[i], durs[i] + d, i))
         prev = "c0"
         for i in range(1, len(clips)):
             grafo.append("[%s][c%d]xfade=transition=%s:duration=%.3f:offset=%.4f[x%d]" % (prev, i, trans[(i - 1) % len(trans)], d, sum(durs[:i]), i))
@@ -828,7 +924,7 @@ def op_montar(inp):
     elif inp.get("recorta") and len(clips) <= 170:       # corte seco, pero cada plano recortado a su duración exacta (cortes al compás)
         for i, p in enumerate(clips):
             cmd += ["-i", p]
-            grafo.append("[%d:v]%sfps=%d,setsar=1,format=yuv420p,settb=AVTB,tpad=stop_mode=clone:stop_duration=1,trim=start=%.4f:duration=%.4f,setpts=PTS-STARTPTS[c%d]" % (i, igual, fps_out, inis[i], durs[i], i))
+            grafo.append("[%d:v]%sfps=%d,setsar=1,format=yuv420p%s,settb=AVTB,tpad=stop_mode=clone:stop_duration=1,trim=start=%.4f:duration=%.4f,setpts=PTS-STARTPTS[c%d]" % (i, igual, fps_out, ajuste[i], inis[i], durs[i], i))
         grafo.append("".join("[c%d]" % i for i in range(len(clips))) + "concat=n=%d:v=1:a=0[cc]" % len(clips))
         base, n_in = "[cc]", len(clips)
     else:
@@ -850,9 +946,12 @@ def op_montar(inp):
             cmd += ["-i", amb]
     dur = float(inp["duration"]) if inp.get("duration") else None
     post = []
-    efecto = _EFECTOS.get(str(inp.get("efecto") or ""))
-    if efecto:
-        post.append(efecto)
+    for parte in str(inp.get("color") or "").split("+")[:2]:      # primero el color, luego los efectos (hasta tres, sin repetir)
+        if _COLOR.get(parte):
+            post.append(_COLOR[parte])
+    for parte in list(dict.fromkeys(str(inp.get("efecto") or "").split("+")))[:3]:
+        if _EFECTOS.get(parte):
+            post.append(_EFECTOS[parte])
     if inp.get("fluido"):                       # el doble de fotogramas, calculando los intermedios
         post.append("minterpolate=fps=32:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1")
     alto = int(inp.get("calidad") or 0)
@@ -1292,7 +1391,7 @@ _SABER_LTX = (
     "\n- IMPORTANT: in THIS video the normal shots are animated by LTX-2.5 at 24 fps, not by Wan 2.2. LTX follows longer descriptions, so write \"motion\" as two or three "
     "sentences in present tense and chronological order: what the subject does first, what happens next, ONE camera move, and how the light or the weather behaves. "
     "It delivers faster action, vehicles, water, smoke, fabric and crowds seen from behind better than Wan. It still fails on readable text, mirrors and complex hand interaction.\n")
-_ANIMADO = r"anime|chibi|manga|plastilina|animaci|c[oó]mic|acuarela|rotoscopia|papel|fieltro|pixel|low poly|tinta|tiza|dibujo|[oó]leo|collage|boceto|pop|vaporwave|l[ií]nea clara|noir|cartoon|underground|novela gr|cuento"
+_ANIMADO = r"anime|chibi|manga|plastilina|animaci|c[oó]mic|acuarela|rotoscopia|papel|fieltro|pixel|low poly|tinta|tiza|dibujo|[oó]leo|collage|boceto|pop|vaporwave|stop motion|vidriera|grabado|l[ií]nea clara|noir|cartoon|underground|novela gr|cuento"
 
 
 _RX_ESTILO = re.compile(r"\b(?:photo-?realistic|hyper-?realistic|ultra-?realistic|realistic photo(?:graph)?|anime(?: style)?|cartoon(?: style)?|3d render(?:ed|ing)?|pixar[- ]style|oil painting|watercolou?r(?: painting)?|pixel art|comic[- ]book(?: style)?|digital illustration|illustration style|cinematic film still|claymation|in the style of [^,.]+)\b,?\s*", re.I)
@@ -2099,7 +2198,7 @@ def op_director(inp, avisa=lambda d: None):
         return {"estado": est, "revisar": {"hoja": hoja, "planos": len(hechos)}, "seconds": round(time.time() - t0, 1)}
     paso("montaje", "Mejorando la calidad con IA y montando" if inp.get("ia") else "Montando el videoclip")
     fin = op_montar({"pid": pid, "shots": hechos, "audio": audio, "start": start, "duration": min(dur, len(hechos) * shot_len),
-                     "fade": inp.get("fade", 0.6), "out": "final.mp4", "shot": shot_len, "trans": inp.get("trans"), "efecto": inp.get("efecto"),
+                     "fade": inp.get("fade", 0.6), "out": "final.mp4", "shot": shot_len, "trans": inp.get("trans"), "efecto": inp.get("efecto"), "color": inp.get("color"), "iguala": inp.get("iguala"), "trans_dur": inp.get("trans_dur"),
                      "calidad": inp.get("calidad"), "fluido": inp.get("fluido"), "vertical": inp.get("vertical"),
                      "bucle": inp.get("bucle"), "letra_pos": inp.get("letra_pos"), "letra_modo": inp.get("letra_modo"), "norm": inp.get("norm", True), "letra": est.get("segs") or [], "ia": inp.get("ia"), "sonido_planos": inp.get("sonido_planos") or bool(inp.get("habla")), "sonido_vol": inp.get("sonido_vol", 0.35),
                      "recorta": bool(est.get("compas", {}).get("shot"))})
@@ -2227,7 +2326,7 @@ def _montar_podcast(pid, clips, audio, start, dur, tramo, w, h, camaras, fade, e
             return {"error": "execution", "detail": {"message": "ffmpeg: " + (res.stderr or "")[-300:]}}
         partes.append(os.path.basename(dst))
     fin = op_montar({"pid": pid, "shots": partes, "audio": audio, "start": start, "duration": min(dur, len(partes) * tramo), "fade": fade, "out": "final.mp4", "shot": tramo,
-                     "efecto": extra.get("efecto"), "calidad": extra.get("calidad"), "fluido": extra.get("fluido"), "vertical": extra.get("vertical")})
+                     "efecto": extra.get("efecto"), "color": extra.get("color"), "calidad": extra.get("calidad"), "fluido": extra.get("fluido"), "vertical": extra.get("vertical")})
     for n in partes:
         try:
             os.remove(os.path.join(folder, n))
@@ -2683,7 +2782,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 39, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 40, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
