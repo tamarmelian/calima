@@ -108,7 +108,7 @@ const COLOR_CSS = { '': '', teal: 'contrast(1.12) saturate(1.15) hue-rotate(-10d
 const FX_ICO = { '': '🚫', cine: '🎞️', grano: '🌫️', vhs: '📼', retro: '📻', bn: '◐', vibrante: '🌈', calido: '🔥', frio: '❄️', sueno: '✨', halo: '💡', neon: '🔮', super8: '🎥', antiguo: '🎩', glitch: '⚡', estela: '💨', espejo: '🪞', scope: '▬', vineta: '⭕', nitido: '🔍' };
 const PALETA_CSS = { '': 'conic-gradient(#ff5d5d, #ffd166, #06d6a0, #4cc9f0, #b388ff, #ff5d5d)', calida: 'linear-gradient(135deg, #ffb703, #7f4f24)', fria: 'linear-gradient(135deg, #8ecae6, #023047)', teal: 'linear-gradient(135deg, #0f4c5c, #e36414)', pastel: 'linear-gradient(135deg, #ffc8dd, #bde0fe)', neon: 'linear-gradient(135deg, #ff2bd6, #00e5ff)', tierra: 'linear-gradient(135deg, #a68a64, #582f0e)', mono: 'linear-gradient(135deg, #03045e, #90e0ef)', contraste: 'linear-gradient(135deg, #000 0 40%, #ffd60a 40% 70%, #d00000 70%)' };
 /** Tira de muestras que se desliza con el dedo. Tocar una no repinta la pantalla: solo cambia la marca, así la tira no salta al principio. */
-function tira(opts, activas, toca, pinta) {
+function muestras(opts, activas, toca, pinta) {
   const caja = h('div.tira');
   const marca = () => { const on = activas(); [...caja.children].forEach((b) => b.classList.toggle('on', on.includes(b.dataset.v))); };
   caja.append(...opts.map(([v, t]) => { const p = pinta(v); return h('button', { type: 'button', 'data-v': v, title: t, onclick: () => { toca(v); marca(); } }, h('i', p.style ? { style: p.style } : null, p.text || ''), h('span', t)); }));
@@ -2564,7 +2564,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       !D.auto.look && /Anime|Chibi|Manga/.test(D.look) && m && !/noob|illustrious|anim|pony(?!.*realis)/i.test(m.name) ? h('p.note', 'Para los estilos de anime sale mucho mejor con NoobAI o Illustrious: cámbialo en la pantalla de Imagen.') : null,
       D.auto.look ? null : h('div.chips', { style: { margin: '0', padding: '0 0 6px' } }, LOOKS.map((l) => h('button', { class: l === D.look ? 'chip on' : 'chip', disabled: working, onclick: () => { D.look = l; save(); paint(); } }, l))),
       h('p.tit', 'Paleta fija', h('small', 'La misma frase de color en todos los planos: es lo que más ata el estilo.')),
-      tira(PALETAS.map((x) => [x[0], x[1]]), () => [D.paleta || ''], (v) => { D.paleta = v; save(); }, (v) => ({ style: { background: PALETA_CSS[v] || '' } })),
+      muestras(PALETAS.map((x) => [x[0], x[1]]), () => [D.paleta || ''], (v) => { D.paleta = v; save(); }, (v) => ({ style: { background: PALETA_CSS[v] || '' } })),
       h('div.row', h('span', 'Luz fija', h('small', 'La misma luz en todos los planos.')), sel(LUCES.map((x) => [x[0], x[1]]), D.luz || '', (v) => { D.luz = v; })),
       ltxFiles() ? [h('h3', 'Motor de vídeo'),
         h('div.row', h('span', 'Planos que no cantan', h('small', D.motor === 'ltx' ? 'LTX-2.5: sale a 720p y con movimiento más rico. Los planos que cantan siguen con el modelo de labios.' : 'Wan 2.2: el de siempre, 480p.')), sel([['ltx', 'LTX-2.5 (recomendado)'], ['', 'Wan 2.2']], D.motor || '', (v) => { D.motor = v; })),
@@ -2595,9 +2595,9 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       h('div.row', h('span', 'Transición entre planos'), sel(TRANS, D.trans, (v) => { D.trans = v; })),
       D.trans ? h('div.row', h('span', 'Velocidad de la transición'), sel(TRANS_VEL, D.transVel || 0.45, (v) => { D.transVel = Number(v); })) : null,
       h('p.tit', 'Color de cine', h('small', 'El etalonaje: un mismo color para todo el vídeo, puesto al montar.')),
-      tira(COLORES, () => [D.color || ''], (v) => { D.color = v; save(); }, (v) => ({ style: { background: ESCENA, filter: COLOR_CSS[v] || '' } })),
+      muestras(COLORES, () => [D.color || ''], (v) => { D.color = v; save(); }, (v) => ({ style: { background: ESCENA, filter: COLOR_CSS[v] || '' } })),
       h('p.tit', 'Efectos', h('small', 'Toca uno o dos: se suman.')),
-      tira(FX, () => (D.fx ? [D.fx, D.fx2].filter(Boolean) : ['']), (v) => {
+      muestras(FX, () => (D.fx ? [D.fx, D.fx2].filter(Boolean) : ['']), (v) => {
         if (!v) { D.fx = ''; D.fx2 = ''; } else if (D.fx === v) { D.fx = D.fx2 || ''; D.fx2 = ''; } else if (D.fx2 === v) D.fx2 = ''; else if (!D.fx) D.fx = v; else D.fx2 = v;
         save();
       }, (v) => ({ text: FX_ICO[v] || '🎬' })),
