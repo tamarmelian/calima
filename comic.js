@@ -1,7 +1,7 @@
 // Calima: modo cómic. Un modelo de texto del pod escribe el guion (páginas, viñetas, diálogos),
 // el modelo de imagen dibuja cada viñeta y la app monta las páginas con sus bocadillos.
 import { sizeFor, ratioOf, FAMILIES, composePrompt, checkLimits } from './data.js';
-import { $, h, toast, store, gallery, loadBitmap, makeThumb, toJpeg, fitImage, saveFiles } from './core.js';
+import { $, h, toast, store, gallery, loadBitmap, makeThumb, toJpeg, fitImage, saveFiles, plegar } from './core.js';
 import { caps, uploadRef, short, explain } from './runpod.js';
 
 const PAGE_W = 1240;
@@ -534,6 +534,16 @@ export function initComic(ctx) {
   }
 
   function paint() {
+    pinta();
+    const body = $('#comicBody');
+    if (!body || ctx.view() !== 'comic') return;
+    const y = body.scrollTop; const m = modelo();
+    plegar(body, 'comic', ['Personajes', ...(D.script ? [D.script.title] : [])], {
+      Estilo: (COMIC_STYLES.find((x) => x.id === D.styleId) || COMIC_STYLES[0]).name, Contenido: D.adulto ? (D.sexo ? 'Adultos, temática sexual' : 'Adultos') : 'Para todos',
+      'Personajes iguales en todas las viñetas': alta() ? 'Alta' : 'Normal', 'Modelo de imagen': alta() ? 'Qwen Edit' : m ? short(m.name) : '', Personajes: D.chars.length ? String(D.chars.length) : 'Los inventa el guionista' });
+    body.scrollTop = y;
+  }
+  function pinta() {
     if (ctx.view() !== 'comic') return;
     const body = $('#comicBody');
     if (!body) return;

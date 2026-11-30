@@ -271,3 +271,24 @@ h3.hpaso b { flex: none; width: 26px; height: 26px; border-radius: 50%; border: 
 .hparte-h em { flex: none; font-style: normal; font-size: 12px; color: var(--polvo); }
 .hparte label small { color: var(--polvo); font-size: 12px; }
 .hparte textarea, .hpj textarea { font-size: 14px; line-height: 1.45; }
+
+/* Apartados plegables en las pantallas largas */
+details.sec { border-top: 1px solid var(--linea); }
+details.sec > summary { list-style: none; display: flex; align-items: center; gap: 10px; padding: 15px 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+details.sec > summary::-webkit-details-marker { display: none; }
+details.sec > summary b { font-size: 12px; font-weight: 650; letter-spacing: .09em; text-transform: uppercase; color: var(--calima); flex: none; }
+details.sec > summary small { flex: 1; min-width: 0; text-align: right; color: var(--polvo); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+details.sec > summary::after { content: ''; flex: none; width: 8px; height: 8px; margin-left: auto; border-right: 2px solid var(--polvo); border-bottom: 2px solid var(--polvo); transform: rotate(45deg) translateY(-2px); transition: transform .15s ease; }
+details.sec:has(> summary small) > summary::after { margin-left: 0; }
+details.sec[open] > summary::after { transform: rotate(-135deg) translateY(-2px); }
+details.sec[open] > summary small { visibility: hidden; }
+.sec-in { padding: 0 0 16px; }
+.sec-in > .btn { width: 100%; margin-right: 0; }
+/* Vídeo: acceso a los proyectos como fila compacta */
+.proy { display: flex; align-items: baseline; gap: 8px; margin: 10px 16px 0; padding: 11px 14px; border-radius: 14px; background: var(--picon); border: 1px solid var(--linea); text-align: left; width: calc(100% - 32px); }
+.proy b { font-size: 15px; font-weight: 600; flex: none; }
+.proy small { flex: 1; min-width: 0; color: var(--polvo); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.proy em { font-style: normal; color: var(--polvo); font-size: 18px; line-height: 1; }
+.modos button { padding: 8px 11px; }
+/* Pantalla grande: más aire, sin estirar las líneas de texto */
+@media (min-width: 900px) { #app { max-width: 680px; } .sheet { max-width: 680px; } }

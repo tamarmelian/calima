@@ -1,7 +1,7 @@
 // Calima: apartado Vídeo. Un videoclip se hace por planos de unos 5 segundos: cada plano es un trabajo
 // (imagen fija + animación con Wan 2.2) que deja su clip en una carpeta del volumen. Al final la gráfica
 // une los planos con la canción y el resultado baja a trozos a este dispositivo.
-import { $, h, toast, store, gallery, makeThumb, toJpeg, fitImage, saveFiles, loadBitmap } from './core.js';
+import { $, h, toast, store, gallery, makeThumb, toJpeg, fitImage, saveFiles, loadBitmap, plegar } from './core.js';
 import { sizeFor } from './data.js';
 import { caps, short, runJob, rp, uploadRef, explain, loadCaps } from './runpod.js';
 import { llmGraph, parseJson } from './comic.js';
@@ -2364,6 +2364,16 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
   }
 
   function paint() {
+    pinta();
+    const body = $('#videoBody');
+    if (!body || ctx.view() !== 'video' || mode !== 'clip') return;
+    const y = body.scrollTop;
+    plegar(body, 'clip', ['Canción', 'Duración', 'De qué va', 'Revisión antes de montar', ...(D.shots.length ? ['Paso a paso', 'Planos'] : [])], {
+      Estilo: D.auto?.look ? 'Lo elige la IA' : D.look, Formato: ({ '16:9': 'Horizontal', '9:16': 'Vertical', '1:1': 'Cuadrado' })[D.ratio] || '', 'Motor de vídeo': D.motor === 'ltx' ? 'LTX' : 'Wan',
+      Protagonistas: D.chars.length ? String(D.chars.length) : '', 'Tipo de videoclip': D.auto?.kind ? 'Lo elige la IA' : (KINDS.find((k) => k.id === D.kind) || {}).name || '' });
+    body.scrollTop = y;
+  }
+  function pinta() {
     if (ctx.view() !== 'video') return;
     const body = $('#videoBody');
     if (!body) return;
@@ -2550,7 +2560,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     ctx.app.replaceChildren(
       h('header.bar', ctx.icoBtn('back', 'Volver', ctx.showCreate), h('h1', 'Vídeo')),
       h('main', h('div.modos', tab('clip', 'Videoclip', 'Con tu canción'), tab('serie', 'Serie', 'Capítulos y giros'), tab('peli', 'Película', 'Tres actos'), tab('short', 'Short', 'Vertical y rápido'), tab('suelto', 'Vídeo suelto', 'Un clip de 5 s'), tab('podcast', 'Podcast', 'Voz con imagen')),
-        h('button.btn', { style: { margin: '8px 16px 0' }, onclick: proyectos }, 'Mis proyectos: ver, descargar o editar'),
+        h('button.proy', { onclick: proyectos }, h('b', 'Mis proyectos'), h('small', 'Ver, descargar o seguir editando'), h('em', '›')),
         h('div.scroll', { id: 'videoBody', style: { flex: 1, marginTop: '10px', borderTop: '1px solid var(--linea)', paddingTop: '6px' } })));
     paint();
   }

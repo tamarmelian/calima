@@ -207,3 +207,21 @@ export async function saveFiles(files) {
   }
   return true;
 }
+
+
+/** Pantallas largas: cada apartado (su título h3 y lo que cuelga de él) se convierte en un bloque que se abre y se cierra.
+ *  Recuerda cómo lo dejó cada uno; `abiertas` dice cuáles van abiertos de fábrica y `valores` qué se enseña al lado del título cuando está cerrado. */
+export function plegar(body, key, abiertas = [], valores = {}) {
+  const mine = (store.get('plegado', {}) || {})[key] || {};
+  for (const h3 of [...body.children].filter((n) => n.tagName === 'H3' && !n.classList.contains('hpaso'))) {
+    const t = h3.textContent.trim();
+    const d = document.createElement('details'); d.className = 'sec'; d.open = t in mine ? !!mine[t] : abiertas.includes(t);
+    const s = document.createElement('summary'); const b = document.createElement('b'); b.textContent = t; s.append(b);
+    if (valores[t]) { const v = document.createElement('small'); v.textContent = valores[t]; s.append(v); }
+    d.append(s);
+    const mov = []; let n = h3.nextSibling;
+    while (n && n.tagName !== 'H3') { mov.push(n); n = n.nextSibling; }
+    h3.replaceWith(d); const caja = document.createElement('div'); caja.className = 'sec-in'; caja.append(...mov); d.append(caja);
+    d.addEventListener('toggle', () => { const all = store.get('plegado', {}) || {}; all[key] = all[key] || {}; all[key][t] = d.open; store.set('plegado', all); });
+  }
+}
