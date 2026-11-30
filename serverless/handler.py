@@ -1483,7 +1483,7 @@ _SABER_LTX = (
     "\n- IMPORTANT: in THIS video the normal shots are animated by LTX-2.5 at 24 fps, not by Wan 2.2. LTX follows longer descriptions, so write \"motion\" as two or three "
     "sentences in present tense and chronological order: what the subject does first, what happens next, ONE camera move, and how the light or the weather behaves. "
     "It delivers faster action, vehicles, water, smoke, fabric and crowds seen from behind better than Wan. It still fails on readable text, mirrors and complex hand interaction.\n")
-_ANIMADO = r"anime|chibi|manga|plastilina|animaci|c[oó]mic|acuarela|rotoscopia|papel|fieltro|pixel|low poly|tinta|tiza|dibujo|[oó]leo|collage|boceto|pop|vaporwave|stop motion|vidriera|grabado|l[ií]nea clara|noir|cartoon|underground|novela gr|cuento|garabato|colorear|impresionis|puntill|ukiyo|art d[eé]co|art nouveau|synthwave|sombras chinescas|cartel|hentai"
+_ANIMADO = r"anime|chibi|manga|plastilina|animaci|c[oó]mic|acuarela|rotoscopia|papel|fieltro|pixel|low poly|tinta|tiza|dibujo|[oó]leo|collage|boceto|pop|vaporwave|stop motion|vidriera|grabado|l[ií]nea clara|noir|cartoon|underground|novela gr|cuento|garabato|colorear|impresionis|puntill|ukiyo|art d[eé]co|art nouveau|synthwave|sombras chinescas|cartel|hentai|game ?boy"
 
 
 _RX_ESTILO = re.compile(r"\b(?:photo-?realistic|hyper-?realistic|ultra-?realistic|realistic photo(?:graph)?|anime(?: style)?|cartoon(?: style)?|3d render(?:ed|ing)?|pixar[- ]style|oil painting|watercolou?r(?: painting)?|pixel art|comic[- ]book(?: style)?|digital illustration|illustration style|cinematic film still|claymation|in the style of [^,.]+)\b,?\s*", re.I)
@@ -1640,7 +1640,10 @@ def _estiliza(wf, look, look_en, ckpts):
             node = wf.get(nid) or {}
             t = node.get("inputs", {}).get("text")
             if isinstance(t, str) and t and "never turns photographic" not in t and "nothing turns into a real photo" not in t:
-                node["inputs"]["text"] = lema + ("" if uni in t else uni + " ") + t
+                lider = re.match(r"^(ume-pixelart)[.,:]?\s+", t)      # la palabra clave de un LoRA de vídeo tiene que ir la primera
+                if lider:
+                    t = t[lider.end():]
+                node["inputs"]["text"] = (lider.group(1) + ". " if lider else "") + lema + ("" if uni in t else uni + " ") + t
         for node in wf.values():
             if node.get("class_type") == "TextEncodeQwenImageEditPlus":
                 t = node["inputs"].get("prompt")
@@ -2881,7 +2884,7 @@ def op_bajar(inp):
             fallos.append({"name": nombre, "error": str(exc)[:160]})
     for it in (inp.get("files") or [])[:12]:
         url, carpeta = str(it.get("url") or ""), str(it.get("dir") or "")
-        if not (re.match(r"^https://huggingface\.co/(Comfy-Org|Kijai|Lightricks|lightx2v|Baberg|DigitalByte|SOLRICKS|CQdesign|LiconStudio|yuvraj108c|joyfox|elix3r|Cseti|stabilityai|Danrisi|rzgar|tori29umai|perpetual3x|AI-Porn|beycanai|ChrisColeTech|artificialguybr|neonforestmist|prithivMLmods|renderartist|flymy-ai|kabachuha)/[\w.\-]+/resolve/main/[\w.\-/%]+\.safetensors$", url)
+        if not (re.match(r"^https://huggingface\.co/(Comfy-Org|Kijai|Lightricks|lightx2v|Baberg|DigitalByte|SOLRICKS|CQdesign|LiconStudio|yuvraj108c|joyfox|elix3r|Cseti|stabilityai|Danrisi|rzgar|tori29umai|perpetual3x|AI-Porn|beycanai|ChrisColeTech|artificialguybr|neonforestmist|prithivMLmods|renderartist|flymy-ai|kabachuha|OmerHagage|damnthatai|svntax-dev|nerijs|strkyyy)/[\w.\-]+/resolve/main/[\w.\-/%]+\.safetensors$", url)
                 or re.match(r"^https://huggingface\.co/buckets/tamarmelian/[\w.\-]+/resolve/[\w.\-/]+\.safetensors$", url)) or carpeta not in _CARPETAS:
             fallos.append({"name": url[-60:], "error": "origen o carpeta no permitidos"})
             continue
@@ -3028,13 +3031,16 @@ def op_muestras(inp):
                 faltan += 1
                 continue
             wf = json.loads(tpl.replace("CALIMA_IMG", json.dumps(str(it["prompt"]))[1:-1]).replace('"CALIMA_SEED"', str(int(inp.get("seed", 7)))))
-            if it.get("lora"):                      # el LoRA de ese estilo, encima del modelo (entre el último LoRA y quien lo usaba)
-                base = next((k for k, n in wf.items() if n.get("class_type") == "LoraLoaderModelOnly"), None) or next((k for k, n in wf.items() if n.get("class_type") == "UNETLoader"), None)
+            mas = [x for x in (it.get("loras") or []) if isinstance(x, dict) and x.get("lora")][:4] or ([{"lora": it["lora"], "fuerza": it.get("fuerza")}] if it.get("lora") else [])
+            base = next((k for k, n in wf.items() if n.get("class_type") == "LoraLoaderModelOnly"), None) or next((k for k, n in wf.items() if n.get("class_type") == "UNETLoader"), None)
+            for j, x in enumerate(mas):              # los LoRA de ese estilo (o de la mezcla), uno encima de otro
+                nid = "es%d" % j
                 for n in wf.values():
                     for k2, v in list(n.get("inputs", {}).items()):
                         if isinstance(v, list) and len(v) == 2 and v[0] == base and v[1] == 0:
-                            n["inputs"][k2] = ["es", 0]
-                wf["es"] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": [base, 0], "lora_name": str(it["lora"]), "strength_model": float(it.get("fuerza") or 0.85)}}
+                            n["inputs"][k2] = [nid, 0]
+                wf[nid] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": [base, 0], "lora_name": str(x["lora"]), "strength_model": float(x.get("fuerza") or 0.85)}}
+                base = nid
             out = run_prompt({"workflow": wf, "timeout": 300})
             img = next((x for x in (out.get("images") or []) if str(x.get("mime", "")).startswith("image/")), None)
             if not img:
@@ -3150,7 +3156,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 49, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 50, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
