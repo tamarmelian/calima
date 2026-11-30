@@ -39,7 +39,7 @@ MAX_RAW = 6_500_000   # por encima, las imágenes viajan en JPEG para no pasar e
 CAPS_NODES = ["CheckpointLoaderSimple", "UNETLoader", "LoraLoader", "VAELoader", "KSampler", "DualCLIPLoader",
               "CLIPLoader", "EmptySD3LatentImage", "ModelSamplingSD3", "ModelSamplingAuraFlow", "ModelSamplingDiscrete",
               "FluxGuidance", "RepeatLatentBatch", "ConditioningZeroOut", "TextGenerate",
-              "WanImageToVideo", "CreateVideo", "SaveVideo", "LoraLoaderModelOnly", "KSamplerAdvanced", "ImageScale"]
+              "WanImageToVideo", "CreateVideo", "SaveVideo", "LoraLoaderModelOnly", "KSamplerAdvanced", "ImageScale", "UpscaleModelLoader"]
 PROJ = os.environ.get("CALIMA_PROJ", os.path.join(os.path.dirname(COMFY.rstrip("/")), "calima_proyectos"))
 CHUNK = 4_500_000     # tamaño máximo de un trozo en get/put
 MEDIA = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm")
@@ -678,7 +678,7 @@ def op_ls(inp):
     if not os.path.isdir(path):
         return {"files": []}
     return {"files": [{"name": n, "size": os.path.getsize(os.path.join(path, n))} for n in sorted(os.listdir(path))
-                      if not n.endswith(".tmp") and os.path.isfile(os.path.join(path, n))]}
+                      if not n.endswith(".tmp") and not n.startswith(".") and os.path.isfile(os.path.join(path, n))]}
 
 
 def op_rm(inp):
@@ -1341,12 +1341,92 @@ def _estado_read(pid):
         return {}
 
 
+_PARTE = [None]        # director repartido entre varias gráficas: {"k": parte, "n": cuántas, "id", "pid", "mios": planos que lleva esta}
+
+
+def _cerrojo(pid):
+    """Turno para escribir estado.json cuando varias gráficas trabajan en el mismo proyecto."""
+    ruta = os.path.join(_pdir(pid), ".estado.lock")
+    t0 = time.time()
+    while time.time() - t0 < 10:
+        try:
+            os.close(os.open(ruta, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            return ruta
+        except FileExistsError:
+            try:
+                if time.time() - os.path.getmtime(ruta) > 30:      # se quedó de una gráfica que murió
+                    os.remove(ruta)
+                    continue
+            except OSError:
+                pass
+            time.sleep(0.05)
+    return None
+
+
 def _estado_write(pid, est):
     est["t"] = int(time.time())
-    tmp = _estado_path(pid) + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(est, fh, ensure_ascii=False)
-    os.replace(tmp, _estado_path(pid))
+    parte = _PARTE[0]
+    lk = None
+    if parte and parte.get("pid") == pid:       # con varias gráficas: cada una escribe sus planos y lee los de las demás
+        lk = _cerrojo(pid)
+        disco = _estado_read(pid)
+        if disco.get("ver") == est.get("ver") and len(disco.get("shots") or []) == len(est.get("shots") or []):
+            for i in range(len(est["shots"])):
+                if i not in parte["mios"]:
+                    est["shots"][i] = disco["shots"][i]
+            if parte["k"]:                      # las de apoyo no tocan la cabecera (fase, concepto, gasto): eso es de la principal
+                for k2 in ("fase", "msg", "gasto", "diag", "compas", "segs"):
+                    if k2 in disco:
+                        est[k2] = disco[k2]
+                if isinstance(disco.get("concept"), dict) and isinstance(est.get("concept"), dict):
+                    est["concept"].clear()
+                    est["concept"].update(disco["concept"])
+    tmp = _estado_path(pid) + ".%s.tmp" % uuid.uuid4().hex[:6]
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(est, fh, ensure_ascii=False)
+        os.replace(tmp, _estado_path(pid))
+    finally:
+        if lk:
+            try:
+                os.remove(lk)
+            except OSError:
+                pass
+
+
+def _reclama(pid, i):
+    """El plano i es de esta gráfica si nadie lo tiene cogido (o quien lo cogió lleva tanto que se dio por muerto)."""
+    ruta = os.path.join(_pdir(pid), ".plano-%03d.claim" % (i + 1))
+    try:
+        fd = os.open(ruta, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.write(fd, _PARTE[0]["id"].encode())
+        os.close(fd)
+        return True
+    except FileExistsError:
+        try:
+            with open(ruta, encoding="utf-8") as fh:
+                if fh.read().strip() == _PARTE[0]["id"]:
+                    return True                 # es suyo de una tanda anterior
+            if time.time() - os.path.getmtime(ruta) > 600:
+                os.remove(ruta)
+                return _reclama(pid, i)
+        except OSError:
+            pass
+        return False
+
+
+def _suelta(pid, i):
+    try:
+        os.remove(os.path.join(_pdir(pid), ".plano-%03d.claim" % (i + 1)))
+    except OSError:
+        pass
+
+
+def _cogidos(pid, total):
+    """Planos que alguna gráfica tiene en marcha ahora mismo."""
+    d = _pdir(pid)
+    return [j for j in range(total) if os.path.isfile(os.path.join(d, ".plano-%03d.claim" % (j + 1)))
+            and time.time() - os.path.getmtime(os.path.join(d, ".plano-%03d.claim" % (j + 1))) <= 600]
 
 
 def _json_from(text):
@@ -1487,6 +1567,31 @@ def _archiva(lista, foto=None):
             o.update(id=oid, foto=img, guardado=int(time.time()))
             fh.write(json.dumps(o, ensure_ascii=False)[:4000] + "\n")
             vistos.add(oid)
+
+
+def _lecciones(look="", n=5):
+    """Lo que el estudio ha aprendido: los fallos que el supervisor más ha visto (en este estilo si hay datos) van al guionista para que no los repita."""
+    try:
+        with open(os.path.join(PROJ, "_app", "opiniones.jsonl"), encoding="utf-8") as fh:
+            filas = [json.loads(x) for x in fh.readlines()[-800:] if x.strip()]
+    except Exception:
+        return ""
+    malos = [o for o in filas if o.get("fuente") == "supervisor" and o.get("v") == -1]
+    mismo = [o for o in malos if look and o.get("look") == look]
+    usa = mismo if len(mismo) >= 3 else malos
+    cuenta = {}
+    for o in usa:
+        for d in re.split(r"[,;]\s*", str(o.get("defectos") or "")):
+            d = d.strip().strip(".").lower()
+            if d and len(d) < 60 and d not in ("none", "short", "ninguno", "no"):
+                cuenta[d] = cuenta.get(d, 0) + 1
+        if o.get("estilo_ok") is False:
+            cuenta["the frame drifted out of the wanted visual style"] = cuenta.get("the frame drifted out of the wanted visual style", 0) + 1
+    top = [d for d, k in sorted(cuenta.items(), key=lambda x: -x[1]) if k >= 2][:n]
+    if not top:
+        return ""
+    return ("Lessons from this studio's previous shots%s: the supervisor often rejected shots for %s. Plan shots that avoid these problems "
+            "(clear simple poses, fewer people per frame, hands visible and relaxed, the whole frame in one style)." % (" in this style" if usa is mismo else "", "; ".join(top)))
 
 
 def _opiniones_recientes(n=6):
@@ -2114,6 +2219,10 @@ def op_portada(inp):
 
 def op_director(inp, avisa=lambda d: None):
     _HABLA[0] = bool(inp.get("habla"))
+    pt = inp.get("parte")
+    _PARTE[0] = None
+    if isinstance(pt, list) and len(pt) == 2 and int(pt[1]) > 1:      # ×2 o ×3: esta gráfica es una de varias rodando el mismo proyecto
+        _PARTE[0] = {"k": int(pt[0]), "n": int(pt[1]), "id": "parte-%d" % int(pt[0]), "pid": inp["pid"], "mios": set()}
     """Hace un videoclip entero en la gráfica: letra, concepto, guion, planos y montaje.
 
     Guarda el avance en estado.json del proyecto: si se relanza, sigue por donde iba.
@@ -2130,6 +2239,8 @@ def op_director(inp, avisa=lambda d: None):
         return "p%03d-%d.mp4" % (i + 1, ver)
 
     est = _estado_read(pid)
+    if _PARTE[0] and _PARTE[0]["k"] and (est.get("ver") != ver or not est.get("shots")):
+        return {"parte_hecha": True, "nota": "sin guion todavía"}      # las de apoyo solo ruedan: el guion lo hace la principal
     if est.get("ver") != ver:
         est = {"ver": ver, "shots": []}
     if inp.get("compas") and inp.get("audio"):       # cortes al compás: cada plano dura un número par de golpes y empieza en uno
@@ -2221,7 +2332,7 @@ def op_director(inp, avisa=lambda d: None):
             act = {"on": bool(audio) and (puede_voz or baile != "no"), "labios": labios if puede_voz else "no", "baile": baile, "cov": cov, "singer": cantante,
                    "sec": sec, "tope": tope, "usados": usados}
             try:
-                got = _llm_json(inp["llm"], _p_planos(c, frm, count, total, sung, inp.get("notes") or "", antes, act, _memoria(inp), voc), 1900,
+                got = _llm_json(inp["llm"], _p_planos(c, frm, count, total, sung, inp.get("notes") or "", antes, act, "\n".join(x for x in (_memoria(inp), _lecciones(c.get("look"))) if x), voc), 1900,
                                 valida=lambda r, n=count: None if isinstance(r.get("shots"), list) and len([x for x in r["shots"] if isinstance(x, dict) and str(x.get("image") or "").strip()]) >= n
                                 else "it must have exactly %d shots, each one with its own \"image\" and \"motion\"" % n).get("shots") or []
             except Exception:
@@ -2288,6 +2399,14 @@ def op_director(inp, avisa=lambda d: None):
             semilla_ref = mejor
             orden.remove(mejor)
             orden.insert(0, mejor)
+    if _PARTE[0] and _PARTE[0]["k"] and semilla_ref >= 0:      # la referencia automática la saca la principal con su primer plano: se espera a que exista
+        t_w = time.time()
+        while not os.path.isfile(_pfile(pid, name(semilla_ref))) and time.time() - t_w < 420:
+            time.sleep(6)
+        est = _estado_read(pid)
+        c = est.get("concept") or c
+        prota = c["chars"][0] if c.get("chars") else None
+        orden = [k for k in orden if k != semilla_ref]
     try:
         _refs_al_estilo(pid, c, inp, look_en, paso)
     except Exception as exc:
@@ -2308,6 +2427,13 @@ def op_director(inp, avisa=lambda d: None):
                 _gasto(est, t0)
                 paso("pausa", "Sigo en otra tanda")
                 return {"continuar": True, "estado": est, "seconds": round(time.time() - t0, 1)}
+            if _PARTE[0]:                           # varias gráficas: cada plano lo rueda la que lo coge primero
+                for j in list(_PARTE[0]["mios"]):
+                    if j != i and est["shots"][j].get("state") != "running":
+                        _suelta(pid, j)
+                if not _reclama(pid, i):
+                    continue
+                _PARTE[0]["mios"].add(i)
             sexual = explicito(s["image"]) or bool(re.search(r"\bhentai\b", look_en or "", re.I))
             base = _sin_estilo(s["image"])
             if (s.get("act") or "") == "sing":
@@ -2563,6 +2689,24 @@ def op_director(inp, avisa=lambda d: None):
             _estado_write(pid, est)
         # el supervisor: el modelo de texto, que también ve, mira un fotograma de cada plano junto a la referencia y manda repetir los que fallan
         # los planos que fallaron se repiten solos (hasta dos veces cada uno) antes de dar el trabajo por acabado: así no hay que darle a «rehacer» una y otra vez
+        if _PARTE[0]:
+            for j in list(_PARTE[0]["mios"]):
+                _suelta(pid, j)
+            if _PARTE[0]["k"]:                      # gráfica de apoyo: hecho lo suyo, se retira
+                break
+            t_w = time.time()                       # la principal espera a que las demás acaben lo que cogieron
+            while _cogidos(pid, len(est["shots"])) and time.time() - t_w < 240:
+                n_c = len(_cogidos(pid, len(est["shots"])))
+                paso("planos", "Esperando a las otras gráficas (%d plano%s en marcha)" % (n_c, "" if n_c == 1 else "s"))
+                time.sleep(8)
+            _estado_write(pid, est)                 # trae lo que hicieron las demás
+            if _cogidos(pid, len(est["shots"])):
+                _gasto(est, t0)
+                return {"continuar": True, "estado": est, "seconds": round(time.time() - t0, 1)}
+            _PARTE[0] = None                        # las demás ya acabaron: desde aquí (repetidos, supervisor, montaje) la principal va sola
+            faltan = [j for j, x in enumerate(est["shots"]) if x.get("state") not in ("done", "blocked") and not os.path.isfile(_pfile(pid, name(j)))]
+            if faltan and pasada < 2:
+                continue
         pend = [i for i, s in enumerate(est["shots"]) if s.get("state") == "error" and int(s.get("fallos") or 0) < 2]
         if pend and pasada < 2 and time.time() - t0 < budget:
             d = est.get("diag") or {}
@@ -2578,6 +2722,8 @@ def op_director(inp, avisa=lambda d: None):
         if not malos:
             break
     # 5. montaje
+    if _PARTE[0] and _PARTE[0]["k"]:
+        return {"parte_hecha": True, "planos": sorted(_PARTE[0]["mios"]), "seconds": round(time.time() - t0, 1)}
     hechos = [name(i) for i, s in enumerate(est["shots"]) if s.get("state") == "done"]
     if not hechos:
         paso("error", "No salió ningún plano")
@@ -2919,7 +3065,7 @@ def op_bajar(inp):
             fallos.append({"name": nombre, "error": str(exc)[:160]})
     for it in (inp.get("files") or [])[:12]:
         url, carpeta = str(it.get("url") or ""), str(it.get("dir") or "")
-        if not (re.match(r"^https://huggingface\.co/(Comfy-Org|Kijai|Lightricks|lightx2v|Baberg|DigitalByte|SOLRICKS|CQdesign|LiconStudio|yuvraj108c|joyfox|elix3r|Cseti|stabilityai|Danrisi|rzgar|tori29umai|perpetual3x|AI-Porn|beycanai|ChrisColeTech|artificialguybr|neonforestmist|prithivMLmods|renderartist|flymy-ai|kabachuha|OmerHagage|damnthatai|svntax-dev|nerijs|strkyyy|tianweiy)/[\w.\-]+/resolve/main/[\w.\-/%]+\.safetensors$", url)
+        if not (re.match(r"^https://huggingface\.co/(Comfy-Org|Kijai|Lightricks|lightx2v|Baberg|DigitalByte|SOLRICKS|CQdesign|LiconStudio|yuvraj108c|joyfox|elix3r|Cseti|stabilityai|Danrisi|rzgar|tori29umai|perpetual3x|AI-Porn|beycanai|ChrisColeTech|artificialguybr|neonforestmist|prithivMLmods|renderartist|flymy-ai|kabachuha|OmerHagage|damnthatai|svntax-dev|nerijs|strkyyy|tianweiy|Kim2091|Phips)/[\w.\-]+/resolve/main/[\w.\-/%]+\.safetensors$", url)
                 or re.match(r"^https://huggingface\.co/buckets/tamarmelian/[\w.\-]+/resolve/[\w.\-/]+\.safetensors$", url)) or carpeta not in _CARPETAS:
             fallos.append({"name": url[-60:], "error": "origen o carpeta no permitidos"})
             continue
@@ -3191,7 +3337,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 52, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 53, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
