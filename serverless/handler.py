@@ -2555,7 +2555,57 @@ def op_unir(inp):
     return {"name": os.path.basename(out), "pid": pid, "size": os.path.getsize(out), "partes": len(srcs)}
 
 
-OPS = {"unir": op_unir, "copiar": op_copiar, "bajar": op_bajar, "voz": op_voz, "portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "nodos": op_nodos, "hoja_ref": op_hoja_ref, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra, "alfa": op_alfa, "minis": op_minis, "mejora": op_mejora}
+def op_muestras(inp):
+    """Miniaturas reales de cada estilo para la interfaz: una imagen pequeña por estilo, todas con la misma escena, juntas en una sola hoja.
+    Sin `items` devuelve la hoja ya hecha; con `items` [{key, prompt}] genera las que falten (se puede relanzar: sigue donde lo dejó)."""
+    import glob
+    import math
+    carpeta = os.path.join(os.path.dirname(_pfile("_app", "x")), "estilos")
+    os.makedirs(carpeta, exist_ok=True)
+    t0, fallos, faltan = time.time(), [], 0
+    items = [x for x in (inp.get("items") or []) if isinstance(x, dict) and x.get("key") and x.get("prompt")][:150]
+    if items and isinstance(inp.get("workflow"), dict):
+        tpl = json.dumps(inp["workflow"])
+        for n, it in enumerate(items):
+            key = re.sub(r"[^a-z0-9]+", "-", str(it["key"]).lower()).strip("-")
+            dst = os.path.join(carpeta, key + ".jpg")
+            if os.path.isfile(dst) and not inp.get("rehacer"):
+                continue
+            if time.time() - t0 > float(inp.get("budget", 780)):
+                faltan += 1
+                continue
+            wf = json.loads(tpl.replace("CALIMA_IMG", json.dumps(str(it["prompt"]))[1:-1]).replace('"CALIMA_SEED"', str(int(inp.get("seed", 7)))))
+            out = run_prompt({"workflow": wf, "timeout": 300})
+            img = next((x for x in (out.get("images") or []) if str(x.get("mime", "")).startswith("image/")), None)
+            if not img:
+                fallos.append(key)
+                continue
+            tmp = dst + ".src"
+            with open(tmp, "wb") as f:
+                f.write(base64.b64decode(img["data"]))
+            subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-i", tmp, "-vf", "scale=128:128:force_original_aspect_ratio=increase,crop=128:128", "-q:v", "4", dst], capture_output=True)
+            os.remove(tmp)
+    files = sorted(glob.glob(os.path.join(carpeta, "*.jpg")))
+    files = [f for f in files if os.path.basename(f) != "hoja.jpg"]
+    if not files:
+        return {"keys": [], "fallos": fallos, "faltan": faltan}
+    cols = 10
+    rows = int(math.ceil(len(files) / float(cols)))
+    hoja = os.path.join(carpeta, "hoja.jpg")
+    lista = os.path.join(carpeta, "lista.txt")
+    with open(lista, "w") as f:
+        f.write("".join("file '%s'\nduration 1\n" % p for p in files))
+    res = subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", lista, "-vf", "fps=1,tile=%dx%d" % (cols, rows), "-frames:v", "1", "-q:v", "5", hoja], capture_output=True, text=True)
+    if res.returncode != 0 or not os.path.isfile(hoja):
+        return {"error": "execution", "detail": {"message": "No pude montar la hoja de miniaturas: " + (res.stderr or "")[-200:]}}
+    out = {"keys": [os.path.basename(p)[:-4] for p in files], "cols": cols, "lado": 128, "bytes": os.path.getsize(hoja), "fallos": fallos, "faltan": faltan}
+    if not inp.get("sin_hoja"):
+        with open(hoja, "rb") as f:
+            out["sheet"] = base64.b64encode(f.read()).decode("ascii")
+    return out
+
+
+OPS = {"muestras": op_muestras, "unir": op_unir, "copiar": op_copiar, "bajar": op_bajar, "voz": op_voz, "portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "nodos": op_nodos, "hoja_ref": op_hoja_ref, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra, "alfa": op_alfa, "minis": op_minis, "mejora": op_mejora}
 
 
 _viejo = {"t": 0.0, "si": False}
@@ -2633,7 +2683,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 36, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 37, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
