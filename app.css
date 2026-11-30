@@ -332,3 +332,11 @@ details.sec[open] > summary small { visibility: hidden; }
 .vigia { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(76px + env(safe-area-inset-bottom, 0px)); z-index: 29; max-width: min(78vw, 420px); padding: 9px 14px; border-radius: 99px; background: var(--ceniza); border: 1px solid var(--linea); color: var(--cal); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 6px 20px rgba(0, 0, 0, .4); }
 .vigia.mal { border-color: #ff8a5b; color: #ffb38f; }
 .vigia[hidden] { display: none; }
+
+/* Crear hablando: la conversación con el asistente */
+.chat { display: flex; flex-direction: column; gap: 8px; margin: 10px 0; max-height: 42vh; overflow-y: auto; }
+.chat p { margin: 0; padding: 10px 13px; border-radius: 16px; max-width: 86%; line-height: 1.45; font-size: 15px; }
+.chat p.ia { align-self: flex-start; background: var(--ceniza-2); border-bottom-left-radius: 5px; }
+.chat p.yo { align-self: flex-end; background: var(--calima); color: var(--picon); border-bottom-right-radius: 5px; }
+.chatops { display: flex; flex-wrap: wrap; gap: 8px; }
+.chatops .chip { white-space: normal; text-align: left; border-radius: 14px; }

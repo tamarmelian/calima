@@ -90,6 +90,35 @@ export function initAsistente({ sheet, pantalla }) {
         trabaja('Revisando lo que tienes…', async () => {
           pinta(parseJson(await pregunta(`${base(q)}\nReview this piece as the editor and script doctor you are. Name its real weak points (flat hook, no turn, vague characters, look that fights the genre, wrong length or format, clichés) and give 3 to 5 concrete "propuestas", each one with the exact field changes that fix it. Be creative: at least one proposal must be a bolder idea the author did not think of. Do not change anything yourself: leave top-level "cambios" empty.\n${formato}`, 1800)));
         }); };
+      // Crear hablando: el asistente hace de director en la primera reunión. Pregunta de una en una, ofrece respuestas para tocar y va rellenando el proyecto con lo que le dices.
+      const charla = () => {
+        if (!pantalla()) return toast('Abre Vídeo (videoclip, serie, película o short) o Cómic para crear hablando.');
+        const hist = [];
+        const zona = h('div.chat'); const ops = h('div.chatops');
+        const entrada = h('input.inp', { type: 'text', placeholder: 'Escribe tu respuesta…', maxLength: 400, style: { flex: 1, margin: 0 } });
+        const pintaChat = (opciones, listo) => {
+          zona.replaceChildren(...hist.map((m) => h('p', { class: m.quien === 'yo' ? 'yo' : 'ia' }, m.t)));
+          ops.replaceChildren(...(listo ? [h('button.btn', { style: { margin: 0, background: 'var(--calima)' }, onclick: () => sh.close() }, 'Ver el proyecto preparado')] : (opciones || []).slice(0, 4).map((o) => h('button.chip.on', { onclick: () => turno(String(o)) }, String(o)))));
+          zona.lastElementChild?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        };
+        const turno = (texto) => {
+          if (ocupado) return;
+          if (texto) { hist.push({ quien: 'yo', t: texto }); pintaChat(); }
+          trabaja('Pensando…', async () => {
+            const q = pantalla(); if (!q) throw new Error('Se cerró el proyecto.');
+            const res = parseJson(await pregunta(`${base(q)}\nYou are now in a first meeting with the author, building this piece with him step by step like a director would. Conversation so far:\n${hist.map((m) => (m.quien === 'yo' ? 'Author: ' : 'You: ') + m.t).join('\n') || '(nothing yet: greet in five words and ask the first question)'}\n\nRules: ask ONE short question at a time, in informal Spanish of Spain. Give 2 to 4 short tappable answers in "opciones": concrete, creative and different from each other, never yes/no. Each time the author answers, put what you learned into "cambios" using the field keys, and write it richer than he said it (a real logline in "idea", shot and rhythm ideas in "notas"). Order: what it is about, who appears, look and colors, format and length, rhythm and ending. Never ask about a field that already has a value or that he already answered. After 6 questions at most, or as soon as he says to go ahead, set "listo" to true and put in "decir" a two-sentence summary of what will be shot.\nAnswer ONLY with JSON: {"decir":"your question or the summary","opciones":["..."],"cambios":{"field key":"value"},"gustos":[],"listo":false}\nWhen a field lists allowed values, copy one of them EXACTLY as written.`, 900));
+            aplica(res.cambios); guardaGustos(res.gustos);
+            hist.push({ quien: 'ia', t: String(res.decir || '¿Seguimos?') });
+            pintaChat(Array.isArray(res.opciones) ? res.opciones : [], res.listo === true || hist.filter((m) => m.quien === 'ia').length >= 8);
+          });
+        };
+        const manda = () => { const t = entrada.value.trim(); if (!t) return; entrada.value = ''; turno(t); };
+        entrada.addEventListener('keydown', (e) => { if (e.key === 'Enter') manda(); });
+        salida.replaceChildren(h('p.note', 'Contesta tocando una opción o escribiendo lo tuyo. Lo que digas se va apuntando en el proyecto que tienes abierto.'), zona, ops,
+          h('div', { style: { display: 'flex', gap: '8px', marginTop: '8px' } }, entrada, h('button.btn', { style: { margin: 0, flex: 'none', width: 'auto', padding: '0 18px' }, onclick: manda }, 'Enviar')));
+        const arranque = caja.value.trim(); caja.value = '';
+        turno(arranque);
+      };
       const misGustos = () => {
         const g = gustos();
         const nuevo = h('input.inp', { type: 'text', placeholder: 'Añadir un gusto: «nada de finales felices», «siempre de noche»…', maxLength: 140 });
@@ -110,6 +139,7 @@ export function initAsistente({ sheet, pantalla }) {
         p ? h('p.note', `Estás en: ${p.nombre}.`) : null, caja,
         h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
           h('button.btn', { style: { flex: '1 1 100%', margin: 0, background: 'var(--calima)' }, onclick: pedir }, 'Hazlo'),
+          h('button.btn.ghost', { style: { flex: '1 1 100%', margin: 0 }, onclick: charla }, 'Crear hablando: que me pregunte'),
           h('button.btn.ghost', { style: { flex: 1, margin: 0 }, onclick: revisar }, 'Revisar y proponer'),
           h('button.btn.ghost', { style: { flex: 1, margin: 0 }, onclick: inspiracion }, 'Inspiración'),
           h('button.btn.ghost', { style: { flex: 1, margin: 0 }, onclick: misGustos }, `Mis gustos${gustos().length ? ` (${gustos().length})` : ''}`)),

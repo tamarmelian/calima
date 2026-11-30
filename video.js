@@ -810,6 +810,49 @@ export function initVideo(ctx) {
     return colaFichas;
   }
 
+  /** Mi estilo: la IA mira de una a cuatro imágenes (de la galería o subidas) y saca el estilo que tienen en común, con su paleta. Queda guardado como un estilo más. */
+  function estiloDeImagenes() {
+    ctx.sheet('Crear un estilo con imágenes', async (sh) => {
+      const elegidas = [];      // { blob, url }
+      const nombre = h('input.inp', { type: 'text', placeholder: 'Nombre del estilo (si lo dejas vacío, lo pone la IA)', maxLength: 30 });
+      const tira2 = h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px', margin: '8px 0' } });
+      const estado = h('p.note');
+      const boton = h('button.btn', { style: { background: 'var(--calima)' } }, 'Sacar el estilo');
+      const pinta = () => { tira2.replaceChildren(...elegidas.map((x, k) => h('button', { style: { padding: 0, borderRadius: '10px', overflow: 'hidden', aspectRatio: '1', border: '2px solid var(--calima)' }, title: 'Quitar', onclick: () => { elegidas.splice(k, 1); pinta(); } }, h('img', { src: x.url, alt: '', style: { width: '100%', height: '100%', objectFit: 'cover', display: 'block' } })))); boton.disabled = !elegidas.length; estado.textContent = elegidas.length ? `${elegidas.length} de 4. Toca una para quitarla.` : 'Elige de una a cuatro imágenes que compartan el aire que buscas.'; };
+      const suma = (blob) => { if (elegidas.length >= 4) return toast('Cuatro como mucho.'); elegidas.push({ blob, url: URL.createObjectURL(blob) }); pinta(); };
+      const sube = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: () => { [...sube.files].slice(0, 4).forEach(suma); sube.value = ''; } });
+      const fotos = (await gallery.all()).filter((i) => i.kind !== 'video' && i.kind !== 'personaje' && i.thumb).slice(0, 60);
+      boton.onclick = async () => {
+        boton.disabled = true; estado.textContent = 'Mirando las imágenes… (medio minuto; más si la gráfica arranca en frío)';
+        try {
+          // todas en un solo cuadro: el modelo las ve juntas y saca lo que tienen en común
+          const lado = 512; const cols = elegidas.length > 1 ? 2 : 1; const filas = Math.ceil(elegidas.length / cols);
+          const c = document.createElement('canvas'); c.width = lado * cols; c.height = lado * filas; const g = c.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, c.width, c.height);
+          for (let k = 0; k < elegidas.length; k += 1) { const bm = await createImageBitmap(elegidas[k].blob); const e = Math.max(lado / bm.width, lado / bm.height); const w = bm.width * e; const hh = bm.height * e; g.save(); g.beginPath(); g.rect((k % cols) * lado, Math.floor(k / cols) * lado, lado, lado); g.clip(); g.drawImage(bm, (k % cols) * lado + (lado - w) / 2, Math.floor(k / cols) * lado + (lado - hh) / 2, w, hh); g.restore(); }
+          const jpg = await new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.9));
+          const up = await uploadRef(jpg, `estilo-${Date.now().toString(36)}.jpg`);
+          const res = parseJson(await ask(`This picture is a board of ${elegidas.length} reference image(s). Ignore WHAT they show (people, objects, places) and describe only HOW they look: the shared visual style, so an image and video generator can reproduce that look on any subject. ENGLISH, concrete, no names of artists, films or brands. Answer with JSON only:\n{"name":"short style name in Spanish, 2 or 3 words","style":"medium and technique, rendering, texture, line or grain, lens and depth of field, composition habits; one dense sentence","palette":"the 4 or 5 dominant colors by name and how they are used","light":"type and direction of light, contrast","es":"one sentence in Spanish describing the style for the author"}`, 450, up));
+          const en = [res.style, res.palette && 'color palette: ' + res.palette, res.light].map((x) => String(x || '').trim()).filter(Boolean).join(', ').replace(/\s+/g, ' ').slice(0, 520);
+          if (!en) throw new Error('La IA no supo describir el estilo. Prueba con otras imágenes.');
+          let name = (nombre.value.trim() || String(res.name || '').trim() || 'Mi estilo').slice(0, 30);
+          while (LOOKS.includes(name)) name = (name.slice(0, 26) + ' ' + (Math.floor(Math.random() * 90) + 10));
+          store.set('looksPropios', [...store.get('looksPropios', []), { name, en, es: String(res.es || '').slice(0, 200) }]);
+          LOOKS.push(name); LOOK_EN[name] = en;
+          D.look = name; D.auto = { ...(D.auto || {}), look: false }; save(); paint();
+          sh.close(); toast(`Estilo «${name}» guardado y puesto en este vídeo. También sale en series, películas y shorts.`, 7000);
+        } catch (e) { estado.textContent = e.message || explain(e); boton.disabled = false; }
+      };
+      sh.body.append(
+        h('p.note', 'La IA mira las imágenes y saca lo que tienen en común: técnica, textura, colores y luz. No copia lo que sale en ellas, solo cómo se ven.'),
+        nombre, tira2, estado, sube,
+        h('button.btn.ghost', { onclick: () => sube.click() }, 'Subir imágenes'),
+        fotos.length ? h('h3', 'De tu galería') : null,
+        fotos.length ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px' } }, fotos.map((it) => h('button', { style: { padding: 0, borderRadius: '10px', overflow: 'hidden', aspectRatio: '1' }, onclick: async () => { const b = await gallery.blob(it.id); if (b) suma(b); } }, h('img', { src: URL.createObjectURL(it.thumb), alt: it.name || '', loading: 'lazy', style: { width: '100%', height: '100%', objectFit: 'cover', display: 'block' } })))) : null,
+        boton);
+      pinta();
+    });
+  }
+
   async function describe(file) {
     busy = 'Mirando al personaje…'; paint();
     try {
@@ -2583,6 +2626,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       h('button.row', { disabled: working, onclick: () => { D.auto.look = !D.auto.look; save(); paint(); } }, h('span', 'Que lo decida la IA'), h('em', D.auto.look ? 'Sí' : 'No')),
       !D.auto.look && /Anime|Chibi|Manga/.test(D.look) && m && !/noob|illustrious|anim|pony(?!.*realis)/i.test(m.name) ? h('p.note', 'Para los estilos de anime sale mucho mejor con NoobAI o Illustrious: cámbialo en la pantalla de Imagen.') : null,
       D.auto.look ? null : h('div.chips', { style: { margin: '0', padding: '0 0 6px' } }, LOOKS.map((l) => h('button', { class: l === D.look ? 'chip on' : 'chip', disabled: working, onclick: () => { D.look = l; save(); paint(); } }, l))),
+      h('button.btn.ghost', { disabled: working, onclick: estiloDeImagenes }, 'Crear un estilo con imágenes'),
       h('p.tit', 'Paleta fija', h('small', 'La misma frase de color en todos los planos: es lo que más ata el estilo.')),
       muestras(PALETAS.map((x) => [x[0], x[1]]), () => [D.paleta || ''], (v) => { D.paleta = v; save(); }, (v) => ({ style: { background: PALETA_CSS[v] || '' } })),
       h('div.row', h('span', 'Luz fija', h('small', 'La misma luz en todos los planos.')), sel(LUCES.map((x) => [x[0], x[1]]), D.luz || '', (v) => { D.luz = v; })),
@@ -2779,12 +2823,15 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       resumen: D.shots.length ? D.shots.slice(0, 14).map((s, i) => `Shot ${i + 1}: ${String(s.image || '').slice(0, 140)}${s.say ? ` — says: ${s.say}` : ''}`).join('\n') : 'No shots yet.',
       campos: { nombre: { valor: D.nombre || '' }, idea: { valor: D.idea }, notas: { valor: D.director || '', tipo: 'director notes: shots, camera, rhythm, what must happen; free text' }, estilo: { valor: D.look, opciones: LOOKS },
         formato: { valor: D.ratio, opciones: ['16:9', '9:16', '1:1'] }, tipo: { valor: D.kind, opciones: KINDS.map((k) => k.id) },
+        duracion: { valor: D.span === 'custom' ? D.custom : D.span, tipo: 'length in seconds, a number from 10 to 180' }, personajes: { valor: D.chars.map((c) => ({ name: c.name, look: c.look })), tipo: 'JSON array of {"name":"short name","look":"ENGLISH: adult, gender, age, hair, face, build, clothes with colors"}; only add new ones' },
         transicion: { valor: D.trans || 'corte', opciones: TRANS.map((x) => x[0] || 'corte') }, color: { valor: D.color || 'ninguno', opciones: COLORES.map((x) => x[0] || 'ninguno') }, efecto: { valor: D.fx || 'ninguno', opciones: FX.map((x) => x[0] || 'ninguno') }, paleta: { valor: D.paleta || 'libre', opciones: PALETAS.map((x) => x[0] || 'libre') } },
       aplica(k) {
         if (busy || running > 0 || piloting) return toast('Hay un rodaje en marcha: espera a que termine.');
         if (k.nombre != null) D.nombre = String(k.nombre).slice(0, 60);
         if (k.idea != null) D.idea = String(k.idea).slice(0, 1500);
         if (k.notas != null) D.director = String(k.notas).slice(0, 3000);
+        const seg = Number(k.duracion); if (seg >= 5 && seg <= 600) { D.span = 'custom'; D.custom = Math.round(Math.max(10, Math.min(180, seg))); }
+        if (Array.isArray(k.personajes)) for (const c of k.personajes.slice(0, 4)) { const n = String(c?.name || '').trim().slice(0, 30); const l = String(c?.look || '').trim().slice(0, 400); if (n && l && !D.chars.some((x) => x.name.toLowerCase() === n.toLowerCase()) && D.chars.length < 4) D.chars.push({ name: n, look: /\badult\b/i.test(l) ? l : 'adult, ' + l }); }
         if (k.estilo != null && LOOKS.includes(k.estilo)) { D.look = k.estilo; D.auto = { ...(D.auto || {}), look: false }; }
         if (k.formato != null && ['16:9', '9:16', '1:1'].includes(k.formato)) D.ratio = k.formato;
         const pon = (lista, v, vacio, campo) => { const x = v === vacio ? '' : v; if (v != null && lista.some((y) => y[0] === x)) D[campo] = x; };
