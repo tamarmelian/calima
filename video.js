@@ -1025,14 +1025,14 @@ export function initVideo(ctx) {
     return Object.values(f).every(Boolean) ? f : null;
   };
   /** Plantilla de plano con personajes de referencia: la imagen fija la pinta Qwen Edit copiando cara y ropa, y luego se anima igual. */
-  function plantillaRef(canta) {
+  function plantillaRef(canta, cont) {
     const q = qwenFiles();
     const cantaLtx = canta && labiosLtx();
     const anim = canta ? (cantaLtx ? ltxFiles() : s2vFiles()) : wanFiles();
-    if (!q || !anim || (!D.chars.some((c) => c.ref) && D.autoRef === false)) return null;
+    if (!q || !anim || (!cont && !D.chars.some((c) => c.ref) && D.autoRef === false)) return null;
     const [w, hh] = SIZES[D.ratio] || SIZES['16:9'];
     const [qw, qh] = { '16:9': [1248, 704], '9:16': [704, 1248], '1:1': [928, 928] }[D.ratio] || [1248, 704];
-    const guia = 'Create a new picture of the same person shown in the reference image, with exactly the same face, hair, body and clothes. If there are two reference images, each one is a different person and both keep their own identity. New scene: CALIMA_IMG. CALIMA_LOOK';
+    const guia = cont ? 'The first image is the last frame of the previous shot of this film. Create the NEXT shot of the same film: keep exactly the same visual style, colour palette, lighting and place, and the same people with the same faces, hair and clothes. If there is a second image, it is the reference of the main character: keep that identity. Do not repeat the framing of the first image. New shot: CALIMA_IMG. CALIMA_LOOK' : 'Create a new picture of the same person shown in the reference image, with exactly the same face, hair, body and clothes. If there are two reference images, each one is a different person and both keep their own identity. New scene: CALIMA_IMG. CALIMA_LOOK';
     const g = {
       q_un: { class_type: 'UNETLoader', inputs: { unet_name: q.unet, weight_dtype: 'default' } },
       q_lo: { class_type: 'LoraLoaderModelOnly', inputs: { model: ['q_un', 0], lora_name: q.lora, strength_model: 1 } },
@@ -1466,10 +1466,11 @@ Use one to three characters. All characters are adults.`;
       op: 'director', motor_voz: labiosLtx() ? 'LTX-2.5 (canta)' : '', plano_ing: conLtx() && D.hojaRef !== false && lora(/ic-lora-ingredients/i) ? ltxIngGraph({ files: ltxFiles(), lora: lora(/ic-lora-ingredients/i), ratio: D.ratio }) : null, ckpt_estilo: { anime: pick(caps.ckpts, /noob/i) || pick(caps.ckpts, /illustrious/i) || undefined }, pid: D.id, ver: D.ver, audio: D.song ? audioName() : null, start: D.start, duration: duration(),
       idea: D.idea, notes: [D.director, gustosTexto()].filter(Boolean).join('\n'), kind: D.auto.kind ? '' : D.kind, look: D.auto.look ? '' : D.look, lyrics: D.lyrics, segs: D.segs || [],
       chars: D.chars.filter((c) => c.look.trim()).map((c) => ({ name: c.name, look: c.look, ...(c.ficha?.kind ? { ser: c.ficha.kind } : {}), ...(c.ref && c.refUp ? { ref: c.ref } : {}) })), has_ref: D.chars.some((c) => c.upload),
+      plano_cont: D.cont && !esCanvas() ? (conLtx() ? aLtx(plantillaRef(false, true)) : plantillaRef(false, true)) : null, continuidad: !!D.cont, candidatos: D.cand ? 2 : 0,
       plano_ref: conLtx() ? aLtx(plantillaRef(false)) : plantillaRef(false), plano_voz_ref: D.song && D.lips !== 'no' ? plantillaRef(true) : null,
       plano_baile: D.song && D.dance !== 'no' ? plantillaBaile(false) : null, plano_baile_ref: D.song && D.dance !== 'no' ? plantillaBaile(true) : null, fade: D.fade ? 0.6 : 0,
       kinds: KINDS, looks: looksFijos(), llm: llmGraph({ llm: llmName(), prompt: 'x', maxLength: 1200, seed: 1 }), plano: conLtx() ? aLtx(t.workflow) : t.workflow, motor: conLtx() ? 'LTX-2.5' : 'Wan 2.2',
-      plano_voz: D.song && D.lips !== 'no' ? plantillaVoz() : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), planos: vocab(PLANOS), camaras: vocab(CAMARAS), places: (D.places || []).filter((x) => x.look.trim() && x.id.trim()), props: (D.props || []).filter((x) => x.look.trim() && x.id.trim()), palette: D.palette || '', ...montaje(), shot: SHOT, revisar: !!D.rev, compas: !!D.beatOn && !!D.song, plano_mov: D.song && D.dance !== 'no' ? plantillaMov(false) : null, plano_mov_ref: D.song && D.dance !== 'no' ? plantillaMov(true) : null, supervisar: D.sup !== false, voces: D.voz !== false, auto_ref: D.autoRef !== false && !!qwenFiles(), habla: !!D.habla,
+      plano_voz: D.song && D.lips !== 'no' ? plantillaVoz() : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), planos: vocab(PLANOS), camaras: vocab(CAMARAS), places: (D.places || []).filter((x) => x.look.trim() && x.id.trim()), props: (D.props || []).filter((x) => x.look.trim() && x.id.trim()), palette: (PALETAS.find((x) => x[0] === (D.paleta || '')) || [])[2] || D.palette || '', ...montaje(), shot: SHOT, revisar: !!D.rev, compas: !!D.beatOn && !!D.song, plano_mov: D.song && D.dance !== 'no' ? plantillaMov(false) : null, plano_mov_ref: D.song && D.dance !== 'no' ? plantillaMov(true) : null, supervisar: D.sup !== false, voces: D.voz !== false, auto_ref: D.autoRef !== false && !!qwenFiles(), habla: !!D.habla,
     };
   }
 
@@ -2622,6 +2623,8 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       }, (v) => ({ text: FX_ICO[v] || '🎬' })),
       h('button.row', { disabled: working, onclick: () => { D.iguala = D.iguala === false; save(); paint(); } }, h('span', 'Igualar el color entre planos', h('small', 'Al montar mide la luz, el tinte y la saturación de cada plano y los acerca entre sí, para que el vídeo no salte de color de un plano a otro.')), h('em', D.iguala !== false ? 'Sí' : 'No')),
       D.song ? h('button.row', { disabled: working, onclick: () => { D.beatOn = !D.beatOn; save(); paint(); } }, h('span', 'Cortes al compás', h('small', D.beat ? `${D.beat.bpm} BPM: cada plano dura ${D.beat.golpes} golpes (${D.beat.shot.toFixed(2)} s) y cambia justo en el golpe.` : 'Detecta el tempo de la canción y hace que cada cambio de plano caiga en un golpe. Los planos salen algo más cortos.')), h('em', D.beatOn ? 'Sí' : 'No')) : null,
+      qwenFiles() ? h('button.row', { disabled: working, onclick: () => { D.cont = !D.cont; save(); paint(); } }, h('span', 'Encadenar los planos', h('small', 'Cuando dos planos seguidos pasan en el mismo sitio, el segundo nace del último fotograma del primero: misma luz, mismo color y misma gente. Es lo que más cose el vídeo. Suma unos segundos por plano.')), h('em', D.cont ? 'Sí' : 'No')) : null,
+      h('button.row', { disabled: working, onclick: () => { D.cand = !D.cand; save(); paint(); } }, h('span', 'Dos tomas por plano', h('small', 'De cada plano se sacan dos imágenes y la IA, que también ve, elige la buena antes de animarla. Menos planos raros; suma alrededor de un minuto por plano.')), h('em', D.cand ? 'Sí' : 'No')),
       h('button.row', { disabled: working, onclick: () => { D.sup = D.sup === false; save(); paint(); } }, h('span', 'Supervisor de calidad', h('small', 'Al acabar los planos, la IA mira un fotograma de cada uno junto a tu referencia: si no eres tú, no se parece a lo pedido o sale deforme, lo repite una vez. Añade unos minutos.')), h('em', D.sup !== false ? 'Sí' : 'No')),
       h('button.row', { disabled: working, onclick: () => { D.rev = !D.rev; save(); paint(); } }, h('span', 'Revisar los planos antes de montar', h('small', 'Se para con todos los planos hechos y te enseña una hoja con un fotograma de cada uno: repites los que fallen y montas tú.')), h('em', D.rev ? 'Sí' : 'No')),
       h('div.row', h('span', 'Letra en pantalla', h('small', 'Lyric video: cada frase aparece cuando se canta')), sel([['', 'No'], ['abajo', 'Abajo'], ['centro', 'En el centro'], ['arriba', 'Arriba']], D.lyr || '', (v) => { D.lyr = v; })),
