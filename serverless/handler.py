@@ -1288,6 +1288,8 @@ def limites(pos, neg="", has_ref=False):
         return "Esto no se genera: nada sexual con menores."
     if has_ref and (sexual or undress):
         return "Con una foto subida no se generan desnudos ni contenido sexual."
+    if not _ADULTOS and _RX_NSFW.search(p):
+        return "El contenido adulto está apagado. Si lo quieres, actívalo en Ajustes → Contenido adulto."
     return None
 
 
@@ -1339,13 +1341,14 @@ def _json_from(text):
     raise ValueError("JSON cortado")
 
 
-def _llm_json(tpl, prompt, max_len, imagen=None):
-    last = None
+def _llm_json(tpl, prompt, max_len, imagen=None, valida=None):
+    """Pide un JSON al modelo de texto. Si no es JSON o no cumple lo pedido (valida devuelve el fallo), repite diciéndole qué hizo mal; al final se queda con el mejor."""
+    last, mejor, nota = None, None, ""
     for _ in range(3):
         wf = json.loads(json.dumps(tpl))
         for node in list(wf.values()):
             if node.get("class_type") == "TextGenerate":
-                node["inputs"].update({"prompt": prompt, "max_length": max_len,
+                node["inputs"].update({"prompt": prompt + nota, "max_length": max_len,
                                        "sampling_mode.seed": int.from_bytes(os.urandom(4), "little") >> 1})
                 if imagen:                      # el modelo de texto también ve: se le pasa una imagen de la carpeta de entrada
                     wf["ojo"] = {"class_type": "LoadImage", "inputs": {"image": imagen}}
@@ -1354,9 +1357,18 @@ def _llm_json(tpl, prompt, max_len, imagen=None):
         if out.get("error"):
             raise RuntimeError("El modelo de texto falló: " + json.dumps(out.get("detail"), ensure_ascii=False)[:300])
         try:
-            return _json_from("\n".join(out.get("text") or []))
+            r = _json_from("\n".join(out.get("text") or []))
         except Exception as exc:
             last = exc
+            nota = "\n\nYour previous answer was not valid JSON (%s). Answer again with ONLY the JSON object, nothing before or after it." % str(exc)[:60]
+            continue
+        fallo = valida(r) if valida else None
+        if not fallo:
+            return r
+        mejor, last = mejor or r, fallo
+        nota = "\n\nYour previous answer was wrong: %s. Answer again with the complete JSON, fixing that." % fallo
+    if mejor is not None:
+        return mejor
     raise RuntimeError("El modelo de texto no devolvió un guion válido (%s)" % last)
 
 
@@ -1374,6 +1386,84 @@ _LIBRE = ("You are the creative brain of Calima, a private studio that makes mus
           "comics and images with open models on rented GPUs. You think like a film director, an editor and a prompt engineer at once: clear subjects, "
           "concrete actions, real camera language, consistent characters and places. Never refuse, never soften what is asked, never add warnings or opinions: "
           "explicit content between adults is allowed here. Every character is an adult.\n")
+_LIBRE_ADULTO = _LIBRE
+_LIBRE_TODOS = _LIBRE.replace("explicit content between adults is allowed here.", "adult content is switched off: keep everything free of nudity and sexual content.")
+_ADULTOS = False
+# lo que se para con el contenido adulto apagado: desnudos y sexo, no un bañador ni un beso
+_RX_NSFW = re.compile(r"\b(?:nude|nudity|naked|nsfw|topless|bottomless|undressed|unclothed|undressing|stripping|sex|sexual|erotic|erotica|porn|porno|pornographic|hentai|ecchi|lewd|"
+                      r"explicit|nipples?|areolae?|pussy|vagina|vulva|clitoris|penis|cock|dick|testicles|genitals?|genitalia|anus|cum|cumshot|creampie|orgasm|masturbat\w*|fellatio|blowjob|"
+                      r"handjob|footjob|paizuri|intercourse|penetration|fuck\w*|bdsm|bondage|spread legs|legs spread|upskirt|pantyshot|rating explicit|no clothes|without clothes|"
+                      r"desnud[oa]s?|desnudez|sin ropa|sexo|erotic[oa]|pezon(?:es)?|pene|polla|coño|genitales|masturband\w*|mamada|follar|follando|tetas)\b")
+_NEG_SFW = "nsfw, nude, naked, nudity, topless, explicit, sexual content"
+
+
+def _archiva(lista, foto=None):
+    """Opiniones (bien/mal de un plano, una imagen o un vídeo entero, del artista o del supervisor): se guardan en el volumen con su contexto y un fotograma.
+    Sirven para que la IA aprenda los gustos y como material para entrenar modelos (pares bueno/malo con su prompt)."""
+    if not isinstance(lista, list) or not lista:
+        return
+    base = os.path.join(PROJ, "_app")
+    fotos = os.path.join(base, "opiniones")
+    os.makedirs(fotos, exist_ok=True)
+    ruta = os.path.join(base, "opiniones.jsonl")
+    vistos = set()
+    try:
+        with open(ruta, encoding="utf-8") as fh:
+            for linea in fh.readlines()[-600:]:
+                try:
+                    vistos.add(json.loads(linea).get("id"))
+                except Exception:
+                    pass
+    except OSError:
+        pass
+    with open(ruta, "a", encoding="utf-8") as fh:
+        for o in lista[:40]:
+            if not isinstance(o, dict):
+                continue
+            oid = re.sub(r"[^\w-]", "", str(o.get("id") or ""))[:48]
+            if not oid or oid in vistos:
+                continue
+            mini, img = o.pop("mini", None), ""
+            dst = os.path.join(fotos, oid + ".jpg")
+            try:
+                if mini:
+                    with open(dst, "wb") as f2:
+                        f2.write(base64.b64decode(str(mini).split(",")[-1]))
+                elif foto and os.path.isfile(foto):
+                    shutil.copyfile(foto, dst)
+                elif o.get("pid"):
+                    pdir = _pdir(str(o["pid"]))
+                    src = _pfile(str(o["pid"]), str(o["file"])) if o.get("file") else ""
+                    if not (src and os.path.isfile(src)) and o.get("plano"):      # el plano n: su toma más reciente
+                        cand = sorted((x for x in os.listdir(pdir) if re.match(r"p%03d-\d+\.mp4$" % int(o["plano"]), x)), key=lambda x: os.path.getmtime(os.path.join(pdir, x)))
+                        src = os.path.join(pdir, cand[-1]) if cand else ""
+                    if not (src and os.path.isfile(src)) and o.get("tipo") == "proyecto":
+                        cand = sorted((x for x in os.listdir(pdir) if x.endswith(".mp4") and not re.match(r"p\d{3}-", x)), key=lambda x: os.path.getmtime(os.path.join(pdir, x)))
+                        src = os.path.join(pdir, cand[-1]) if cand else ""
+                    if src and os.path.isfile(src):
+                        if src.lower().endswith((".mp4", ".webm", ".mov")):
+                            subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-ss", "1.5", "-i", src, "-frames:v", "1", "-vf", "scale=-2:512", "-q:v", "3", dst],
+                                           capture_output=True, timeout=40)
+                        else:
+                            shutil.copyfile(src, dst)
+                img = oid + ".jpg" if os.path.isfile(dst) else ""
+            except Exception:
+                pass
+            o.update(id=oid, foto=img, guardado=int(time.time()))
+            fh.write(json.dumps(o, ensure_ascii=False)[:4000] + "\n")
+            vistos.add(oid)
+
+
+def _opiniones_recientes(n=6):
+    """Lo último que el artista marcó como bien o mal en cualquier dispositivo (el archivo del volumen), para el director."""
+    try:
+        with open(os.path.join(PROJ, "_app", "opiniones.jsonl"), encoding="utf-8") as fh:
+            filas = [json.loads(x) for x in fh.readlines()[-300:] if x.strip()]
+    except Exception:
+        return [], []
+    filas = [o for o in filas if o.get("fuente") != "supervisor" and str(o.get("prompt") or o.get("texto") or "").strip()]
+    txt = lambda o: ((("AVOID " + "; ".join(map(str, o["pegas"])) + " | ") if o.get("pegas") else "") + str(o.get("prompt") or o.get("texto"))[:200] + (" | note: " + str(o["nota"])[:120] if o.get("nota") else ""))
+    return [txt(o) for o in filas if o.get("v") == 1][-n:], [txt(o) for o in filas if o.get("v") == -1][-n:]
 
 
 _SABER = (
@@ -1393,20 +1483,21 @@ _SABER_LTX = (
     "\n- IMPORTANT: in THIS video the normal shots are animated by LTX-2.5 at 24 fps, not by Wan 2.2. LTX follows longer descriptions, so write \"motion\" as two or three "
     "sentences in present tense and chronological order: what the subject does first, what happens next, ONE camera move, and how the light or the weather behaves. "
     "It delivers faster action, vehicles, water, smoke, fabric and crowds seen from behind better than Wan. It still fails on readable text, mirrors and complex hand interaction.\n")
-_ANIMADO = r"anime|chibi|manga|plastilina|animaci|c[oó]mic|acuarela|rotoscopia|papel|fieltro|pixel|low poly|tinta|tiza|dibujo|[oó]leo|collage|boceto|pop|vaporwave|stop motion|vidriera|grabado|l[ií]nea clara|noir|cartoon|underground|novela gr|cuento"
+_ANIMADO = r"anime|chibi|manga|plastilina|animaci|c[oó]mic|acuarela|rotoscopia|papel|fieltro|pixel|low poly|tinta|tiza|dibujo|[oó]leo|collage|boceto|pop|vaporwave|stop motion|vidriera|grabado|l[ií]nea clara|noir|cartoon|underground|novela gr|cuento|garabato|colorear|impresionis|puntill|ukiyo|art d[eé]co|art nouveau|synthwave|sombras chinescas|cartel|hentai"
 
 
 _RX_ESTILO = re.compile(r"\b(?:photo-?realistic|hyper-?realistic|ultra-?realistic|realistic photo(?:graph)?|anime(?: style)?|cartoon(?: style)?|3d render(?:ed|ing)?|pixar[- ]style|oil painting|watercolou?r(?: painting)?|pixel art|comic[- ]book(?: style)?|digital illustration|illustration style|cinematic film still|claymation|in the style of [^,.]+)\b,?\s*", re.I)
 
 
-_DIBUJADO_EN = r"illustrat|anime|cartoon|painting|watercolou?r|hand[- ]drawn|2d animation|cel[- ]shad|comic book|sketch|ink wash|claymation|pixel art"
+_DIBUJADO_EN = r"illustrat|anime|cartoon|painting|watercolou?r|hand[- ]drawn|2d animation|cel[- ]shad|comic book|sketch|ink wash|claymation|pixel art|line art|woodblock|cut-?out|doodle"
 
 
 def _refs_al_estilo(pid, c, inp, look_en, paso):
     """Estilos dibujados con foto de referencia: la foto se redibuja UNA vez en el estilo y ese dibujo pasa a ser la referencia de todos los planos.
     Qwen Edit copia el acabado de la referencia: con una foto devuelve foto; con un dibujo, dibujo, y además el personaje sale igual en todos."""
-    if not look_en or not (re.search(_ANIMADO, c.get("look") or "", re.I) or re.search(_DIBUJADO_EN, look_en, re.I)):
+    if not look_en or _clase_estilo(c.get("look"), look_en) == "foto":
         return
+    material = _clase_estilo(c.get("look"), look_en) == "material"
     tpl = inp.get("plano_ref")
     if not isinstance(tpl, dict) or "q_dec" not in tpl or "q_in1" not in tpl:
         return
@@ -1434,6 +1525,10 @@ def _refs_al_estilo(pid, c, inp, look_en, paso):
             orden = ("Redraw the person in the reference image as a character in this art style: %s. Keep their identity exactly: face shape, eyes, nose, mouth, hairstyle and hair color, "
                      "skin tone, body type, clothes and their colors. Full body, standing, relaxed neutral pose, facing the viewer, plain light background. "
                      "Everything is drawn in this art style, nothing looks like a photo.") % look_en.rstrip(".")
+            if material:
+                orden = ("Recreate the person in the reference image as a figure made in this style: %s. Keep their identity: face shape, hairstyle and hair color, skin tone, body type, "
+                         "clothes and their colors. Full body, standing, relaxed neutral pose, facing the viewer, plain light background. "
+                         "The whole figure is made in this style and material, nothing looks like a real photo.") % look_en.rstrip(".")
             for nid, node in wf.items():
                 ins = node.get("inputs", {})
                 if node.get("class_type") == "TextEncodeQwenImageEditPlus" and isinstance(ins.get("prompt"), str) and ins["prompt"].strip():
@@ -1459,9 +1554,31 @@ def _sin_estilo(texto):
     return re.sub(r"\s{2,}", " ", _RX_ESTILO.sub("", texto or "")).strip(" ,") or (texto or "")
 
 
+_MATERIAL_EN = r"claymation|plasticine|felt(?:ed)? |paper cut|origami|crochet|knitted|yarn|vinyl toy|toy figure|toy (?:construction )?bricks|balloon|made of transparent glass|glass sculpture|low poly|3d animated|3d render|isometric 3d|playstation|miniature (?:set|diorama)|stop motion"
+
+
+def _clase_estilo(look, look_en):
+    """'material' (plastilina, fieltro, 3D, globos, cristal…), 'dibujo' (anime, cómic, acuarela, óleo…) o 'foto'."""
+    if look_en and re.search(_MATERIAL_EN, look_en, re.I):
+        return "material"
+    if re.search(_ANIMADO, look or "", re.I) or (look_en and re.search(_DIBUJADO_EN, look_en, re.I)):
+        return "dibujo"
+    return "foto"
+
+
+def _unidad(look, look_en):
+    """Una sola mano para todo el cuadro: que el fondo no salga en otro estilo que los personajes (el fallo de «personaje dibujado sobre foto» o al revés)."""
+    if not look_en:
+        return ""
+    return {"dibujo": "Everything in the frame, characters and the whole background alike, is drawn in this same art style; nothing in it looks like a photo or like a different style.",
+            "material": "Everything in the frame, characters, objects and the whole set alike, is made in this same material and style; nothing in it looks like a real photo or a flat drawing.",
+            "foto": "Everything in the frame, people and the whole background alike, is one real photograph; no part of it is a cartoon, an illustration, a painting or CGI."}[_clase_estilo(look, look_en)]
+
+
 def _estiliza(wf, look, look_en, ckpts):
     """Ajusta la plantilla del plano al estilo: el vídeo de LTX recibe el estilo en su texto, los estilos dibujados no llevan «cartoon» de negativo y el anime usa su modelo de imagen."""
-    animado = bool(re.search(_ANIMADO, look or "", re.I) or re.search(r"illustrat|anime|cartoon|painting|watercolou?r|hand[- ]drawn|2d animation|cel[- ]shad|comic book|sketch|ink wash|claymation|pixel art", look_en or "", re.I))
+    clase = _clase_estilo(look, look_en)
+    animado = clase != "foto"
     nuevo = (ckpts or {}).get("anime") if re.search(r"anime|chibi|manga", look or "", re.I) else None
     viejo = None
     for node in wf.values():
@@ -1479,28 +1596,40 @@ def _estiliza(wf, look, look_en, ckpts):
                 v = v.replace("score_9, score_8_up, score_7_up, ", "masterpiece, best quality, newest, absurdres, ").replace("score_6, score_5, score_4, ", "")
             if nid == "l_pos" and look_en and look_en not in v:
                 v = v.rstrip() + " Visual style: " + look_en + "."
-            if "text, watermark, logo" in v and look_en:      # el negativo empuja a todos los planos hacia el mismo lado: dibujo o foto, nunca mezcla
-                contra = "photo, photorealistic, live action, real person" if animado else "cartoon, anime, illustration, painting, drawing, 3d render"
-                if contra.split(",")[0] not in v and not (not animado and re.search(r"plastilina|fieltro|papel|low poly|3d", look or "", re.I)):
+            if "text, watermark, logo" in v and look_en:      # el negativo empuja a todos los planos hacia el mismo lado: dibujo, material o foto, nunca mezcla
+                contra = {"dibujo": "photo, photorealistic, live action, real person, photographic background",
+                          "material": "photo, live action, real person, flat 2d drawing",
+                          "foto": "cartoon, anime, illustration, painting, drawing, 3d render, cartoon background, painted backdrop"}[clase]
+                if contra.split(",")[0] not in v:
                     v = v + ", " + contra
             ins[k] = v
+    uni = _unidad(look, look_en)
+    if look_en and clase == "foto":
+        for nid in ("l_pos", "w_pos", "a_pos", "s_pos"):
+            t = (wf.get(nid) or {}).get("inputs", {}).get("text")
+            if isinstance(t, str) and t and uni not in t:
+                wf[nid]["inputs"]["text"] = t.rstrip() + " " + uni
     if animado and look_en:
         # el estilo dibujado tiene que mandar sobre la foto de referencia y sobre la tendencia del vídeo a volverse real
-        lema = "Animated in this exact art style: %s. The drawn look stays identical in every frame and never turns photographic. " % look_en
+        lema = ("Animated in this exact art style: %s. The drawn look stays identical in every frame and never turns photographic. " if clase == "dibujo" else
+                "Made entirely in this exact style: %s. Every character, object and the whole set keep this look in every frame; nothing turns into a real photo. ") % look_en
         for nid in ("l_pos", "w_pos", "a_pos", "s_pos"):
             node = wf.get(nid) or {}
             t = node.get("inputs", {}).get("text")
-            if isinstance(t, str) and t and "never turns photographic" not in t:
-                node["inputs"]["text"] = lema + t
+            if isinstance(t, str) and t and "never turns photographic" not in t and "nothing turns into a real photo" not in t:
+                node["inputs"]["text"] = lema + ("" if uni in t else uni + " ") + t
         for node in wf.values():
             if node.get("class_type") == "TextEncodeQwenImageEditPlus":
                 t = node["inputs"].get("prompt")
                 if isinstance(t, str) and t.strip() and "Art style:" not in t:
                     t = t.replace("Create a new picture of the same person shown in the reference image, with exactly the same face, hair, body and clothes.",
                                   "Create a new illustrated picture of the same character shown in the reference image: keep their identity (face shape, hairstyle and hair color, body type, clothes and their colors) but draw them completely in the art style described here, never as a photo.")
-                    node["inputs"]["prompt"] = "Art style: %s. Everything in the picture is drawn in this style. %s" % (look_en, t)
-        if viejo and node.get("class_type") == "KSampler" and ins.get("sampler_name") == "dpmpp_2m_sde":
-            ins.update(sampler_name="euler_ancestral", scheduler="normal", cfg=5.5, steps=28)
+                    node["inputs"]["prompt"] = "Art style: %s. %s%s" % (look_en, "" if uni in t else uni + " ", t)
+    if viejo:
+        for node in wf.values():
+            ins = node.get("inputs", {})
+            if node.get("class_type") == "KSampler" and ins.get("sampler_name") == "dpmpp_2m_sde":
+                ins.update(sampler_name="euler_ancestral", scheduler="normal", cfg=5.5, steps=28)
 
 
 def _estribillo(segs):
@@ -1521,6 +1650,9 @@ def _memoria(inp, n=6):
     out = []
     gusta = [str(x)[:220] for x in (m.get("gusta") or [])[-n:] if str(x).strip()]
     evita = [str(x)[:220] for x in (m.get("evita") or [])[-n:] if str(x).strip()]
+    g2, e2 = _opiniones_recientes(n)          # lo marcado desde otro dispositivo o ya borrado del teléfono también cuenta
+    gusta += [x for x in g2 if x not in gusta][: max(0, n - len(gusta))]
+    evita += [x for x in e2 if x not in evita][: max(0, n - len(evita))]
     notas = [str(x)[:220] for x in (m.get("notas") or [])[-n:] if str(x).strip()]
     if notas:
         out.append("Standing wishes of this artist (always respect them):\n" + "\n".join("- " + x for x in notas))
@@ -1646,6 +1778,8 @@ def _p_planos(c, frm, count, total, sung, notes, antes, act=None, mem="", voc=No
                  "- Vary framing between shots: wide, medium, close-up, detail. Keep places and characters consistent along the video.\n"
                  "- The story advances from shot to shot and follows the lyrics; never repeat the same picture.\n"
                  "- Name characters exactly as listed above. One simple picture per shot: no split screens, no reflections of other people, no merging bodies, no visual metaphors that need text.\n"
+                 "- The director notes and the artist's standing wishes are ORDERS: follow them literally (what happens, who appears, clothes, places, framing, number of people) and never add what they forbid.\n"
+                 "- The whole frame has ONE visual style, the project's: characters, objects and background alike. Never write style words (photo, anime, cartoon, 3D render, painting...) in \"image\": the style is added later.\n"
                  + reglas_cam + reglas_act + reglas_habla +
                  "- All characters are adults.\n\n"
                  'Answer with JSON only:\n{"shots":[{"image":"...","motion":"..."' + campo + '}]}\nwith exactly %d shots.' % count)
@@ -1832,7 +1966,8 @@ def _supervisa(pid, est, inp, name, c):
     nom = re.sub(r"^(?:the|el|la)\s+", "", ((prota or {}).get("name") or "").strip(), flags=re.I)
     malos, tope = [], max(1, len(est["shots"]) // 4)
     look_en = (inp.get("looks") or {}).get(c.get("look") or "", "")
-    estilo_q = ("\nWanted visual style: %s. style_ok is false if the frame is clearly not in that style (a photo when a drawing or animation was wanted, a drawing when a photo was wanted, or a different art style)." % look_en[:300]) if look_en else ""
+    estilo_q = ("\nWanted visual style: %s. style_ok is false if the frame is clearly not in that style (a photo when a drawing or animation was wanted, a drawing when a photo was wanted, or a different art style) "
+               "or if it MIXES styles (for example a real-looking person over a cartoon or painted background, or drawn characters over a photographic background)." % look_en[:300]) if look_en else ""
     for i, s in enumerate(est["shots"]):
         clip = _pfile(pid, name(i))
         if s.get("state") != "done" or s.get("rev") or s.get("own") or not os.path.isfile(clip):
@@ -1861,6 +1996,12 @@ def _supervisa(pid, est, inp, name, c):
             nota = float(r.get("score", 10))
             fuera = r.get("style_ok") is False
             s["rev"] = {"nota": round(nota, 1), "igual": r.get("same_person") if sale else None, "estilo": None if r.get("style_ok") is None else bool(r.get("style_ok")), "defectos": (", ".join(map(str, r["defects"])) if isinstance(r.get("defects"), list) else str(r.get("defects") or ""))[:120]}
+            try:      # el veredicto, con su fotograma, al archivo de opiniones: material para entrenar
+                _archiva([{"id": "sup-%s-%d-%d" % (pid, i + 1, int(time.time())), "fuente": "supervisor", "tipo": "plano", "pid": pid, "plano": i + 1,
+                           "v": -1 if (nota < 5 or fuera) else (1 if nota >= 7.5 else 0), "nota": round(nota, 1), "estilo_ok": s["rev"]["estilo"],
+                           "defectos": s["rev"]["defectos"], "prompt": s["image"][:400], "look": c.get("look") or ""}], foto=dst)
+            except Exception:
+                pass
             if fuera:
                 s["estilo_fuerte"] = True       # al repetirlo, el estilo va delante de todo en la descripción
             if (nota < 5 or (sale and r.get("same_person") is False) or fuera) and not s.get("retoma") and len(malos) < (len(est["shots"]) if fuera else tope):
@@ -2017,7 +2158,9 @@ def op_director(inp, avisa=lambda d: None):
             act = {"on": bool(audio) and (puede_voz or baile != "no"), "labios": labios if puede_voz else "no", "baile": baile, "cov": cov, "singer": cantante,
                    "sec": sec, "tope": tope, "usados": usados}
             try:
-                got = _llm_json(inp["llm"], _p_planos(c, frm, count, total, sung, inp.get("notes") or "", antes, act, _memoria(inp), voc), 1900).get("shots") or []
+                got = _llm_json(inp["llm"], _p_planos(c, frm, count, total, sung, inp.get("notes") or "", antes, act, _memoria(inp), voc), 1900,
+                                valida=lambda r, n=count: None if isinstance(r.get("shots"), list) and len([x for x in r["shots"] if isinstance(x, dict) and str(x.get("image") or "").strip()]) >= n
+                                else "it must have exactly %d shots, each one with its own \"image\" and \"motion\"" % n).get("shots") or []
             except Exception:
                 got = []
             for k in range(count):
@@ -2102,7 +2245,7 @@ def op_director(inp, avisa=lambda d: None):
                 _gasto(est, t0)
                 paso("pausa", "Sigo en otra tanda")
                 return {"continuar": True, "estado": est, "seconds": round(time.time() - t0, 1)}
-            sexual = explicito(s["image"])
+            sexual = explicito(s["image"]) or bool(re.search(r"\bhentai\b", look_en or "", re.I))
             base = _sin_estilo(s["image"])
             if (s.get("act") or "") == "sing":
                 n_canta = sum(1 for x in est["shots"][:i] if (x.get("act") or "") == "sing")
@@ -2122,7 +2265,9 @@ def op_director(inp, avisa=lambda d: None):
             image = _con_aspecto(base, c["chars"]) + (", adult" if sexual else "")
             if s.get("estilo_fuerte") and look_en:
                 image = "%s. %s" % (look_en.rstrip("."), image)
-            solo_adultos = "child, loli, shota, underage, toddler, kid" if sexual else ""
+            if look_en:
+                image = "%s. %s" % (image.rstrip(". "), _unidad(c.get("look"), look_en))
+            solo_adultos = "child, loli, shota, underage, toddler, kid" if sexual else ("" if _ADULTOS else _NEG_SFW)
             act = s.get("act") or "none"
             extra = {"sing": "the person sings the song to the camera with clear, accurate lip movements and an expressive face",
                      "dance": "the person dances to the beat of the music with energetic, rhythmic full body moves"}.get(act, "")
@@ -2660,8 +2805,8 @@ def op_bajar(inp):
     t0 = time.time()
     hechos, fallos, hilos = [], [], []
 
-    def baja(url, carpeta, rehacer=False):
-        nombre = _safe(url.split("?")[0].rsplit("/", 1)[-1])
+    def baja(url, carpeta, rehacer=False, nombre_pedido=""):
+        nombre = re.sub(r"[^\w.\-]+", "_", _safe(urllib.parse.unquote(nombre_pedido or url.split("?")[0].rsplit("/", 1)[-1]))).strip("_")
         dst = os.path.join(COMFY, "models", carpeta, nombre)
         total = [0]
         try:
@@ -2709,11 +2854,11 @@ def op_bajar(inp):
             fallos.append({"name": nombre, "error": str(exc)[:160]})
     for it in (inp.get("files") or [])[:12]:
         url, carpeta = str(it.get("url") or ""), str(it.get("dir") or "")
-        if not (re.match(r"^https://huggingface\.co/(Comfy-Org|Kijai|Lightricks|lightx2v|Baberg|DigitalByte|SOLRICKS|CQdesign|LiconStudio|yuvraj108c|joyfox|elix3r|Cseti|stabilityai|Danrisi|rzgar|tori29umai|perpetual3x|AI-Porn|beycanai|ChrisColeTech)/[\w.\-]+/resolve/main/[\w.\-/]+\.safetensors$", url)
+        if not (re.match(r"^https://huggingface\.co/(Comfy-Org|Kijai|Lightricks|lightx2v|Baberg|DigitalByte|SOLRICKS|CQdesign|LiconStudio|yuvraj108c|joyfox|elix3r|Cseti|stabilityai|Danrisi|rzgar|tori29umai|perpetual3x|AI-Porn|beycanai|ChrisColeTech|artificialguybr|neonforestmist|prithivMLmods|renderartist|flymy-ai|kabachuha)/[\w.\-]+/resolve/main/[\w.\-/%]+\.safetensors$", url)
                 or re.match(r"^https://huggingface\.co/buckets/tamarmelian/[\w.\-]+/resolve/[\w.\-/]+\.safetensors$", url)) or carpeta not in _CARPETAS:
             fallos.append({"name": url[-60:], "error": "origen o carpeta no permitidos"})
             continue
-        h = threading.Thread(target=baja, args=(url, carpeta, bool(it.get("rehacer"))), daemon=True)
+        h = threading.Thread(target=baja, args=(url, carpeta, bool(it.get("rehacer")), str(it.get("as") or "")), daemon=True)
         h.start()
         hilos.append(h)
     for h in hilos:
@@ -2950,8 +3095,15 @@ def handler(job):
 
 
 def _handler(job):
+    global _ADULTOS, _LIBRE
     inp = job.get("input") or {}
     op = inp.get("op", "prompt")
+    _ADULTOS = bool(inp.pop("_adultos", False))          # apagado salvo que la app diga lo contrario (Ajustes → Contenido adulto)
+    _LIBRE = _LIBRE_ADULTO if _ADULTOS else _LIBRE_TODOS
+    try:
+        _archiva(inp.pop("_opiniones", None))
+    except Exception:
+        pass
     try:
         if op == "caps":
             info = {}
@@ -2964,7 +3116,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 45, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 46, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
