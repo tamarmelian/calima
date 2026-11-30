@@ -359,7 +359,7 @@ export function addLtx(g, src, { files, positive, w, hh, seed, prefix }) {
   return g;
 }
 
-/** Plano con referencias directas (LoRA Multi Subject Reference de LTX): las imágenes de los personajes entran en el propio modelo de vídeo, sin pasar por una imagen intermedia. Dos pasadas, y las referencias se vuelven a poner en la segunda para que la cara no se pierda al subir de tamaño. */
+/** Plano con referencias directas (LoRA Multi Subject Reference de LTX): las imágenes de los personajes entran en el propio modelo de vídeo, sin pasar por una imagen intermedia. Dos pasadas: las referencias guían la primera y la segunda solo afina y sube de tamaño. */
 export function ltxMsrGraph({ files, lora, ratio, seed = 1 }) {
   const [w, hh] = ratio === '9:16' ? [576, 1024] : ratio === '1:1' ? [768, 768] : [1024, 576];
   const N = 121; const F = 24;
@@ -386,14 +386,12 @@ export function ltxMsrGraph({ files, lora, ratio, seed = 1 }) {
     m_x1: n('LTXVCropGuides', { positive: ['m_g1', 0], negative: ['m_g1', 1], latent: ['l_sp1', 0] }),
     l_um: n('LatentUpscaleModelLoader', { model_name: 'ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors' }),
     l_up: n('LTXVLatentUpsampler', { samples: ['m_x1', 2], upscale_model: ['l_um', 0], vae: ['l_vv', 0] }),
-    m_g2: guia(['m_x1', 0], ['m_x1', 1], ['l_up', 0]),
-    l_c2: n('LTXVConcatAVLatent', { video_latent: ['m_g2', 2], audio_latent: ['l_sp1', 1] }),
+    l_c2: n('LTXVConcatAVLatent', { video_latent: ['l_up', 0], audio_latent: ['l_sp1', 1] }),      // la segunda pasada solo afina: repetir la guía aquí hace fallar al nodo
     l_n2: n('RandomNoise', { noise_seed: 42 }), l_s2: n('ManualSigmas', { sigmas: '0.85, 0.7250, 0.4219, 0.0' }),
-    l_g2: n('LTXVDualCFGGuider', { model: ['m_lo', 0], positive: ['m_g2', 0], negative: ['m_g2', 1], video_cfg: 1, audio_cfg: 1 }),
+    l_g2: n('LTXVDualCFGGuider', { model: ['m_lo', 0], positive: ['m_x1', 0], negative: ['m_x1', 1], video_cfg: 1, audio_cfg: 1 }),
     l_k2: n('SamplerCustomAdvanced', { noise: ['l_n2', 0], guider: ['l_g2', 0], sampler: ['l_ks', 0], sigmas: ['l_s2', 0], latent_image: ['l_c2', 0] }),
     l_sp2: n('LTXVSeparateAVLatent', { av_latent: ['l_k2', 0] }),
-    m_x2: n('LTXVCropGuides', { positive: ['m_g2', 0], negative: ['m_g2', 1], latent: ['l_sp2', 0] }),
-    l_dec: n('VAEDecodeTiled', { samples: ['m_x2', 2], vae: ['l_vv', 0], tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 16 }),
+    l_dec: n('VAEDecodeTiled', { samples: ['l_sp2', 0], vae: ['l_vv', 0], tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 16 }),
     l_ad: n('LTXVAudioVAEDecode', { samples: ['l_sp2', 1], audio_vae: ['l_va', 0] }),
     l_vid: n('CreateVideo', { images: ['l_dec', 0], audio: ['l_ad', 0], fps: F }),
     l_save: n('SaveVideo', { video: ['l_vid', 0], filename_prefix: 'calima/CALIMA_TAG', format: 'mp4', codec: 'h264' }),
@@ -1596,6 +1594,7 @@ Use one to three characters. All characters are adults.`;
       op: 'director', motor_voz: labiosLtx() ? 'LTX-2.5 (canta)' : '', plano_ing: conLtx() && D.hojaRef !== false && lora(/ic-lora-ingredients/i) ? ltxIngGraph({ files: ltxFiles(), lora: lora(/ic-lora-ingredients/i), ratio: D.ratio }) : null, ckpt_estilo: { anime: pick(caps.ckpts, /noob/i) || pick(caps.ckpts, /illustrious/i) || undefined }, pid: D.id, ver: D.ver, audio: D.song ? audioName() : null, start: D.start, duration: duration(),
       idea: D.idea, notes: [D.director, notasFijas(), gustosTexto()].filter(Boolean).join('\n'), kind: D.auto.kind ? '' : D.kind, look: D.auto.look ? '' : D.look, lyrics: D.lyrics, segs: D.segs || [],
       chars: D.chars.filter((c) => c.look.trim()).map((c) => ({ name: c.name, look: c.look, ...(c.ficha?.kind ? { ser: c.ficha.kind } : {}), ...(c.ref && c.refUp ? { ref: c.ref } : {}) })), has_ref: D.chars.some((c) => c.upload),
+      plano_msr: conLtx() && D.refs === 'msr' && lora(/Licon-MSR/i) && caps.nodes.has('ComfyUILTX25MSRMultiReferenceGuide') ? ltxMsrGraph({ files: ltxFiles(), lora: lora(/Licon-MSR/i), ratio: D.ratio }) : null,
       plano_cont: D.cont && !esCanvas() ? (conLtx() ? aLtx(plantillaRef(false, true)) : plantillaRef(false, true)) : null, continuidad: !!D.cont, candidatos: D.cand ? 2 : 0,
       plano_ref: conLtx() ? aLtx(plantillaRef(false)) : plantillaRef(false), plano_voz_ref: D.song && D.lips !== 'no' ? plantillaRef(true) : null,
       plano_baile: D.song && D.dance !== 'no' ? plantillaBaile(false) : null, plano_baile_ref: D.song && D.dance !== 'no' ? plantillaBaile(true) : null, fade: D.fade ? 0.6 : 0,
@@ -2755,6 +2754,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       }, (v) => ({ text: FX_ICO[v] || '🎬' })),
       h('button.row', { disabled: working, onclick: () => { D.iguala = D.iguala === false; save(); paint(); } }, h('span', 'Igualar el color entre planos', h('small', 'Al montar mide la luz, el tinte y la saturación de cada plano y los acerca entre sí, para que el vídeo no salte de color de un plano a otro.')), h('em', D.iguala !== false ? 'Sí' : 'No')),
       D.song ? h('button.row', { disabled: working, onclick: () => { D.beatOn = !D.beatOn; save(); paint(); } }, h('span', 'Cortes al compás', h('small', D.beat ? `${D.beat.bpm} BPM: cada plano dura ${D.beat.golpes} golpes (${D.beat.shot.toFixed(2)} s) y cambia justo en el golpe.` : 'Detecta el tempo de la canción y hace que cada cambio de plano caiga en un golpe. Los planos salen algo más cortos.')), h('em', D.beatOn ? 'Sí' : 'No')) : null,
+      ltxFiles() && lora(/Licon-MSR/i) && D.chars.some((c) => c.ref) ? h('div.row', h('span', 'Cómo se copia al personaje', h('small', 'Automático: su imagen se redibuja en cada escena y luego se anima. Referencias directas: la imagen entra tal cual en el modelo de vídeo (LoRA Multi Subject Reference), hasta dos personajes. En pruebas.')), sel([['', 'Automático'], ['msr', 'Referencias directas']], D.refs || '', (v) => { D.refs = v; })) : null,
       qwenFiles() ? h('button.row', { disabled: working, onclick: () => { D.cont = !D.cont; save(); paint(); } }, h('span', 'Encadenar los planos', h('small', 'Cuando dos planos seguidos pasan en el mismo sitio, el segundo nace del último fotograma del primero: misma luz, mismo color y misma gente. Es lo que más cose el vídeo. Suma en torno a un minuto por plano.')), h('em', D.cont ? 'Sí' : 'No')) : null,
       h('button.row', { disabled: working, onclick: () => { D.cand = !D.cand; save(); paint(); } }, h('span', 'Dos tomas por plano', h('small', 'De cada plano se sacan dos imágenes y la IA, que también ve, elige la buena antes de animarla. Menos planos raros. Suma en torno a un minuto por plano.')), h('em', D.cand ? 'Sí' : 'No')),
       h('button.row', { disabled: working, onclick: () => { D.sup = D.sup === false; save(); paint(); } }, h('span', 'Supervisor de calidad', h('small', 'Al acabar los planos, la IA mira un fotograma de cada uno junto a tu referencia: si no eres tú, no se parece a lo pedido o sale deforme, lo repite una vez. Añade unos minutos.')), h('em', D.sup !== false ? 'Sí' : 'No')),
