@@ -1292,7 +1292,7 @@ _SABER_LTX = (
     "\n- IMPORTANT: in THIS video the normal shots are animated by LTX-2.5 at 24 fps, not by Wan 2.2. LTX follows longer descriptions, so write \"motion\" as two or three "
     "sentences in present tense and chronological order: what the subject does first, what happens next, ONE camera move, and how the light or the weather behaves. "
     "It delivers faster action, vehicles, water, smoke, fabric and crowds seen from behind better than Wan. It still fails on readable text, mirrors and complex hand interaction.\n")
-_ANIMADO = r"anime|chibi|manga|plastilina|animaci|c[oó]mic|acuarela|rotoscopia|papel|fieltro|pixel|low poly|tinta|tiza|dibujo|[oó]leo|collage|boceto|pop|vaporwave"
+_ANIMADO = r"anime|chibi|manga|plastilina|animaci|c[oó]mic|acuarela|rotoscopia|papel|fieltro|pixel|low poly|tinta|tiza|dibujo|[oó]leo|collage|boceto|pop|vaporwave|l[ií]nea clara|noir|cartoon|underground|novela gr|cuento"
 
 
 _RX_ESTILO = re.compile(r"\b(?:photo-?realistic|hyper-?realistic|ultra-?realistic|realistic photo(?:graph)?|anime(?: style)?|cartoon(?: style)?|3d render(?:ed|ing)?|pixar[- ]style|oil painting|watercolou?r(?: painting)?|pixel art|comic[- ]book(?: style)?|digital illustration|illustration style|cinematic film still|claymation|in the style of [^,.]+)\b,?\s*", re.I)
@@ -2683,7 +2683,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 38, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 39, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
