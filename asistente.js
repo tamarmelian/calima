@@ -4,6 +4,7 @@
 import { h, toast, store } from './core.js';
 import { caps, runJob, explain } from './runpod.js';
 import { llmGraph, parseJson } from './comic.js';
+import { vigiaTexto } from './vigia.js';
 
 // Referencias por género: qué se le puede coger a cada una (ritmo, estructura, imagen), nunca la trama.
 export const INSPIRA = {
@@ -44,7 +45,7 @@ export function initAsistente({ sheet, pantalla }) {
     return (out.text || []).join('\n');
   }
   const describe = (p) => `Screen: ${p.nombre}.\nWhat is there now:\n${p.resumen || '(empty)'}\nFields you can change (key: current value — allowed values):\n${Object.entries(p.campos).map(([k, c]) => `- ${k}: ${JSON.stringify(c.valor)} — ${c.opciones ? 'one of: ' + c.opciones.join(', ') : c.tipo || 'free text in Spanish'}`).join('\n')}`;
-  const base = (p) => `${PERSONA}\n${gustosTexto()}\n\n${describe(p)}\n`;
+  const base = (p) => `${PERSONA}\n${gustosTexto()}\n\n${describe(p)}\n\n${vigiaTexto()}\nIf the author asks why something is slow, waiting or stuck, answer from the job list above in plain Spanish (what is happening, why, what to do) and change no fields.\n`;
 
   function abre() {
     const p = pantalla();

@@ -22,6 +22,27 @@ export function setConn(endpoint, key) {
 }
 
 /** Llamada al endpoint. Sin body es GET; con body, POST. */
+/** Todos los trabajos vivos, vistos al pasar por aquí: quién es, en qué estado está y desde cuándo no cambia. Lo usa el vigía. */
+export const vistos = new Map();
+function apunta(path, body, data, fallo) {
+  try {
+    const ahora = Date.now();
+    if (path === '/run' && data?.id) { vistos.set(data.id, { id: data.id, op: body?.input?.op || 'prompt', t0: ahora, estado: 'IN_QUEUE', desde: ahora, visto: ahora, firma: '', msg: '', red: 0 }); return; }
+    const m = /^\/status\/(.+)$/.exec(path);
+    if (!m) return;
+    let j = vistos.get(m[1]);
+    if (fallo) { if (j) j.red += 1; return; }
+    if (!data) return;
+    if (!j) { j = { id: m[1], op: 'director', t0: ahora, estado: '', desde: ahora, visto: ahora, firma: '', msg: '', red: 0 }; vistos.set(m[1], j); }      // un rodaje que se retoma al abrir la app
+    j.red = 0; j.visto = ahora;
+    if (!['IN_QUEUE', 'IN_PROGRESS'].includes(data.status)) { vistos.delete(m[1]); return; }
+    const o = data.output || {};
+    const firma = data.status + '|' + (o.msg || '') + '|' + (o.hechos ?? '') + '|' + (o.fase || '');
+    if (firma !== j.firma) { j.firma = firma; j.desde = ahora; }
+    j.estado = data.status; j.msg = o.msg || '';
+  } catch { /* el vigía nunca rompe un trabajo */ }
+}
+
 export async function rp(path, body, timeout = 30000) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeout);
@@ -33,7 +54,7 @@ export async function rp(path, body, timeout = 30000) {
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: ctl.signal,
     });
-  } finally { clearTimeout(timer); }
+  } catch (e) { apunta(path, body, null, true); throw e; } finally { clearTimeout(timer); }
   if (res.status === 401 || res.status === 403) {
     window.dispatchEvent(new Event('calima:auth'));
     throw new AuthError('auth');
@@ -44,8 +65,10 @@ export async function rp(path, body, timeout = 30000) {
   if (!res.ok) {
     const err = new Error(res.status === 404 ? 'RunPod no encuentra ese endpoint. Revisa el ID.' : (data?.error || data?.detail || `RunPod respondió ${res.status}`));
     err.status = res.status;
+    if (res.status === 404 && path.startsWith('/status/')) vistos.delete(path.slice(8));
     throw err;
   }
+  apunta(path, body, data, false);
   return data;
 }
 
