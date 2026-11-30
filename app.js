@@ -126,8 +126,12 @@ function acelerador(m) {
   }
   return null;
 }
-/** El mejor ampliador con IA instalado (UltraSharp V2 > los rápidos). */
-const ampliador = () => (caps.upscalers || []).find((n) => /UltraSharpV2(?!_Lite)/i.test(n)) || (caps.upscalers || []).find((n) => /RealPLKSR|UltraSharp|RealESRGAN/i.test(n)) || (caps.upscalers || [])[0] || '';
+/** El ampliador con IA elegido: rápido (RealPLKSR, unos 5 s) o máxima nitidez (UltraSharp V2, unos 20 s en una 4090). Si falta, el otro. */
+const ampliador = () => {
+  const u = caps.upscalers || []; const f = (rx) => u.find((n) => rx.test(n));
+  const max = f(/UltraSharpV2(?!_Lite)/i); const rap = f(/RealPLKSR/i) || f(/RealESRGAN/i);
+  return (S.ampliaModo === 'max' ? max || rap : rap || max) || f(/UltraSharp|ESRGAN/i) || u[0] || '';
+};
 /** Una imagen de la galería ampliada por la IA del servidor (×2): sale como imagen nueva al lado de la original. */
 async function ampliarItem(it) {
   if (it.kind === 'video') return toast('Esto amplía imágenes. Para los vídeos está «Mejorar calidad» en el editor.');
@@ -135,12 +139,14 @@ async function ampliarItem(it) {
   if (!modelo) return toast('Falta el ampliador en la gráfica: actualiza la lista de modelos en Ajustes.', 6000);
   const b = await gallery.blob(it.id); if (!b) return;
   try {
+    const bm = await createImageBitmap(b); const W = bm.width; const H = bm.height; bm.close?.();
+    const k = Math.min(2, 4096 / Math.max(W, H));      // ×2, sin pasar de 4096 px (la respuesta de la gráfica no admite más)
     const up = await uploadRef(b, `amp-${stamp()}-${Math.random().toString(36).slice(2, 6)}.${/png/.test(b.type) ? 'png' : 'jpg'}`);
     const g = { a: { class_type: 'LoadImage', inputs: { image: up.image } }, m: { class_type: 'UpscaleModelLoader', inputs: { model_name: modelo } },
-      u: { class_type: 'ImageUpscaleWithModel', inputs: { upscale_model: ['m', 0], image: ['a', 0] } }, s: { class_type: 'ImageScaleBy', inputs: { image: ['u', 0], upscale_method: 'lanczos', scale_by: 0.5 } },
+      u: { class_type: 'ImageUpscaleWithModel', inputs: { upscale_model: ['m', 0], image: ['a', 0] } }, s: { class_type: 'ImageScaleBy', inputs: { image: ['u', 0], upscale_method: 'lanczos', scale_by: Math.round(k / 4 * 1000) / 1000 } },
       v: { class_type: 'SaveImage', inputs: { images: ['s', 0], filename_prefix: `calima/${stamp()}-amp` } } };
     await jobs.submit(g, { prompt: it.prompt || '', promptEn: it.promptEn, negative: it.negative, styleId: it.styleId, styleName: `${it.styleName || 'Imagen'} · ampliada ×2`, model: it.model, family: it.family,
-      seed: it.seed, ratio: it.ratio, w: (it.w || 0) * 2, h: (it.h || 0) * 2 });
+      seed: it.seed, ratio: it.ratio, w: Math.round(W * k), h: Math.round(H * k) });
     toast('Ampliando ×2 con IA en la gráfica. Sale en la galería al lado de la original.', 6000);
   } catch (e) { toast(e.message || explain(e), 6000); }
 }
@@ -479,7 +485,8 @@ function tuneSheet() {
         row('Velocidad', select(['rapido', 'turbo', 'max'], S.velocidad || 'rapido', (v) => { S.velocidad = v; persist(); s.redraw(); }, (v) => ({ rapido: 'Rápida con detalle (8 pasos)', turbo: 'Turbo (4 pasos)', max: 'Sin acelerador (lenta)' })[v]),
           acelerador(m) ? `Acelerador: ${short(acelerador(m).lora)}. Los pasos y el CFG de abajo no se usan.` : (S.velocidad === 'max' ? 'Usa los pasos y el CFG de abajo.' : 'Este modelo no tiene acelerador instalado: va a su velocidad normal.')),
         row('Ampliar con IA', select(['0', '2', '4'], String(S.ampliar || 0), (v) => { S.ampliar = Number(v); persist(); s.redraw(); }, (v) => ({ 0: 'No', 2: '×2 (recomendado)', 4: '×4 (enorme)' })[v]),
-          ampliador() ? `Después de generar, otra IA del servidor la amplía (${short(ampliador())}). Con 1 o 2 imágenes por tanda.` : 'Falta el ampliador en la gráfica: actualiza la lista de modelos.'),
+          ampliador() ? `Después de generar, otra IA del servidor la amplía (${short(ampliador())}). Con 1 o 2 imágenes por tanda. Hasta 4096 px.` : 'Falta el ampliador en la gráfica: actualiza la lista de modelos.'),
+        S.ampliar ? row('Ampliador', select(['rapido', 'max'], S.ampliaModo || 'rapido', (v) => { S.ampliaModo = v; persist(); s.redraw(); }, (v) => ({ rapido: 'Rápido (unos 5 s)', max: 'Máxima nitidez (unos 20 s)' })[v])) : null,
         row('Refinar ×1,5', toggle(S.refinar !== false, (v) => { S.refinar = v; persist(); }), 'Segunda pasada: más resolución y detalle fino (piel, pelo, texturas) sin cambiar la imagen. Con 1 o 2 imágenes por tanda'),
         h('h3', 'LoRA'),
         S.loras.map((l, i) => h('div', null,

@@ -292,10 +292,12 @@ export function buildGraph(p) {
     const k2 = add('KSampler', { model, seed: p.seed, ...muestreo, steps: acel ? Math.max(4, Math.round(acel.steps / 2)) : Math.max(10, Math.round(p.steps * 0.5)), positive: pos, negative: neg, latent_image: [l2, 0], denoise: acel ? 0.4 : 0.35 });
     dec = add('VAEDecode', { samples: [k2, 0], vae });
   }
-  if (p.ampliar?.modelo) {      // ampliación con IA (UltraSharp, Real-ESRGAN…): ×4 del modelo y, si se pide ×2, se baja a la mitad con lanczos
+  if (p.ampliar?.modelo) {      // ampliación con IA (UltraSharp, Real-ESRGAN…): el modelo saca ×4 y se baja con lanczos al tamaño pedido (×2 o ×4 del original, 4096 px como mucho)
     const um = add('UpscaleModelLoader', { model_name: p.ampliar.modelo });
     dec = add('ImageUpscaleWithModel', { upscale_model: [um, 0], image: [dec, 0] });
-    if ((p.ampliar.factor || 2) === 2) dec = add('ImageScaleBy', { image: [dec, 0], upscale_method: 'lanczos', scale_by: 0.5 });
+    const lado = Math.max(p.w || 1024, p.h || 1024);
+    const k = Math.min(lado * (p.ampliar.factor || 2), 4096) / (lado * (esc > 1.05 ? Math.round(esc * 100) / 100 : 1) * 4);
+    if (k < 0.98) dec = add('ImageScaleBy', { image: [dec, 0], upscale_method: 'lanczos', scale_by: Math.round(k * 1000) / 1000 });
   }
   add('SaveImage', { images: [dec, 0], filename_prefix: p.prefix });
   return g;
