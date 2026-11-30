@@ -2070,6 +2070,7 @@ def op_director(inp, avisa=lambda d: None):
                     wf.pop("q_in2", None)
                     for node in wf.values():
                         node.get("inputs", {}).pop("image2", None)
+                        node.get("inputs", {}).pop("pic2", None)
                 for node in wf.values():
                     for k, v in list(node.get("inputs", {}).items()):
                         if isinstance(v, str) and "CALIMA_" in v:
@@ -2180,6 +2181,22 @@ def op_director(inp, avisa=lambda d: None):
                             s["cont"] = True
                 except Exception as exc:
                     s["sin_cont"] = str(exc)[:200]
+                    out = {}
+            # referencias directas (LoRA Multi Subject Reference de LTX): las imágenes de los personajes entran en el propio modelo de vídeo
+            tpl_msr = inp.get("plano_msr")
+            if con_ref and isinstance(tpl_msr, dict) and not canta and act != "dance" and not s.get("sin_msr") and not out.get("saved"):
+                try:
+                    refdesc = " ".join("Image %d is %s, %s." % (k + 1, x.get("name") or "the character", (x.get("look") or "").strip().rstrip(".")[:260]) for k, x in enumerate(con_ref))
+                    refdesc += " Keep exactly the same face, hair, body and clothes as in the reference image%s." % ("s" if len(con_ref) > 1 else "")
+                    tpl3 = json.loads(json.dumps(tpl_msr).replace("CALIMA_REFDESC", json.dumps(refdesc)[1:-1]))
+                    paso("planos", "Generando el plano %d de %d (con sus referencias)" % (i + 1, total))
+                    out = lanza(tpl3, [], con_ref)
+                    motor = "LTX-2.5 + referencias directas"
+                    if not out.get("saved"):
+                        s["sin_msr"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
+                        out = {}
+                except Exception as exc:
+                    s["sin_msr"] = str(exc)[:200]
                     out = {}
             # consistencia con hoja de referencia (LoRA Ingredients de LTX): cara y ropa salen de la hoja, el texto solo cuenta la acción
             tpl_ing = inp.get("plano_ing")
@@ -2864,7 +2881,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 42, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 43, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
