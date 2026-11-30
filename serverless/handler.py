@@ -1636,6 +1636,43 @@ _SABER = (
     "Two shots in a row must never look like the same picture.\n")
 
 
+_LORA_CAM = {"acercar": "ltx-2-19b-lora-camera-control-dolly-in.safetensors", "alejar": "ltx-2-19b-lora-camera-control-dolly-out.safetensors",
+             "truck_izq": "ltx-2-19b-lora-camera-control-dolly-left.safetensors", "truck_der": "ltx-2-19b-lora-camera-control-dolly-right.safetensors",
+             "grua": "ltx-2-19b-lora-camera-control-jib-up.safetensors", "grua_baja": "ltx-2-19b-lora-camera-control-jib-down.safetensors",
+             "fija": "ltx-2-19b-lora-camera-control-static.safetensors"}
+
+
+def _camara_lora(wf, cam, inp):
+    """Planos de LTX con un movimiento de cámara clásico (acercarse, alejarse, lateral, grúa, fija): se mete el LoRA de control de cámara de Lightricks
+    delante del guía para que la cámara haga ESE movimiento y no otro. Si el LoRA no está en el volumen, el plano sale como siempre."""
+    nombre = _LORA_CAM.get(str(cam or "").strip().lower())
+    if not nombre or inp.get("cam_lora") is False or not any(str(n.get("class_type", "")).startswith("LTXV") for n in wf.values()):
+        return False
+    if not os.path.isfile(os.path.join(COMFY, "models", "loras", nombre)):
+        return False
+    for nid, node in list(wf.items()):
+        if node.get("class_type") in ("LTXVDualCFGGuider", "CFGGuider") and isinstance(node.get("inputs", {}).get("model"), list):
+            wf["cam_lora"] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": node["inputs"]["model"], "lora_name": nombre, "strength_model": float(inp.get("cam_lora_fuerza") or 0.9)}}
+            for otro in wf.values():                # todos los guías que usan ese modelo (primera pasada y repaso)
+                if otro.get("class_type") in ("LTXVDualCFGGuider", "CFGGuider") and otro.get("inputs", {}).get("model") == node["inputs"]["model"]:
+                    otro["inputs"]["model"] = ["cam_lora", 0]
+            return True
+    return False
+
+
+_CINE = (
+    "\nFilm craft (plan like a top cinematographer and a Hollywood editor):\n"
+    "- Every shot has a PURPOSE in the story: it shows new information, a reaction, or a turn. Show, don't tell: emotion through action, faces and objects, never through captions.\n"
+    "- Coverage: establish the place (wide), then medium shots for action, close-ups for emotion and decisions, inserts (hands, objects) for details that matter later.\n"
+    "- Continuity: keep screen direction (who is left stays left, the 180 degree rule), matching eyelines between two people, the same time of day and weather inside a scene.\n"
+    "- Cut on action and on looks: if a shot ends with someone looking or moving, the next shot shows what they see or continues the movement.\n"
+    "- The camera moves for a reason: push in when tension or realisation grows, pull back to reveal or to isolate, track to follow, crane for scale, static for weight and calm, handheld for panic.\n"
+    "- Composition: rule of thirds, foreground elements for depth, leading lines, silhouettes against light; low angle gives power, high angle makes small.\n"
+    "- Light tells the mood: motivated sources (windows, lamps, fire, neon), contrast for drama, warm against cold for conflict. Keep the colour script consistent.\n"
+    "- Rhythm: alternate shot sizes and energy; calm before the peak, then shorter, stronger images; end on an image that lingers (a payoff of something shown before).\n"
+    "- Plant and pay off: an object or gesture shown early comes back at the end with new meaning.\n")
+
+
 _SABER_LTX = (
     "\n- IMPORTANT: in THIS video the normal shots are animated by LTX-2.5 at 24 fps, not by Wan 2.2. LTX follows longer descriptions, so write \"motion\" as two or three "
     "sentences in present tense and chronological order: what the subject does first, what happens next, ONE camera move, and how the light or the weather behaves. "
@@ -1889,7 +1926,9 @@ def _p_concepto(inp, lyrics, n_planos=12):
                  "This is the production bible: it is pasted word for word into every shot so people, places and objects stay identical, so be precise and concrete. "
                  "Use %s, %s and zero to two props. All characters are adults. Each character look is an English comma list in that format "
                  "(gender, age, hair, eye color, face, skin, build, one distinctive mark, exact clothes with colors) and never changes during the video. "
-                 "The examples only show the format: invent people, places and objects that fit THIS song, never copy them."
+                 "The examples only show the format: invent people, places and objects that fit THIS song, never copy them. "
+                 "Think like an award-winning director: in \"idea\" give the video a clear arc (hook in the first seconds, rising conflict or longing, a turning point, a resolution image) "
+                 "and one strong visual motif (an object, a colour or a gesture) that returns at the end."
                  % (("one character" if n_planos <= 4 else "one or two characters" if n_planos <= 12 else "one to three characters"),
                     ("one place" if n_planos <= 4 else "two places" if n_planos <= 10 else "two to four places")))
     return "\n".join(parts)
@@ -1909,7 +1948,7 @@ def _p_planos(c, frm, count, total, sung, notes, antes, act=None, mem="", voc=No
         parts.append("Places (every shot happens in one of them):\n" + lugares)
     if objetos:
         parts.append("Props (refer to them by their id when they appear):\n" + objetos)
-    parts.append(_SABER + (_SABER_LTX if c.get("motor_ltx") else ""))
+    parts.append(_SABER + (_SABER_LTX if c.get("motor_ltx") else "") + _CINE)
     if antes:
         parts.append("What happened in the previous shots:\n" + antes)
     if sung:
@@ -2274,7 +2313,7 @@ def op_director(inp, avisa=lambda d: None):
     def paso(fase, msg):
         est["fase"], est["msg"] = fase, msg
         _estado_write(pid, est)
-        avisa({"fase": fase, "msg": msg, "hechos": sum(1 for s in est.get("shots", []) if s.get("state") == "done"), "total": total})
+        avisa({"fase": fase, "msg": msg, "hechos": sum(1 for s in est.get("shots", []) if s.get("state") == "done"), "total": total, "gpu": _gpu_nombre()})
 
     audio = inp.get("audio") or None
     # 1. letra
@@ -2499,6 +2538,7 @@ def op_director(inp, avisa=lambda d: None):
 
             def prepara(tpl, refs=(), mas=0):
                 wf = json.loads(json.dumps(tpl))
+                _camara_lora(wf, s.get("cam"), inp)
                 copias = [{"pid": pid, "name": x["ref"], "as": "%s-ref%d.jpg" % (tag, k + 1)} for k, x in enumerate(refs)]
                 if len(refs) < 2:                       # un solo personaje: sobra la segunda imagen
                     wf.pop("q_in2", None)
@@ -3321,6 +3361,11 @@ def _comfy_vivo():
 def handler(job):
     vivo = _comfy_vivo()
     out = _handler(job)
+    if isinstance(out, dict) and "gpu" not in out:
+        try:
+            out["gpu"] = _gpu_nombre()
+        except Exception:
+            pass
     if not vivo and isinstance(out, dict):        # este trabajador no levanta: que RunPod lo retire y el siguiente trabajo caiga en otro
         out["refresh_worker"] = True
         return out
