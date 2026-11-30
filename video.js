@@ -41,7 +41,7 @@ const vocab = (list) => Object.fromEntries(list.filter((x) => x[0]).map((x) => [
 const LOOKS = ['Cine', 'Neón', 'Plastilina', 'Pop', 'Anime', 'Foto realista', 'Blanco y negro', 'Años 80', 'Animación 3D', 'Cómic', 'Acuarela', 'Cyberpunk', 'Terror gótico', 'Western', 'Documental', 'Onírico', 'Urbano', 'Tropical',
   'Anime de acción', 'Anime años 90', 'Anime pastoral', 'Anime oscuro', 'Chibi', 'Manga', 'Rotoscopia', 'Papel recortado', 'Fieltro', 'Pixel art', 'Low poly', 'Tinta china', 'Tiza', 'Dibujo años 30', 'Óleo', 'Collage', 'Vaporwave', 'Boceto a lápiz',
   'Cine negro', 'Super 8', 'Analógico 35 mm', 'Hora dorada', 'Simétrico pastel', 'Cámara encontrada', 'Ciencia ficción retro', 'Fantasía épica', 'Videoclip 2000', 'Giallo', 'Dron épico', 'Miniatura', 'Stop motion', 'Glitch digital', 'Vidriera', 'Grabado antiguo',
-  'Cinematográfico', 'Pop art', 'Dibujos animados', 'Cartoon cuqui', 'Garabato', 'Libro para colorear', 'Isométrico', 'Impresionista', 'Puntillismo', 'Anime acuarela', 'Globo de helio', 'Origami', 'Ganchillo', 'Juguetes de vinilo', 'Bloques de juguete', 'Cristal', 'Ukiyo-e', 'Art déco', 'Art nouveau', 'Steampunk', 'Synthwave', 'Videojuego PS1', 'Tecnicolor', 'Cine mudo', 'Años 70', 'Sombras chinescas', 'Cartel'];
+  'Cinematográfico', 'Pop art', 'Dibujos animados', 'Cartoon cuqui', 'Garabato', 'Libro para colorear', 'Isométrico', 'Impresionista', 'Puntillismo', 'Anime acuarela', 'Globo de helio', 'Origami', 'Ganchillo', 'Juguetes de vinilo', 'Bloques de juguete', 'Cristal', 'Ukiyo-e', 'Art déco', 'Art nouveau', 'Steampunk', 'Synthwave', 'Videojuego PS1', 'Tecnicolor', 'Cine mudo', 'Años 70', 'Sombras chinescas', 'Cartel', 'Pixel moderno', 'Game Boy'];
 const LOOK_EN = {
   Cine: 'cinematic film still, anamorphic lens, dramatic lighting, shallow depth of field, film grain',
   'Neón': 'neon noir, glowing neon signs, wet streets, magenta and cyan light, night',
@@ -122,11 +122,38 @@ const LOOK_EN = {
   'Años 70': '1970s film look, warm faded colors, heavy film grain, retro fashion and decor',
   'Sombras chinescas': 'shadow puppet silhouette animation, flat black cut-out figures against a glowing colored backdrop',
   'Cartel': 'graphic poster illustration, bold flat shapes, limited color palette, striking composition',
+  'Pixel moderno': 'modern pixel art, crisp detailed pixels, vibrant limited palette, clean pixel shading, 2D game scene',
+  'Game Boy': 'Game Boy camera pixel art photo, four shades of green-grey, chunky low resolution pixels, dithering',
   'Hentai (adultos)': 'adult hentai anime art style, every character a grown adult over 25 with a mature face and body, detailed cel shading, glossy highlights, vivid colors',
 };
 // El estilo para adultos solo aparece con el contenido adulto activado en Ajustes (y nunca lo elige la IA por su cuenta)
 if (store.get('adultos', false)) LOOKS.push('Hentai (adultos)');
 const LOOKS_IA = () => LOOKS.filter((l) => !/adultos/i.test(l));
+/** LoRA de estilo que instala Calima: archivo, palabra clave de su ficha, fuerza, estilo del proyecto que lo usa (look), nombre corto y en inglés para las mezclas. */
+export const ESTILOS_LORA = [
+  { rx: /redmond-filmstill/i, trig: 'CINEMATIC, FILM STILL', f: 0.8, look: /^cine$|cinematogr|anal[oó]gico/i, n: 'Cine', en: 'cinematic film still' },
+  { rx: /redmond-clay/i, trig: 'Clay animation, Clay', f: 0.9, look: /plastilina|stop motion/i, n: 'Plastilina', en: 'claymation' },
+  { rx: /redmond-3drender/i, trig: '3D Render Style, 3DRenderAF', f: 0.8, look: /animaci[oó]n 3d|juguetes de vinilo/i, n: '3D', en: '3d render' },
+  { rx: /watercolor-anime/i, trig: 'watercolor anime', f: 0.9, look: /anime acuarela|anime pastoral/i, n: 'Acuarela anime', en: 'watercolor anime illustration' },
+  { rx: /storybook-anime/i, trig: 'storybook anime illustration', f: 0.85, look: /cuento/i, n: 'Cuento', en: 'storybook illustration' },
+  { rx: /redmond-anime/i, trig: 'Anime, AnimedREDAF', f: 0.85, look: /^anime|hentai/i, n: 'Anime', en: 'anime illustration' },
+  { rx: /redmond-cutecartoon/i, trig: 'CuteCartoonAF, Cute Cartoon', f: 0.9, look: /cartoon cuqui|chibi/i, n: 'Cartoon cuqui', en: 'cute cartoon illustration' },
+  { rx: /toon-tacular/i, trig: 't00n', f: 0.9, look: /dibujos animados|^cartoon$/i, n: 'Dibujos animados', en: '2D cartoon animation' },
+  { rx: /redmond-doodle/i, trig: 'Doodle, DoodleRedm', f: 0.9, look: /garabato/i, n: 'Garabato', en: 'hand drawn doodle' },
+  { rx: /redmond-coloringbook/i, trig: 'Coloring Book, ColoringBookAF', f: 0.9, look: /colorear/i, n: 'Para colorear', en: 'coloring book line art' },
+  { rx: /redmond-isometric/i, trig: 'ISOMETRIC, ISOMETRICREDM', f: 0.9, look: /isom[eé]trico/i, n: 'Isométrico', en: 'isometric 3d illustration' },
+  { rx: /redmond-poster/i, trig: 'POSTER', f: 0.85, look: /cartel/i, n: 'Cartel', en: 'graphic poster illustration' },
+  { rx: /redmond-pixelart/i, trig: 'Pixel Art, PixArFK', f: 0.9, look: /pixel moderno/i, n: 'Pixel Redmond', en: 'pixel art' },
+  { rx: /2512-pixelart/i, trig: 'Pixel Art', f: 0.9, look: /pixel/i, n: 'Pixel art', en: 'pixel art' },
+  { rx: /gameboy-camera/i, trig: 'g4m3b0yc4m3r4, grayscale, pixel photo', f: 0.9, look: /game ?boy/i, n: 'Game Boy', en: 'Game Boy camera pixel art' },
+  { rx: /pixel-portrait/i, trig: '', f: 0.8, look: null, n: 'Retrato pixel', en: 'pixel art portrait' },
+  { rx: /2512-monet/i, trig: 'Monet Style', f: 0.9, look: /impresionista/i, n: 'Monet', en: 'impressionist painting' },
+  { rx: /2512-pointillism/i, trig: 'pointillism painting', f: 0.9, look: /puntillismo/i, n: 'Puntillismo', en: 'pointillism painting' },
+  { rx: /sketch-smudge/i, trig: 'Sketch Smudge', f: 0.85, look: /boceto/i, n: 'Boceto', en: 'pencil sketch' },
+  { rx: /flymy-realism/i, trig: '', f: 0.8, look: /foto realista|documental/i, n: 'Realismo', en: 'photorealistic' },
+  { rx: /sdxl-pixel-art-xl/i, trig: 'pixel art', f: 1, look: null, n: 'Pixel XL', en: 'pixel art' },
+  { rx: /sdxl-pixel-art-16bit/i, trig: 'p1x3l16', f: 0.85, look: null, n: 'Pixel 16 bits', en: '16-bit pixel art' },
+];
 const TRANS = [['', 'Corte'], ['fundido', 'Fundido'], ['negro', 'A negro'], ['destello', 'Destello'], ['deslizar', 'Deslizar'], ['barrido', 'Barrido'], ['zoom', 'Zoom'], ['circulo', 'Círculo'], ['pixel', 'Píxel'], ['disolver', 'Disolver'], ['radial', 'Radial'], ['desenfoque', 'Desenfoque'], ['gris', 'Paso por gris'], ['persiana', 'Persiana'], ['cortina', 'Cortina'], ['diagonal', 'Diagonal'], ['esquina', 'Desde la esquina'], ['aplastar', 'Aplastar'], ['viento', 'Viento'], ['cubrir', 'Cubrir'], ['destapar', 'Destapar'], ['subir', 'Subir y bajar'], ['suave', 'Deslizar suave'], ['distancia', 'Distancia'], ['recorte', 'Recorte'],
   ['estilo', 'Según el estilo'], ['cine', 'Mezcla de cine'], ['videoclip', 'Mezcla de videoclip'], ['dibujo', 'Mezcla de dibujo'], ['mezcla', 'Mezcla de todas']];
 const TRANS_VEL = [[0.25, 'Rápida'], [0.45, 'Normal'], [0.8, 'Lenta'], [1.3, 'Muy lenta']];
@@ -1313,7 +1340,7 @@ Use one to three characters. All characters are adults.`;
   /** Modelo de imagen de los planos y de los retratos de referencia. Con «Máxima calidad» usa Qwen-Image si está instalado (más detalle y piel más real, pero tarda más); si no, el elegido en Crear. */
   const qwenImg = () => { const l = (ctx.models?.() || []).filter((x) => x.family === 'qwen' && !/edit/i.test(x.name)); return l.find((x) => /2512/.test(x.name)) || l[0] || null; };
   // Estilos dibujados: con un modelo realista acaban pareciendo foto. Para ellos la imagen de cada plano la pinta Qwen-Image (con el acelerador de 4 pasos), salvo el anime si hay modelo de anime.
-  const DIBUJO_RX = /anime|chibi|manga|plastilina|animaci|c[oó]mic|acuarela|rotoscopia|papel|fieltro|pixel|low poly|tinta|tiza|dibujo|[oó]leo|collage|boceto|pop|vaporwave|l[ií]nea clara|noir|cartoon|underground|novela gr|cuento|stop motion|vidriera|grabado|garabato|colorear|isom|impresion|puntill|ukiyo|art d|art nou|synthwave|sombras|cartel|globo|origami|ganchillo|juguete|bloques|cristal|ps1|hentai|dibujos/i;
+  const DIBUJO_RX = /anime|chibi|manga|plastilina|animaci|c[oó]mic|acuarela|rotoscopia|papel|fieltro|pixel|low poly|tinta|tiza|dibujo|[oó]leo|collage|boceto|pop|vaporwave|l[ií]nea clara|noir|cartoon|underground|novela gr|cuento|stop motion|vidriera|grabado|garabato|colorear|isom|impresion|puntill|ukiyo|art d|art nou|synthwave|sombras|cartel|globo|origami|ganchillo|juguete|bloques|cristal|ps1|hentai|dibujos|game ?boy|mezcla/i;
   const esDibujo = (look) => !!look && (DIBUJO_RX.test(look) || /illustrat|anime|cartoon|painting|watercolou?r|hand[- ]drawn|2d animation|cel[- ]shad|comic book|sketch|ink wash|claymation|pixel art/i.test(LOOK_EN[look] || ''));
   const dibujoAuto = () => {
     const look = D.auto?.look ? '' : D.look;
@@ -1322,23 +1349,34 @@ Use one to three characters. All characters are adults.`;
     return !/noob|illustrious|anim|toon|cartoon|comic/i.test(ctx.model()?.name || '');
   };
   function imgModel(retrato) {      // los retratos de referencia se hacen una vez: siempre con el mejor. Los planos, según el estilo o lo que elijas
-    const q = retrato || D.imgMotor === 'qwen' || (D.imgMotor !== 'propio' && dibujoAuto()) ? qwenImg() : null;
+    const q = retrato || D.imgMotor === 'qwen' || (D.imgMotor !== 'propio' && (dibujoAuto() || D.mezcla?.length)) ? qwenImg() : null;
     return q || ctx.model();
   }
-  /** LoRA de estilo para Qwen-Image (estilo del proyecto → archivo, palabra clave de su ficha y fuerza): la imagen del plano nace ya en su estilo. */
-  const LORA_ESTILO = [
-    [/^cine$|cinematogr|anal[oó]gico/i, /redmond-filmstill/i, 'CINEMATIC, FILM STILL', 0.8], [/plastilina|stop motion/i, /redmond-clay/i, 'Clay animation, Clay', 0.9],
-    [/animaci[oó]n 3d|juguetes de vinilo/i, /redmond-3drender/i, '3D Render Style, 3DRenderAF', 0.8], [/anime acuarela|anime pastoral/i, /watercolor-anime/i, 'watercolor anime', 0.9],
-    [/cuento/i, /storybook-anime/i, 'storybook anime illustration', 0.85], [/^anime|hentai/i, /redmond-anime/i, 'Anime, AnimedREDAF', 0.85],
-    [/cartoon cuqui|chibi/i, /redmond-cutecartoon/i, 'CuteCartoonAF, Cute Cartoon', 0.9], [/dibujos animados|^cartoon$/i, /toon-tacular/i, 't00n', 0.9],
-    [/garabato/i, /redmond-doodle/i, 'Doodle, DoodleRedm', 0.9], [/colorear/i, /redmond-coloringbook/i, 'Coloring Book, ColoringBookAF', 0.9],
-    [/isom[eé]trico/i, /redmond-isometric/i, 'ISOMETRIC, ISOMETRICREDM', 0.9], [/cartel/i, /redmond-poster/i, 'POSTER', 0.85], [/pixel/i, /2512-pixelart/i, 'Pixel Art', 0.9],
-    [/impresionista/i, /2512-monet/i, 'Monet Style', 0.9], [/puntillismo/i, /2512-pointillism/i, 'pointillism painting', 0.9], [/boceto/i, /sketch-smudge/i, 'Sketch Smudge', 0.85],
-    [/foto realista|documental/i, /flymy-realism/i, '', 0.8]];
+  /** El estilo del proyecto → sus LoRA: uno del catálogo, o varios si es una mezcla guardada como estilo. */
   const loraEstilo = (look) => {
-    for (const [rl, rf, trig, f] of look ? LORA_ESTILO : []) if (rl.test(look)) { const file = pick(caps.loras, rf); return file ? { file, trig, f } : null; }
-    return null;
+    const pro = look && store.get('looksPropios', []).find((p) => p.name === look);
+    if (pro?.mezcla?.length) return pro.mezcla.filter((x) => caps.loras.includes(x.file));
+    for (const e of look ? ESTILOS_LORA : []) if (e.look && e.look.test(look)) { const file = pick(caps.loras, e.rx); return file ? [{ file, trig: e.trig, f: e.f }] : []; }
+    return [];
   };
+  /** Mezcla rara: 2 o 3 LoRA de estilo de Qwen-Image a la vez, con fuerzas al azar, para experimentar y sacar estilos nuevos. */
+  function mezclaAlAzar() {
+    const disp = ESTILOS_LORA.map((e) => ({ e, file: pick(caps.loras, e.rx) })).filter((x) => x.file && /^qwen-image-(?!edit)/i.test(x.file) && !/realism/i.test(x.file));
+    if (disp.length < 2) return null;
+    return disp.sort(() => Math.random() - 0.5).slice(0, Math.random() < 0.5 ? 3 : 2)
+      .map(({ e, file }) => ({ file, trig: e.trig, f: Math.round((0.35 + Math.random() * 0.4) * 20) / 20, n: e.n, en: e.en }));
+  }
+  function guardaMezcla() {      // la mezcla que ha gustado pasa a ser un estilo más, con sus LoRA y fuerzas
+    const mz = D.mezcla || [];
+    if (!mz.length) return;
+    let name = ('Mezcla ' + mz.map((x) => x.n).join(' × ')).slice(0, 40);
+    while (LOOKS.includes(name)) name = name.slice(0, 36) + ' ' + (Math.floor(Math.random() * 90) + 10);
+    const en = `experimental blend of ${mz.map((x) => x.en).join(', ')}`;
+    store.set('looksPropios', [...store.get('looksPropios', []), { name, en, es: 'Mezcla de LoRA: ' + mz.map((x) => `${x.n} ${x.f}`).join(' + '), mezcla: mz.map(({ file, trig, f }) => ({ file, trig, f })) }]);
+    LOOKS.push(name); LOOK_EN[name] = en;
+    D.look = name; D.mezcla = null; D.auto = { ...(D.auto || {}), look: false }; save(); paint();
+    toast(`Estilo «${name}» guardado: sus LoRA van con él en cualquier proyecto.`, 6000);
+  }
   /** Qwen-Image con el acelerador de 4 pasos (la imagen del plano en segundos) y, encima, el LoRA del estilo del proyecto si está instalado. */
   function relampago(g, m) {
     let top = m?.family === 'qwen' ? Object.keys(g).find((k) => g[k].class_type === 'UNETLoader') : null;
@@ -1350,13 +1388,14 @@ Use one to three characters. All characters are adults.`;
     };
     const lr = pick(caps.loras, /Qwen-Image-2512-Lightning-4steps/i);
     if (lr) { encima('p_lt', lr, 1); for (const n of Object.values(g)) if (n.class_type === 'KSampler') { n.inputs.steps = 4; n.inputs.cfg = 1; } }
-    const es = /edit/i.test(m.name || '') ? null : loraEstilo(D.auto?.look ? '' : D.look);
-    if (es) {
-      encima('p_es', es.file, es.f);
+    const lista = /edit/i.test(m.name || '') ? [] : D.mezcla?.length ? D.mezcla.filter((x) => caps.loras.includes(x.file)) : loraEstilo(D.auto?.look ? '' : D.look);
+    lista.forEach((es, k) => encima(k ? 'p_es' + k : 'p_es', es.file, es.f));      // varios a la vez si es una mezcla
+    const trig = [...new Set(lista.map((x) => x.trig).filter(Boolean))].join(', ');
+    if (trig) {
       const ks = Object.values(g).find((n) => n.class_type === 'KSampler');
       let p = ks && g[ks.inputs.positive?.[0]];
       for (let k = 0; p && typeof p.inputs?.text !== 'string' && k < 3; k++) p = g[(Object.values(p.inputs || {}).find((v) => Array.isArray(v) && g[v[0]]) || [])[0]];
-      if (es.trig && p && typeof p.inputs.text === 'string' && !p.inputs.text.includes(es.trig)) p.inputs.text = `${es.trig}, ${p.inputs.text}`;
+      if (p && typeof p.inputs.text === 'string' && !p.inputs.text.includes(trig)) p.inputs.text = `${trig}, ${p.inputs.text}`;
     }
     return g;
   }
@@ -1375,8 +1414,15 @@ Use one to three characters. All characters are adults.`;
       // cámara lenta: al modelo se le dice que rueda a más fotogramas por segundo de los que luego se reproducen
       if (m.speed) g.l_cond.inputs.frame_rate = Math.round(24 / m.speed);
     }
+    const ev = ltxEstilo();
+    if (ev) {      // LoRA de estilo también en el vídeo: el movimiento sale en pixel art en vez de volverse dibujo suave
+      g.l_ev = { class_type: 'LoraLoaderModelOnly', inputs: { model: g.l_g.inputs.model, lora_name: ev.file, strength_model: ev.f } };
+      g.l_g.inputs.model = ['l_ev', 0];
+      if (!g.l_pos.inputs.text.includes(ev.trig)) g.l_pos.inputs.text = `${ev.trig}. ${g.l_pos.inputs.text}`;
+    }
     return g;
   }
+  const ltxEstilo = () => { const look = D.auto?.look ? '' : D.look; const file = /pixel/i.test(look || '') && lora(/ume-pixelart/i); return file ? { file, trig: 'ume-pixelart', f: 0.9 } : null; };
   const lora = (rx) => caps.loras.find((n) => rx.test(n));
   const movsLtx = () => LTX_MOV.filter((m) => lora(m.rx));
   const movLtx = () => { const m = LTX_MOV.find((x) => x.id === D.ltxMov); const file = m && lora(m.rx); return file ? { ...m, file } : null; };
@@ -2957,6 +3003,11 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       h('button.row', { disabled: working, onclick: () => { D.auto.look = !D.auto.look; save(); paint(); } }, h('span', 'Que lo decida la IA'), h('em', D.auto.look ? 'Sí' : 'No')),
       !D.auto.look && /Anime|Chibi|Manga/.test(D.look) && m && !/noob|illustrious|anim|pony(?!.*realis)/i.test(m.name) ? h('p.note', 'Para los estilos de anime sale mucho mejor con NoobAI o Illustrious: cámbialo en la pantalla de Imagen.') : null,
       D.auto.look ? null : h('div.chips', { style: { margin: '0', padding: '0 0 6px' } }, LOOKS.map((l) => h('button', { class: l === D.look ? 'chip on' : 'chip', disabled: working, onclick: () => { D.look = l; save(); paint(); } }, l))),
+      h('div.row', h('span', 'Mezcla rara de LoRA', h('small', D.mezcla?.length ? D.mezcla.map((x) => `${x.n} ${x.f}`).join(' + ') : 'Experimento: 2 o 3 estilos a la vez con fuerzas al azar. Sale cada cosa…')),
+        h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
+          h('button.chip', { disabled: working, onclick: () => { const mz = mezclaAlAzar(); if (!mz) { toast('Hacen falta al menos dos LoRA de estilo instalados. Actualiza la lista de modelos en Ajustes.', 6000); return; } D.mezcla = mz; save(); paint(); } }, D.mezcla?.length ? '🎲 Otra' : '🎲 Mezclar'),
+          D.mezcla?.length ? h('button.chip', { disabled: working, onclick: () => { D.mezcla = null; save(); paint(); } }, 'Quitar') : null,
+          D.mezcla?.length ? h('button.chip', { disabled: working, onclick: guardaMezcla }, 'Guardar como estilo') : null)),
       h('button.btn.ghost', { disabled: working, onclick: estiloDeImagenes }, 'Crear un estilo con imágenes'),
       h('p.tit', 'Paleta fija', h('small', 'La misma frase de color en todos los planos: es lo que más ata el estilo.')),
       muestras(PALETAS.map((x) => [x[0], x[1]]), () => [D.paleta || ''], (v) => { D.paleta = v; save(); }, (v) => ({ style: { background: PALETA_CSS[v] || '' } })),

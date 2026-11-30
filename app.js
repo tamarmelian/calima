@@ -8,7 +8,7 @@ import {
 } from './data.js';
 import { $, h, sleep, toast, store, gallery, stamp, fmtBytes, isIOS, makeThumb, fitImage, toJpeg, saveFiles, loadBitmap } from './core.js';
 import { initComic, llmGraph } from './comic.js';
-import { initVideo, micBtn } from './video.js';
+import { initVideo, micBtn, ESTILOS_LORA } from './video.js';
 import { caps, loadCaps, runJob, listModels, encodersFor, short, buildGraph, analyzeWorkflow, prepareWorkflow, Jobs, uploadRef, explain, AuthError, conn, configured, setConn, health } from './runpod.js';
 
 const app = $('#app');
@@ -109,9 +109,17 @@ const jobs = new Jobs({
 }, store.get('jobs', []));
 
 /** Prompt y grafo de una imagen suelta (lo usa el cómic para cada viñeta). */
+/** Palabras clave de los LoRA de estilo puestos: las pide su ficha para que el estilo se note. */
+const conTrig = (text, m) => [...new Set(S.loras.filter((l) => l.trig && caps.loras.includes(l.name) && (!m || loraFit(l.name, m))).map((l) => l.trig)), text].join(', ');
+/** 2 o 3 LoRA de estilo del catálogo que valen para este modelo, con fuerzas al azar: para experimentos raros. */
+function mezclaCrear(m) {
+  const disp = ESTILOS_LORA.map((e) => ({ e, name: caps.loras.find((n) => e.rx.test(n)) })).filter((x) => x.name && loraFit(x.name, m));
+  if (disp.length < 2) return null;
+  return disp.sort(() => Math.random() - 0.5).slice(0, Math.random() < 0.5 ? 3 : 2).map(({ e, name }) => ({ name, strength: Math.round((0.35 + Math.random() * 0.4) * 20) / 20, trig: e.trig }));
+}
 function prepare(text, st, m, o) {
   const mp = params(m);
-  const made = composePrompt({ prompt: text, negative: S.negative, style: st, family: m.family, modelName: m.name, quality: S.quality, hasRef: !!o.hasRef });
+  const made = composePrompt({ prompt: conTrig(text, m), negative: S.negative, style: st, family: m.family, modelName: m.name, quality: S.quality, hasRef: !!o.hasRef });
   const stop = checkLimits({ positive: made.positive, negative: made.negative, hasRef: !!o.hasRef });
   if (stop) return { stop };
   return {
@@ -180,7 +188,7 @@ async function generate(over = {}) {
   const useRef = over.noRef ? null : ref;
   const photoRef = !!useRef && !useRef.clean; // referencia subida (o derivada de una subida)
   const plain = composePrompt({
-    prompt: text, negative: S.negative, style: st, family, modelName: m?.name, quality: S.quality,
+    prompt: wf ? text : conTrig(text, m), negative: S.negative, style: st, family, modelName: m?.name, quality: S.quality,
     hasRef: photoRef, mode: wf ? wf.mode : undefined,
   });
   const stop = checkLimits({ positive: plain.positive, negative: plain.negative, hasRef: photoRef });
@@ -189,7 +197,7 @@ async function generate(over = {}) {
   const llm = !wf && caps.clipsSingle?.find((n) => /qwen3\.?5|gemma4/i.test(n));
   const fix = llm && (caps.server || 0) >= 5 && !over.raw && (S.improve || (S.translate !== false && (looksSpanish(text) || looksSpanish(S.negative))));
   const made = !fix ? plain : composePrompt({
-    prompt: 'CALIMA_IMG', negative: [looksSpanish(S.negative) ? 'CALIMA_USRNEG' : S.negative, 'CALIMA_NEG'].filter(Boolean).join(', '), style: st, family,
+    prompt: conTrig('CALIMA_IMG', m), negative: [looksSpanish(S.negative) ? 'CALIMA_USRNEG' : S.negative, 'CALIMA_NEG'].filter(Boolean).join(', '), style: st, family,
     modelName: m?.name, quality: S.quality, hasRef: photoRef,
   });
   const extra = !fix ? null : { texto: {
@@ -379,7 +387,7 @@ function loraSheet(after) {
     const all = caps.loras.filter((n) => loraMeta(n).arch !== 'wan');
     const good = m ? all.filter((n) => loraFit(n, m) === 2) : [];
     const maybe = m ? all.filter((n) => loraFit(n, m) === 1) : [];
-    const add = (name) => h('button.row', { onclick: () => { if (!S.loras.some((l) => l.name === name)) S.loras.push({ name, strength: 0.8 }); persist(); s.close(); after(); } },
+    const add = (name) => h('button.row', { onclick: () => { if (!S.loras.some((l) => l.name === name)) S.loras.push({ name, strength: 0.8, trig: (ESTILOS_LORA.find((e) => e.rx.test(name)) || {}).trig || '' }); persist(); s.close(); after(); } },
       h('span', short(name), h('small', loraLine(name))), h('em', 'Añadir'));
     s.body.append(h('p.note', m ? `Solo salen los que valen para ${short(m.name)}. Un LoRA le enseña al modelo un estilo, un personaje o un detalle concreto.` : 'Elige antes un modelo.'));
     if (m && !good.length && !maybe.length) s.body.append(h('p.note', all.length ? `Hay ${all.length} LoRA en el volumen, pero ninguno es para este modelo.` : 'Todavía no hay ningún LoRA de imagen en el volumen. Pásale a Claude el enlace del que quieras y lo instala.'));
@@ -435,6 +443,8 @@ function tuneSheet() {
           h('div.row', h('span', short(l.name), h('small', loraFit(l.name, m) ? loraLine(l.name) : 'No vale para este modelo: no se aplica.')), h('button.link.warn', { onclick: () => { S.loras.splice(i, 1); persist(); s.redraw(); } }, 'Quitar')),
           h('div.range', 'Fuerza', h('input', { type: 'range', min: 0, max: 1.5, step: 0.05, value: l.strength, oninput: (e) => { l.strength = Number(e.target.value); e.target.nextSibling.textContent = l.strength.toFixed(2); persist(); } }), h('output', l.strength.toFixed(2))))),
         S.loras.length < 4 ? h('button.row', { onclick: () => loraSheet(s.redraw) }, h('span', 'Añadir LoRA')) : null,
+        h('button.row', { onclick: () => { const x = mezclaCrear(m); if (!x) { toast('No hay dos LoRA de estilo que valgan para este modelo. Prueba con Qwen-Image.', 6000); return; } S.loras = x; persist(); s.redraw(); toast('Mezcla rara: ' + x.map((l) => `${short(l.name)} ${l.strength}`).join(' + '), 6000); } },
+          h('span', '🎲 Mezcla rara de estilos', h('small', 'Pone 2 o 3 LoRA de estilo a la vez con fuerzas al azar. Para experimentar.'))),
         h('h3', 'Prompt'),
         row('Etiquetas de calidad', toggle(S.quality, (v) => { S.quality = v; persist(); }), fam.qpos ? `Añade «${fam.qpos}» por ti` : 'Este modelo no las usa'),
         neg ? h('textarea.inp', { placeholder: 'Lo que no quieres ver, en inglés. Ejemplo: extra fingers, watermark', value: S.negative, oninput: (e) => { S.negative = e.target.value; persist(); } })
