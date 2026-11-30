@@ -38,7 +38,8 @@ const CAMARAS = [['', 'Como diga el guion', ''], ['fija', 'Cámara fija', 'stati
   ['grua', 'Grúa', 'crane shot rising up'], ['dron', 'Dron', 'drone flying forward over the scene'], ['barrido', 'Barrido', 'fast whip pan'], ['vertigo', 'Vértigo', 'dolly zoom with the background stretching'], ['zoom', 'Zoom rápido', 'fast crash zoom in']];
 const vocab = (list) => Object.fromEntries(list.filter((x) => x[0]).map((x) => [x[0], x[2]]));
 const LOOKS = ['Cine', 'Neón', 'Plastilina', 'Pop', 'Anime', 'Foto realista', 'Blanco y negro', 'Años 80', 'Animación 3D', 'Cómic', 'Acuarela', 'Cyberpunk', 'Terror gótico', 'Western', 'Documental', 'Onírico', 'Urbano', 'Tropical',
-  'Anime de acción', 'Anime años 90', 'Anime pastoral', 'Anime oscuro', 'Chibi', 'Manga', 'Rotoscopia', 'Papel recortado', 'Fieltro', 'Pixel art', 'Low poly', 'Tinta china', 'Tiza', 'Dibujo años 30', 'Óleo', 'Collage', 'Vaporwave', 'Boceto a lápiz'];
+  'Anime de acción', 'Anime años 90', 'Anime pastoral', 'Anime oscuro', 'Chibi', 'Manga', 'Rotoscopia', 'Papel recortado', 'Fieltro', 'Pixel art', 'Low poly', 'Tinta china', 'Tiza', 'Dibujo años 30', 'Óleo', 'Collage', 'Vaporwave', 'Boceto a lápiz',
+  'Cine negro', 'Super 8', 'Analógico 35 mm', 'Hora dorada', 'Simétrico pastel', 'Cámara encontrada', 'Ciencia ficción retro', 'Fantasía épica', 'Videoclip 2000', 'Giallo', 'Dron épico', 'Miniatura', 'Stop motion', 'Glitch digital', 'Vidriera', 'Grabado antiguo'];
 const LOOK_EN = {
   Cine: 'cinematic film still, anamorphic lens, dramatic lighting, shallow depth of field, film grain',
   'Neón': 'neon noir, glowing neon signs, wet streets, magenta and cyan light, night',
@@ -76,9 +77,34 @@ const LOOK_EN = {
   Collage: 'surreal cut-and-paste collage animation, vintage magazine photo cutouts, mixed textures, absurd scale',
   Vaporwave: 'vaporwave aesthetic, pink and teal gradients, retro computer graphics, marble statues, glitchy grid horizon',
   'Boceto a lápiz': 'rough pencil sketch animation, graphite lines on paper, visible construction lines, hand drawn',
+  'Cine negro': '1940s film noir, black and white, hard low-key lighting, venetian blind shadows, cigarette smoke, wet night streets',
+  'Super 8': 'Super 8 home movie footage, heavy film grain, light leaks, soft focus, faded warm colors, 1970s',
+  'Analógico 35 mm': 'shot on 35mm Kodak film, natural halation, fine grain, rich skin tones, soft contrast, practical lighting',
+  'Hora dorada': 'golden hour backlight, warm rim light, long soft shadows, lens flare, amber and honey tones',
+  'Simétrico pastel': 'perfectly symmetrical centered framing, flat pastel color palette, meticulous retro production design, deadpan storybook look',
+  'Cámara encontrada': 'found footage, consumer camcorder, shaky handheld, on-camera light, digital noise, night vision moments, raw and unsettling',
+  'Ciencia ficción retro': '1970s retro science fiction film, analog control panels, practical miniatures, soft anamorphic flares, muted orange and teal',
+  'Fantasía épica': 'epic fantasy film, vast landscapes, volumetric god rays, ornate costumes and armor, painterly matte backgrounds, rich colors',
+  'Videoclip 2000': 'early 2000s music video, fisheye lens, glossy high-key lighting, chrome and white sets, saturated colors, lens flares',
+  Giallo: '1970s Italian giallo thriller, saturated red and blue gel lighting, deep blacks, vintage film grain, stylized and lurid',
+  'Dron épico': 'epic aerial cinematography, sweeping wide vistas, tiny figures in huge landscapes, crisp detail, dramatic clouds',
+  Miniatura: 'tilt-shift miniature look, tiny toy-like world seen from above, very shallow depth of field, saturated colors',
+  'Stop motion': 'handcrafted stop motion puppet animation, real fabric and wood textures, miniature sets, slightly jerky frame by frame motion',
+  'Glitch digital': 'datamosh glitch aesthetic, RGB channel split, scan lines, digital compression artifacts, neon accents on dark',
+  Vidriera: 'stained glass animation, luminous colored glass pieces with black lead outlines, light shining through',
+  'Grabado antiguo': 'antique engraving illustration in motion, fine black crosshatching on aged paper, 19th century etching',
 };
-const TRANS = [['', 'Corte'], ['fundido', 'Fundido'], ['negro', 'A negro'], ['destello', 'Destello'], ['deslizar', 'Deslizar'], ['barrido', 'Barrido'], ['zoom', 'Zoom'], ['circulo', 'Círculo'], ['pixel', 'Píxel'], ['disolver', 'Disolver'], ['radial', 'Radial'], ['mezcla', 'Mezcla de todas']];
-const FX = [['', 'Ninguno'], ['cine', 'Cine con bandas'], ['grano', 'Grano de película'], ['vhs', 'VHS'], ['retro', 'Retro'], ['bn', 'Blanco y negro'], ['vibrante', 'Colores vivos'], ['calido', 'Cálido'], ['frio', 'Frío'], ['sueno', 'Resplandor']];
+const TRANS = [['', 'Corte'], ['fundido', 'Fundido'], ['negro', 'A negro'], ['destello', 'Destello'], ['deslizar', 'Deslizar'], ['barrido', 'Barrido'], ['zoom', 'Zoom'], ['circulo', 'Círculo'], ['pixel', 'Píxel'], ['disolver', 'Disolver'], ['radial', 'Radial'], ['desenfoque', 'Desenfoque'], ['gris', 'Paso por gris'], ['persiana', 'Persiana'], ['cortina', 'Cortina'], ['diagonal', 'Diagonal'], ['esquina', 'Desde la esquina'], ['aplastar', 'Aplastar'], ['viento', 'Viento'], ['cubrir', 'Cubrir'], ['destapar', 'Destapar'], ['subir', 'Subir y bajar'], ['suave', 'Deslizar suave'], ['distancia', 'Distancia'], ['recorte', 'Recorte'],
+  ['estilo', 'Según el estilo'], ['cine', 'Mezcla de cine'], ['videoclip', 'Mezcla de videoclip'], ['dibujo', 'Mezcla de dibujo'], ['mezcla', 'Mezcla de todas']];
+const TRANS_VEL = [[0.25, 'Rápida'], [0.45, 'Normal'], [0.8, 'Lenta'], [1.3, 'Muy lenta']];
+/** «Según el estilo»: cada familia de estilos lleva las transiciones que le pegan. */
+const transDe = (look) => (/anime|chibi|manga|c[oó]mic|pixel|low poly|papel|cartoon|l[ií]nea|dibujo|plastilina|fieltro|stop motion|3d/i.test(look || '') ? 'dibujo' : /ne[oó]n|cyber|vapor|glitch|pop|urbano|videoclip|80/i.test(look || '') ? 'videoclip' : 'cine');
+const COLORES = [['', 'Sin tocar'], ['teal', 'Azul y naranja (superproducción)'], ['dorado', 'Dorado'], ['kodak', 'Película Kodak'], ['fuji', 'Película Fuji'], ['noir', 'Cine negro'], ['bleach', 'Lavado (bleach bypass)'], ['technicolor', 'Technicolor'], ['pastel', 'Pastel'], ['desvaido', 'Desvaído'], ['noche', 'Noche americana'], ['matrix', 'Verde digital'], ['sepia', 'Sepia'], ['calido', 'Cálido'], ['frio', 'Frío'], ['vibrante', 'Colores vivos'], ['bn', 'Blanco y negro']];
+/** Paleta fija: la misma frase de color y luz va en todos los planos, para que el estilo no baile. */
+const PALETAS = [['', 'Libre', ''], ['calida', 'Cálida dorada', 'consistent warm golden color palette, amber highlights, soft brown shadows'], ['fria', 'Fría azulada', 'consistent cold blue color palette, steel blue shadows, pale highlights'], ['teal', 'Azul y naranja', 'consistent teal and orange color palette, teal shadows, warm orange skin tones'], ['pastel', 'Pastel', 'consistent soft pastel color palette, low contrast, airy light'], ['neon', 'Neón', 'consistent magenta and cyan neon color palette, deep dark shadows'], ['tierra', 'Tierra apagada', 'consistent muted earth tone palette, desaturated ochre, olive and brown'], ['mono', 'Un solo color', 'consistent monochromatic color palette, a single dominant hue'], ['contraste', 'Alto contraste', 'consistent high contrast look, deep blacks, bright highlights, bold saturated primaries']];
+const LUCES = [['', 'Libre', ''], ['suave', 'Suave', 'soft diffused lighting in every shot'], ['dura', 'Dura con sombras', 'hard directional lighting with strong shadows in every shot'], ['contraluz', 'Contraluz', 'backlit with rim light in every shot'], ['noche', 'Nocturna', 'night time, low-key lighting in every shot'], ['estudio', 'De estudio', 'clean studio lighting in every shot']];
+const FX = [['', 'Ninguno'], ['cine', 'Cine con bandas'], ['grano', 'Grano de película'], ['vhs', 'VHS'], ['retro', 'Retro'], ['bn', 'Blanco y negro'], ['vibrante', 'Colores vivos'], ['calido', 'Cálido'], ['frio', 'Frío'], ['sueno', 'Resplandor'], ['halo', 'Halo en las luces'], ['neon', 'Brillo neón'], ['super8', 'Super 8'], ['antiguo', 'Cine mudo'], ['glitch', 'Glitch'], ['estela', 'Estela de movimiento'], ['espejo', 'Espejo'], ['scope', 'Bandas panorámicas'], ['vineta', 'Viñeta'], ['nitido', 'Más nítido']];
+const FX2 = [['', 'Ninguno'], ...FX.slice(1)];
 const QUAL = [[0, '480p'], [720, 'HD 720p'], [1080, 'Full HD 1080p']];
 const TRI = { auto: 'Que decida la IA', si: 'Sí', no: 'No' };
 const NEG = 'static, frozen, blurry, low quality, distorted face, extra limbs, deformed hands, text, subtitles, watermark, jpeg artifacts';
@@ -1180,7 +1206,9 @@ Use one to three characters. All characters are adults.`;
     } };
   }
   const esCanvas = () => !D.auto.kind && D.kind === 'canvas';
-  const montaje = () => ({ trans: esCanvas() ? 'fundido' : (D.trans || ''), efecto: D.fx || '', calidad: D.q || 0, fluido: !!D.smooth, vertical: D.ratio === '9:16', shot: tramo(), recorta: !!D.beat,
+  const ancla = () => [(PALETAS.find((x) => x[0] === (D.paleta || '')) || [])[2], (LUCES.find((x) => x[0] === (D.luz || '')) || [])[2]].filter(Boolean).join(', ');
+  const looksFijos = () => { const a = ancla(); return a ? Object.fromEntries(Object.entries(LOOK_EN).map(([k, v]) => [k, v + ', ' + a])) : LOOK_EN; };
+  const montaje = () => ({ trans: esCanvas() ? 'fundido' : (D.trans === 'estilo' ? transDe(D.look) : (D.trans || '')), trans_dur: D.transVel || 0.45, color: D.color || '', iguala: D.iguala !== false, efecto: [D.fx, D.fx2].filter(Boolean).join('+'), calidad: D.q || 0, fluido: !!D.smooth, vertical: D.ratio === '9:16', shot: tramo(), recorta: !!D.beat,
     bucle: esCanvas() ? 8 : 0, letra_pos: esCanvas() ? '' : (D.lyr || ''), letra_modo: D.lyrStyle || '', norm: D.norm !== false, sonido_planos: D.sonidoLtx === 'si' || (D.sonidoLtx !== 'no' && (!D.song || !!foleyPass())), ia: esCanvas() ? null : [foleyPass(), efectoLtx(), mejoraIA()].filter(Boolean) });
 
   /** Lo que tarda y cuesta, a ojo: un plano son unos dos minutos de gráfica de 24 GB. */
@@ -1378,7 +1406,7 @@ Use one to three characters. All characters are adults.`;
       chars: D.chars.filter((c) => c.look.trim()).map((c) => ({ name: c.name, look: c.look, ...(c.ref && c.refUp ? { ref: c.ref } : {}) })), has_ref: D.chars.some((c) => c.upload),
       plano_ref: conLtx() ? aLtx(plantillaRef(false)) : plantillaRef(false), plano_voz_ref: D.song && D.lips !== 'no' ? plantillaRef(true) : null,
       plano_baile: D.song && D.dance !== 'no' ? plantillaBaile(false) : null, plano_baile_ref: D.song && D.dance !== 'no' ? plantillaBaile(true) : null, fade: D.fade ? 0.6 : 0,
-      kinds: KINDS, looks: LOOK_EN, llm: llmGraph({ llm: llmName(), prompt: 'x', maxLength: 1200, seed: 1 }), plano: conLtx() ? aLtx(t.workflow) : t.workflow, motor: conLtx() ? 'LTX-2.5' : 'Wan 2.2',
+      kinds: KINDS, looks: looksFijos(), llm: llmGraph({ llm: llmName(), prompt: 'x', maxLength: 1200, seed: 1 }), plano: conLtx() ? aLtx(t.workflow) : t.workflow, motor: conLtx() ? 'LTX-2.5' : 'Wan 2.2',
       plano_voz: D.song && D.lips !== 'no' ? plantillaVoz() : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), planos: vocab(PLANOS), camaras: vocab(CAMARAS), places: (D.places || []).filter((x) => x.look.trim() && x.id.trim()), props: (D.props || []).filter((x) => x.look.trim() && x.id.trim()), palette: D.palette || '', ...montaje(), shot: SHOT, revisar: !!D.rev, compas: !!D.beatOn && !!D.song, plano_mov: D.song && D.dance !== 'no' ? plantillaMov(false) : null, plano_mov_ref: D.song && D.dance !== 'no' ? plantillaMov(true) : null, supervisar: D.sup !== false, voces: D.voz !== false, auto_ref: D.autoRef !== false && !!qwenFiles(), habla: !!D.habla,
     };
   }
@@ -1430,6 +1458,8 @@ Allowed values:
 - lips, dance: auto, si, no
 - trans: ${TRANS.map((x) => (x[0] || 'corte') + ' (' + x[1] + ')').join(', ')}
 - fx: ${FX.map((x) => (x[0] || 'ninguno') + ' (' + x[1] + ')').join(', ')}
+- color (colour grade): ${COLORES.map((x) => (x[0] || 'ninguno') + ' (' + x[1] + ')').join(', ')}
+- paleta (fixed palette in every shot): ${PALETAS.map((x) => (x[0] || 'libre') + ' (' + x[1] + ')').join(', ')}
 - q: 0, 720, 1080. smooth: true or false
 - lyr (lyrics on screen, lyric video): no, abajo, centro, arriba
 - shot "plano": ${ids(PLANOS)}
@@ -1461,6 +1491,8 @@ User: ${texto.trim()}`;
       for (const k of ['lips', 'dance']) if (TRI[r[k]]) { D[k] = r[k]; D.asked = true; }
       if (r.trans !== undefined && has(TRANS, r.trans === 'corte' ? '' : r.trans)) D.trans = r.trans === 'corte' ? '' : r.trans;
       if (r.fx !== undefined && has(FX, r.fx === 'ninguno' ? '' : r.fx)) D.fx = r.fx === 'ninguno' ? '' : r.fx;
+      if (r.color !== undefined && has(COLORES, r.color === 'ninguno' ? '' : r.color)) D.color = r.color === 'ninguno' ? '' : r.color;
+      if (r.paleta !== undefined && has(PALETAS, r.paleta === 'libre' ? '' : r.paleta)) D.paleta = r.paleta === 'libre' ? '' : r.paleta;
       if ([0, 720, 1080].includes(Number(r.q)) && r.q !== undefined) D.q = Number(r.q);
       if (typeof r.smooth === 'boolean') D.smooth = r.smooth;
       if (['no', 'abajo', 'centro', 'arriba'].includes(r.lyr)) D.lyr = r.lyr === 'no' ? '' : r.lyr;
@@ -1642,7 +1674,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     const files = wanFiles();
     if (!files) return { stop: 'Faltan los modelos de vídeo (Wan 2.2) en el volumen.' };
     const [w, hh] = SIZES[D.ratio] || SIZES['16:9'];
-    const look = LOOK_EN[D.look] || '';
+    const look = looksFijos()[D.look] || '';
     const prefix = `calima/${D.id}-${pad(i + 1)}-${Date.now().toString(36)}`;
     const motion = [s.motion, vocab(CAMARAS)[s.cam] || '', look].filter(Boolean).join('. ');
     const encuadre = vocab(PLANOS)[s.plano] ? vocab(PLANOS)[s.plano] + '. ' : '';
@@ -2469,6 +2501,8 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       h('button.row', { disabled: working, onclick: () => { D.auto.look = !D.auto.look; save(); paint(); } }, h('span', 'Que lo decida la IA'), h('em', D.auto.look ? 'Sí' : 'No')),
       !D.auto.look && /Anime|Chibi|Manga/.test(D.look) && m && !/noob|illustrious|anim|pony(?!.*realis)/i.test(m.name) ? h('p.note', 'Para los estilos de anime sale mucho mejor con NoobAI o Illustrious: cámbialo en la pantalla de Imagen.') : null,
       D.auto.look ? null : h('div.chips', { style: { margin: '0', padding: '0 0 6px' } }, LOOKS.map((l) => h('button', { class: l === D.look ? 'chip on' : 'chip', disabled: working, onclick: () => { D.look = l; save(); paint(); } }, l))),
+      h('div.row', h('span', 'Paleta fija', h('small', 'La misma frase de color en todos los planos: es lo que más ata el estilo.')), sel(PALETAS.map((x) => [x[0], x[1]]), D.paleta || '', (v) => { D.paleta = v; })),
+      h('div.row', h('span', 'Luz fija', h('small', 'La misma luz en todos los planos.')), sel(LUCES.map((x) => [x[0], x[1]]), D.luz || '', (v) => { D.luz = v; })),
       ltxFiles() ? [h('h3', 'Motor de vídeo'),
         h('div.row', h('span', 'Planos que no cantan', h('small', D.motor === 'ltx' ? 'LTX-2.5: sale a 720p y con movimiento más rico. Los planos que cantan siguen con el modelo de labios.' : 'Wan 2.2: el de siempre, 480p.')), sel([['ltx', 'LTX-2.5 (recomendado)'], ['', 'Wan 2.2']], D.motor || '', (v) => { D.motor = v; })),
         D.motor === 'ltx' && ltxLibreFiles() ? h('button.row', { disabled: working, onclick: () => { store.set('ltxLibre', !store.get('ltxLibre', false)); paint(); } }, h('span', 'NSFW (contenido adulto)', h('small', 'Activado: los vídeos se ruedan con la versión sin censura de LTX, que no suaviza ni bloquea desnudos, sangre o violencia. Se queda así para todos los proyectos hasta que lo cambies.')), h('em', { style: store.get('ltxLibre', false) ? { color: 'var(--calima)', fontWeight: 700 } : null }, store.get('ltxLibre', false) ? 'ACTIVADO' : 'Desactivado')) : null,
@@ -2496,7 +2530,11 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         D.dance !== 'no' ? h('div.row', h('span', 'Intensidad del baile'), sel(FUERZA, D.damp || '高', (v) => { D.damp = v; })) : null] : null,
       h('h3', 'Montaje'),
       h('div.row', h('span', 'Transición entre planos'), sel(TRANS, D.trans, (v) => { D.trans = v; })),
+      D.trans ? h('div.row', h('span', 'Velocidad de la transición'), sel(TRANS_VEL, D.transVel || 0.45, (v) => { D.transVel = Number(v); })) : null,
+      h('div.row', h('span', 'Color de cine', h('small', 'El etalonaje: un mismo color para todo el vídeo, puesto al montar.')), sel(COLORES, D.color || '', (v) => { D.color = v; })),
       h('div.row', h('span', 'Efecto'), sel(FX, D.fx, (v) => { D.fx = v; })),
+      D.fx ? h('div.row', h('span', 'Segundo efecto', h('small', 'Se suma al primero.')), sel(FX2.filter((x) => x[0] !== D.fx), D.fx2 || '', (v) => { D.fx2 = v; })) : null,
+      h('button.row', { disabled: working, onclick: () => { D.iguala = D.iguala === false; save(); paint(); } }, h('span', 'Igualar el color entre planos', h('small', 'Al montar mide la luz, el tinte y la saturación de cada plano y los acerca entre sí, para que el vídeo no salte de color de un plano a otro.')), h('em', D.iguala !== false ? 'Sí' : 'No')),
       D.song ? h('button.row', { disabled: working, onclick: () => { D.beatOn = !D.beatOn; save(); paint(); } }, h('span', 'Cortes al compás', h('small', D.beat ? `${D.beat.bpm} BPM: cada plano dura ${D.beat.golpes} golpes (${D.beat.shot.toFixed(2)} s) y cambia justo en el golpe.` : 'Detecta el tempo de la canción y hace que cada cambio de plano caiga en un golpe. Los planos salen algo más cortos.')), h('em', D.beatOn ? 'Sí' : 'No')) : null,
       h('button.row', { disabled: working, onclick: () => { D.sup = D.sup === false; save(); paint(); } }, h('span', 'Supervisor de calidad', h('small', 'Al acabar los planos, la IA mira un fotograma de cada uno junto a tu referencia: si no eres tú, no se parece a lo pedido o sale deforme, lo repite una vez. Añade unos minutos.')), h('em', D.sup !== false ? 'Sí' : 'No')),
       h('button.row', { disabled: working, onclick: () => { D.rev = !D.rev; save(); paint(); } }, h('span', 'Revisar los planos antes de montar', h('small', 'Se para con todos los planos hechos y te enseña una hoja con un fotograma de cada uno: repites los que fallen y montas tú.')), h('em', D.rev ? 'Sí' : 'No')),
@@ -2650,7 +2688,8 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     return { nombre: `Videoclip «${D.nombre || 'sin nombre'}»`,
       resumen: D.shots.length ? D.shots.slice(0, 14).map((s, i) => `Shot ${i + 1}: ${String(s.image || '').slice(0, 140)}${s.say ? ` — says: ${s.say}` : ''}`).join('\n') : 'No shots yet.',
       campos: { nombre: { valor: D.nombre || '' }, idea: { valor: D.idea }, notas: { valor: D.director || '', tipo: 'director notes: shots, camera, rhythm, what must happen; free text' }, estilo: { valor: D.look, opciones: LOOKS },
-        formato: { valor: D.ratio, opciones: ['16:9', '9:16', '1:1'] }, tipo: { valor: D.kind, opciones: KINDS.map((k) => k.id) } },
+        formato: { valor: D.ratio, opciones: ['16:9', '9:16', '1:1'] }, tipo: { valor: D.kind, opciones: KINDS.map((k) => k.id) },
+        transicion: { valor: D.trans || 'corte', opciones: TRANS.map((x) => x[0] || 'corte') }, color: { valor: D.color || 'ninguno', opciones: COLORES.map((x) => x[0] || 'ninguno') }, efecto: { valor: D.fx || 'ninguno', opciones: FX.map((x) => x[0] || 'ninguno') }, paleta: { valor: D.paleta || 'libre', opciones: PALETAS.map((x) => x[0] || 'libre') } },
       aplica(k) {
         if (busy || running > 0 || piloting) return toast('Hay un rodaje en marcha: espera a que termine.');
         if (k.nombre != null) D.nombre = String(k.nombre).slice(0, 60);
@@ -2658,6 +2697,8 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         if (k.notas != null) D.director = String(k.notas).slice(0, 3000);
         if (k.estilo != null && LOOKS.includes(k.estilo)) { D.look = k.estilo; D.auto = { ...(D.auto || {}), look: false }; }
         if (k.formato != null && ['16:9', '9:16', '1:1'].includes(k.formato)) D.ratio = k.formato;
+        const pon = (lista, v, vacio, campo) => { const x = v === vacio ? '' : v; if (v != null && lista.some((y) => y[0] === x)) D[campo] = x; };
+        pon(TRANS, k.transicion, 'corte', 'trans'); pon(COLORES, k.color, 'ninguno', 'color'); pon(FX, k.efecto, 'ninguno', 'fx'); pon(PALETAS, k.paleta, 'libre', 'paleta');
         if (k.tipo != null && KINDS.some((x) => x.id === k.tipo)) { D.kind = k.tipo; D.auto = { ...(D.auto || {}), kind: false }; }
         save(); paint();
       } };
