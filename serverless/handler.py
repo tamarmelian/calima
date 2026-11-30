@@ -631,9 +631,11 @@ def op_minis(inp):
             continue
         if not os.path.isfile(p) or os.path.getsize(p) < 1000:
             continue
-        mini = p + ".mini.jpg"
+        ancho = max(120, min(640, int(inp.get("ancho") or 240)))
+        mini = p + (".mini.jpg" if ancho == 240 else ".mini%d.jpg" % ancho)
         if not os.path.isfile(mini) or os.path.getmtime(mini) < os.path.getmtime(p):
-            subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-ss", "2", "-i", p, "-frames:v", "1", "-vf", "scale=240:-2", "-q:v", "6", mini], capture_output=True, timeout=60)
+            salto = [] if name.lower().endswith((".jpg", ".jpeg", ".png", ".webp")) else ["-ss", "2"]
+            subprocess.run([_ffmpeg(), "-y", "-loglevel", "error"] + salto + ["-i", p, "-frames:v", "1", "-vf", "scale=%d:-2" % ancho, "-q:v", "5", mini], capture_output=True, timeout=60)
         if os.path.isfile(mini) and os.path.getsize(mini) > 0:
             with open(mini, "rb") as fh:
                 out[name] = base64.b64encode(fh.read()).decode("ascii")
@@ -2457,12 +2459,26 @@ def op_director(inp, avisa=lambda d: None):
             orden.insert(0, mejor)
     if _PARTE[0] and _PARTE[0]["k"] and semilla_ref >= 0:      # la referencia automática la saca la principal con su primer plano: se espera a que exista
         t_w = time.time()
-        while not os.path.isfile(_pfile(pid, name(semilla_ref))) and time.time() - t_w < 420:
+        objetivo = _pfile(pid, "b%03d.jpg" % (semilla_ref + 1)) if inp.get("storyboard") else _pfile(pid, name(semilla_ref))
+        while not os.path.isfile(objetivo) and time.time() - t_w < 420:
             time.sleep(6)
         est = _estado_read(pid)
         c = est.get("concept") or c
         prota = c["chars"][0] if c.get("chars") else None
         orden = [k for k in orden if k != semilla_ref]
+    if inp.get("storyboard"):
+        for n_ in inp.get("rebocetar") or []:      # los bocetos que el artista quiere de nuevo
+            try:
+                k_ = int(n_) - 1
+            except (TypeError, ValueError):
+                continue
+            if 0 <= k_ < len(est["shots"]) and est["shots"][k_].get("boceto"):
+                try:
+                    os.remove(_pfile(pid, est["shots"][k_]["boceto"]))
+                except OSError:
+                    pass
+                est["shots"][k_].pop("boceto", None)
+                est["shots"][k_]["seed"] = int(est["shots"][k_].get("seed") or 0) + 7919      # otra semilla: otra imagen
     try:
         _refs_al_estilo(pid, c, inp, look_en, paso)
     except Exception as exc:
@@ -2527,7 +2543,8 @@ def op_director(inp, avisa=lambda d: None):
                 s["state"], s["note"] = "blocked", stop
                 continue
             canta = act == "sing" and puede_voz and audio and not s.get("sin_voz")
-            paso("planos", "Generando el plano %d de %d%s" % (i + 1, total, " (canta)" if canta else " (baila)" if act == "dance" else ""))
+            if not inp.get("storyboard"):
+                paso("planos", "Generando el plano %d de %d%s" % (i + 1, total, " (canta)" if canta else " (baila)" if act == "dance" else ""))
             tag = "%s-%03d-%d" % (pid, i + 1, int(time.time()))
 
             # personajes con imagen de referencia que salen en este plano: su cara y su ropa se copian de la imagen
@@ -2558,9 +2575,16 @@ def op_director(inp, avisa=lambda d: None):
                     _ancla_estilo(wf, 0.6 if s.get("ancla") else 0.5)      # dibujos y materiales: el final del plano no se escapa a foto
                 return wf, copias
 
-            def lanza(tpl, cortes, refs=(), elegir=False):
+            def lanza(tpl, cortes, refs=(), elegir=False, usa_boceto=False):
                 wf, copias = prepara(tpl, refs)
                 tomas = []
+                if usa_boceto and s.get("boceto") and os.path.isfile(_pfile(pid, s["boceto"])):      # modo guiado: se anima la imagen que aprobó el artista
+                    fb = next((k for k in ("l_fit", "w_fit") if isinstance((wf.get(k) or {}).get("inputs", {}).get("image"), list)), None)
+                    if fb:
+                        copias.append({"pid": pid, "name": s["boceto"], "as": tag + "-boceto.jpg"})
+                        wf["boceto_in"] = {"class_type": "LoadImage", "inputs": {"image": tag + "-boceto.jpg"}}
+                        wf[fb]["inputs"]["image"] = ["boceto_in", 0]
+                        elegir = False
                 n_cand = max(0, min(3, int(inp.get("candidatos") or 0)))
                 fuente = next((k for k in ("l_fit", "w_fit") if isinstance((wf.get(k) or {}).get("inputs", {}).get("image"), list)), None)
                 if elegir and n_cand > 1 and fuente and not s.get("sin_cand") and time.time() - t0 < budget * 0.8:
@@ -2614,6 +2638,40 @@ def op_director(inp, avisa=lambda d: None):
                             os.remove(os.path.join(COMFY, "input", t_))
                         except OSError:
                             pass
+            if inp.get("storyboard"):               # modo guiado: primero el guion gráfico (solo la imagen de cada plano); se anima cuando el artista lo aprueba
+                if not (s.get("boceto") and os.path.isfile(_pfile(pid, s["boceto"]))):
+                    paso("storyboard", "Dibujando el guion gráfico: plano %d de %d" % (i + 1, total))
+                    tpl_b = inp.get("plano_ref") if (con_ref and isinstance(inp.get("plano_ref"), dict)) else inp.get("plano")
+                    try:
+                        wb, cb = prepara(tpl_b, con_ref if tpl_b is inp.get("plano_ref") else ())
+                        fb = next((k for k in ("l_fit", "w_fit") if isinstance((wb.get(k) or {}).get("inputs", {}).get("image"), list)), None)
+                        if fb:
+                            src = wb[fb]["inputs"]["image"]
+                            vivos, cola = set(), [src[0]]
+                            while cola:
+                                nid = cola.pop()
+                                if nid in vivos or nid not in wb:
+                                    continue
+                                vivos.add(nid)
+                                cola += [v[0] for v in wb[nid].get("inputs", {}).values() if isinstance(v, list) and len(v) == 2 and isinstance(v[0], str)]
+                            w2 = {nid: wb[nid] for nid in vivos}
+                            w2["b_save"] = {"class_type": "SaveImage", "inputs": {"images": src, "filename_prefix": "calima/bo-%s" % tag}}
+                            r = run_prompt({"workflow": w2, "timeout": 600, "copias": cb})
+                            img = next((x for x in r.get("images") or [] if str(x.get("mime", "")).startswith("image/")), None)
+                            if img:
+                                from PIL import Image
+                                nombre_b = "b%03d.jpg" % (i + 1)
+                                Image.open(io.BytesIO(base64.b64decode(img["data"]))).convert("RGB").save(_pfile(pid, nombre_b), "JPEG", quality=92)
+                                s["boceto"] = nombre_b
+                                s.pop("note", None)
+                                if i == semilla_ref and prota is not None and not prota.get("ref"):
+                                    _autoref(pid, _pfile(pid, nombre_b), prota)      # el protagonista sale igual en el resto de bocetos
+                            else:
+                                s["note"] = json.dumps(r.get("detail") or "sin imagen", ensure_ascii=False)[:200]
+                    except Exception as exc:
+                        s["note"] = str(exc)[:200]
+                    _estado_write(pid, est)
+                continue
             out, motor = {}, ""
             # copiar el movimiento del artista: si subió un vídeo guía, los planos de baile lo siguen
             guia = _pfile(pid, "movimiento.mp4")
@@ -2701,7 +2759,7 @@ def op_director(inp, avisa=lambda d: None):
                         pass
             tpl_ref = inp.get("plano_voz_ref" if canta else "plano_ref")
             if con_ref and isinstance(tpl_ref, dict) and not s.get("sin_ref") and not out.get("saved"):
-                out = lanza(tpl_ref, corte_voz, con_ref, elegir=not canta)
+                out = lanza(tpl_ref, corte_voz, con_ref, elegir=not canta, usa_boceto=not canta)
                 motor = "Qwen Edit + " + ((inp.get("motor_voz") or "Wan S2V") if canta else str(inp.get("motor") or "Wan 2.2"))
                 if not out.get("saved"):                # si la referencia falla, el plano sale por el camino normal
                     s["sin_ref"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
@@ -2725,7 +2783,7 @@ def op_director(inp, avisa=lambda d: None):
                 if not out.get("saved"):            # si el modelo de labios falla, el plano sale igual sin cantar
                     s["sin_voz"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
             if not out.get("saved"):
-                out = lanza(inp["plano"], [], elegir=True)
+                out = lanza(inp["plano"], [], elegir=True, usa_boceto=True)
                 motor = str(inp.get("motor") or "Wan 2.2")
             if out.get("saved"):
                 s["motor"] = motor
@@ -2746,6 +2804,20 @@ def op_director(inp, avisa=lambda d: None):
             _estado_write(pid, est)
         # el supervisor: el modelo de texto, que también ve, mira un fotograma de cada plano junto a la referencia y manda repetir los que fallan
         # los planos que fallaron se repiten solos (hasta dos veces cada uno) antes de dar el trabajo por acabado: así no hay que darle a «rehacer» una y otra vez
+        if inp.get("storyboard"):
+            if _PARTE[0]:
+                for j in list(_PARTE[0]["mios"]):
+                    _suelta(pid, j)
+                if _PARTE[0]["k"]:
+                    return {"parte_hecha": True, "planos": sorted(_PARTE[0]["mios"]), "seconds": round(time.time() - t0, 1)}
+                t_w = time.time()
+                while _cogidos(pid, len(est["shots"])) and time.time() - t_w < 240:
+                    time.sleep(5)
+                _estado_write(pid, est)
+                _PARTE[0] = None
+            _gasto(est, t0)
+            paso("storyboard", "Guion gráfico listo para revisar")
+            return {"storyboard": True, "estado": est, "seconds": round(time.time() - t0, 1)}
         if _PARTE[0]:
             for j in list(_PARTE[0]["mios"]):
                 _suelta(pid, j)
