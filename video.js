@@ -3,7 +3,7 @@
 // une los planos con la canción y el resultado baja a trozos a este dispositivo.
 import { $, h, toast, store, gallery, trozos, makeThumb, toJpeg, fitImage, saveFiles, loadBitmap, plegar } from './core.js';
 import { sizeFor } from './data.js';
-import { caps, short, runJob, runJobRapido, rp, uploadRef, explain, loadCaps } from './runpod.js';
+import { caps, short, runJob, runJobRapido, rp, uploadRef, explain, loadCaps, notaGpu } from './runpod.js';
 import { llmGraph, parseJson, COMIC_STYLES } from './comic.js';
 import { initHistorias, TIPOS } from './historias.js';
 import { gustosTexto } from './asistente.js';
@@ -36,7 +36,12 @@ const PLANOS = [['', 'Como diga el guion', ''], ['general', 'Plano general', 'wi
 const CAMARAS = [['', 'Como diga el guion', ''], ['fija', 'Cámara fija', 'static locked-off camera'], ['acercar', 'Acercarse', 'slow dolly push in towards the subject'], ['alejar', 'Alejarse', 'slow dolly pull back revealing the scene'],
   ['pan_izq', 'Panorámica a la izquierda', 'the camera pans left'], ['pan_der', 'Panorámica a la derecha', 'the camera pans right'], ['tilt_arriba', 'Subir la mirada', 'the camera tilts up'], ['tilt_abajo', 'Bajar la mirada', 'the camera tilts down'],
   ['orbita', 'Órbita', 'the camera orbits around the subject'], ['travelling', 'Travelling', 'tracking shot following the subject'], ['mano', 'Cámara en mano', 'handheld camera with natural shake'],
-  ['grua', 'Grúa', 'crane shot rising up'], ['dron', 'Dron', 'drone flying forward over the scene'], ['barrido', 'Barrido', 'fast whip pan'], ['vertigo', 'Vértigo', 'dolly zoom with the background stretching'], ['zoom', 'Zoom rápido', 'fast crash zoom in']];
+  ['grua', 'Grúa', 'crane shot rising up'], ['dron', 'Dron', 'drone flying forward over the scene'], ['barrido', 'Barrido', 'fast whip pan'], ['vertigo', 'Vértigo', 'dolly zoom with the background stretching'], ['zoom', 'Zoom rápido', 'fast crash zoom in'],
+  ['truck_izq', 'Lateral a la izquierda', 'the camera trucks sideways to the left, parallel to the subject'], ['truck_der', 'Lateral a la derecha', 'the camera trucks sideways to the right, parallel to the subject'],
+  ['grua_baja', 'Grúa bajando', 'crane shot descending from above down to eye level'], ['arco', 'Arco', 'the camera arcs halfway around the subject'],
+  ['pov', 'Subjetivo', 'first person point of view shot through the eyes of the character'], ['enfoque', 'Cambio de foco', 'rack focus from the foreground to the subject behind'],
+  ['bala', 'Tiempo bala', 'bullet time, the action freezes while the camera circles around it'], ['aereo', 'Alejamiento aéreo', 'aerial pullback rising up and away to reveal the whole landscape'],
+  ['snorricam', 'Snorricam', 'snorricam rig, the camera is fixed to the character body, the face stays centered while the world moves around'], ['zoom_lento', 'Zoom lento', 'very slow zoom in towards the subject']];
 const vocab = (list) => Object.fromEntries(list.filter((x) => x[0]).map((x) => [x[0], x[2]]));
 const LOOKS = ['Cine', 'Neón', 'Plastilina', 'Pop', 'Anime', 'Foto realista', 'Blanco y negro', 'Años 80', 'Animación 3D', 'Cómic', 'Acuarela', 'Cyberpunk', 'Terror gótico', 'Western', 'Documental', 'Onírico', 'Urbano', 'Tropical',
   'Anime de acción', 'Anime años 90', 'Anime pastoral', 'Anime oscuro', 'Chibi', 'Manga', 'Rotoscopia', 'Papel recortado', 'Fieltro', 'Pixel art', 'Low poly', 'Tinta china', 'Tiza', 'Dibujo años 30', 'Óleo', 'Collage', 'Vaporwave', 'Boceto a lápiz',
@@ -175,6 +180,19 @@ function muestras(opts, activas, toca, pinta) {
   marca();
   return caja;
 }
+const CUERPOS = [['', 'Libre', ''], ['digital', 'Digital de cine', 'shot on a modern digital cinema camera, clean and sharp'], ['35mm', 'Película 35 mm', 'shot on 35mm film, organic film grain, gentle halation'],
+  ['16mm', 'Película 16 mm', 'shot on 16mm film, visible grain, softer detail'], ['super8', 'Super 8', 'Super 8 home movie film, heavy grain, faded colors, light leaks'],
+  ['dv', 'Videocámara DV', 'early 2000s DV camcorder footage, video look, slightly blown highlights'], ['imax', 'IMAX 65 mm', 'shot on IMAX 65mm film, immense detail, huge dynamic range']];
+const LENTES = [['', 'Libre', ''], ['nitida', 'Limpia y nítida', 'clean sharp modern prime lens'], ['anamorfica', 'Anamórfica', 'anamorphic lens, oval bokeh, horizontal lens flares'],
+  ['vintage', 'Anamórfica vintage', 'vintage anamorphic lens, soft edges, blue streak flares'], ['calida', 'Vintage cálida', 'warm vintage lens, gentle softness, low contrast'],
+  ['halation', 'Halation', 'glowing halation around the highlights, dreamy diffusion filter'], ['angular', 'Gran angular', 'wide angle 24mm lens, deep perspective, straight verticals'], ['tele', 'Teleobjetivo', 'long telephoto lens, compressed background']];
+const APERTURAS = [['', 'Libre', ''], ['f14', 'f/1.4 · fondo muy desenfocado', 'shot wide open at f/1.4, very shallow depth of field, creamy bokeh'], ['f4', 'f/4 · equilibrado', 'moderate depth of field at f/4'],
+  ['f11', 'f/11 · todo enfocado', 'deep focus at f/11, everything sharp from foreground to background']];
+const EPOCAS = [['', 'Actual', ''], ['20s', 'Años 20', 'set in the 1920s'], ['50s', 'Años 50', 'set in the 1950s'], ['70s', 'Años 70', 'set in the 1970s'], ['80s', 'Años 80', 'set in the 1980s'],
+  ['90s', 'Años 90', 'set in the late 1990s'], ['futuro', 'Futuro cercano', 'set in the near future'], ['medieval', 'Edad Media', 'set in medieval times']];
+const TEMPOS = [['', 'Normal', ''], ['pausado', 'Pausado', 'Tempo: slow and contemplative. Long takes, gentle camera moves, linger on faces, hands and places.'],
+  ['nervioso', 'Frenético', 'Tempo: fast and energetic. Strong framing changes from shot to shot, dynamic camera moves, constant action.']];
+const fotoDe = (lista, v) => (lista.find((x) => x[0] === (v || '')) || [])[2] || '';
 const LUCES = [['', 'Libre', ''], ['suave', 'Suave', 'soft diffused lighting in every shot'], ['dura', 'Dura con sombras', 'hard directional lighting with strong shadows in every shot'], ['contraluz', 'Contraluz', 'backlit with rim light in every shot'], ['noche', 'Nocturna', 'night time, low-key lighting in every shot'], ['estudio', 'De estudio', 'clean studio lighting in every shot']];
 const FX = [['', 'Ninguno'], ['cine', 'Cine con bandas'], ['grano', 'Grano de película'], ['vhs', 'VHS'], ['retro', 'Retro'], ['bn', 'Blanco y negro'], ['vibrante', 'Colores vivos'], ['calido', 'Cálido'], ['frio', 'Frío'], ['sueno', 'Resplandor'], ['halo', 'Halo en las luces'], ['neon', 'Brillo neón'], ['super8', 'Super 8'], ['antiguo', 'Cine mudo'], ['glitch', 'Glitch'], ['estela', 'Estela de movimiento'], ['espejo', 'Espejo'], ['scope', 'Bandas panorámicas'], ['vineta', 'Viñeta'], ['nitido', 'Más nítido']];
 const FX2 = [['', 'Ninguno'], ...FX.slice(1)];
@@ -801,6 +819,7 @@ export function initVideo(ctx) {
     lips: 'auto', dance: 'auto', asked: false, trans: 'fundido', fx: '', q: 0, smooth: false, places: [], props: [], palette: '', motor: 'ltx',
   });
   let D = Object.assign(blank(), { graficas: store.get('graficas', 1) }, store.get('video', {}));
+  let apoyando = false;      // lanzando gráficas de apoyo (para no lanzar dos veces)
   if (D.motor === undefined && !D.shots.length) D.motor = 'ltx';      // LTX-2.5 es el motor de partida; Wan queda como alternativa (y entra solo si LTX no está en el volumen)
   D.auto = D.auto || { kind: false, look: false };
   D = Object.assign({ lips: 'auto', dance: 'auto', asked: false, trans: 'fundido', fx: '', q: 0, smooth: false, places: [], props: [], palette: '' }, D);
@@ -1526,7 +1545,8 @@ Use one to three characters. All characters are adults.`;
     } };
   }
   const esCanvas = () => !D.auto.kind && D.kind === 'canvas';
-  const ancla = () => [(PALETAS.find((x) => x[0] === (D.paleta || '')) || [])[2], (LUCES.find((x) => x[0] === (D.luz || '')) || [])[2]].filter(Boolean).join(', ');
+  const ancla = () => [(PALETAS.find((x) => x[0] === (D.paleta || '')) || [])[2], (LUCES.find((x) => x[0] === (D.luz || '')) || [])[2],
+    fotoDe(CUERPOS, D.cuerpo), fotoDe(LENTES, D.lente), fotoDe(APERTURAS, D.apert), D.epoca ? fotoDe(EPOCAS, D.epoca) + ', period accurate clothes, objects and vehicles' : ''].filter(Boolean).join(', ');
   const looksFijos = () => { const a = ancla(); return a ? Object.fromEntries(Object.entries(LOOK_EN).map(([k, v]) => [k, v + ', ' + a])) : LOOK_EN; };
   const montaje = () => ({ trans: esCanvas() ? 'fundido' : (D.trans === 'estilo' ? transDe(D.look) : (D.trans || '')), trans_dur: D.transVel || 0.45, color: D.color || '', iguala: D.iguala !== false, efecto: [D.fx, D.fx2].filter(Boolean).join('+'), calidad: D.q || 0, fluido: !!D.smooth, vertical: D.ratio === '9:16', shot: tramo(), recorta: !!D.beat, sonido_vol: D.sonidoVol ?? 0.35,
     bucle: esCanvas() ? 8 : 0, letra_pos: esCanvas() ? '' : (D.lyr || ''), letra_modo: D.lyrStyle || '', norm: D.norm !== false, sonido_planos: D.sonidoLtx === 'si' || (D.sonidoLtx !== 'no' && (!D.song || !!foleyPass())), ia: esCanvas() ? null : [foleyPass(), efectoLtx(), mejoraIA()].filter(Boolean) });
@@ -1614,8 +1634,18 @@ Use one to three characters. All characters are adults.`;
           i === idx ? h('small', prog.msg + (k === 'planos' && prog.total ? ` · quedan ${estimate(prog.total - prog.hechos).split(',')[0]}` : '')) : null,
           i === idx && k === 'planos' && prog.total ? h('div.barra', h('b', { style: { width: Math.max(3, pct) + '%' } })) : null,
           i === idx && k === 'planos' && prog.total ? tira(prog.total, prog.hechos) : null))),
-      h('p.note', 'Trabaja sola en RunPod: puedes bloquear el móvil o cerrar la app y volver luego.'),
+      prog?.fase === 'planos' ? masGraficas() : null,
+      h('p.note', `Trabaja sola en RunPod${prog?.gpu ? ` (${String(prog.gpu).replace(/NVIDIA|GeForce/gi, '').trim()})` : ''}: puedes bloquear el móvil o cerrar la app y volver luego.`),
       D.job ? h('button.btn.ghost', { onclick: cancel }, 'Parar') : null);
+  }
+  /** Con muchos planos pendientes se ofrece meter más gráficas sin parar el rodaje; con varias, se dice cuántas van. */
+  function masGraficas() {
+    const quedan = (prog?.total || 0) - (prog?.hechos || 0); const g = Math.min(3, D.graficas || 1);
+    const activas = 1 + (D.apoyo || []).length;
+    if (g > 1) return h('p.note', { style: { color: 'var(--calima)' } }, `⚡ ×${g}: ${activas} gráfica${activas > 1 ? 's' : ''} rodando planos a la vez${activas < g ? ' (las demás arrancando)' : ''}.`);
+    if (quedan < 5) return null;
+    return h('div.row', h('span', `Quedan ${quedan} planos`, h('small', 'Con más gráficas se reparten y acaba antes. Cuesta casi lo mismo (cada una cobra mientras trabaja) más 1 o 2 minutos de arranque.')),
+      h('div', { style: { display: 'flex', gap: '6px' } }, [2, 3].map((v) => h('button.chip', { disabled: apoyando, onclick: () => { D.graficas = v; store.set('graficas', v); save(); lanzaApoyo(true); } }, '×' + v))));
   }
   /** Lo que ya hay hecho en este proyecto, de un vistazo. */
   function resumenDirector() {
@@ -1647,6 +1677,7 @@ Use one to three characters. All characters are adults.`;
         if (st.status === 'IN_QUEUE') { prog = { msg: 'Esperando una gráfica libre', hechos: 0, total: shotCount() }; }
         else if (st.status === 'IN_PROGRESS') {
           if (st.output?.msg) prog = st.output;
+          if (st.output?.gpu) notaGpu(st.output.gpu);
           if (prog?.fase === 'planos' && (D.graficas || 1) > 1) lanzaApoyo();
           if (prog?.fase === 'planos' && prog.hechos && prog.hechos !== minisH) { minisH = prog.hechos; minisCarga(prog.total); }      // el guion gráfico se va llenando según salen los planos
         }
@@ -1723,10 +1754,10 @@ Use one to three characters. All characters are adults.`;
     if (t.stop) throw new Error(t.stop);
     return {
       op: 'director', motor_voz: labiosLtx() ? 'LTX-2.5 (canta)' : '', plano_ing: conLtx() && D.hojaRef !== false && lora(/ic-lora-ingredients/i) ? ltxIngGraph({ files: ltxFiles(), lora: lora(/ic-lora-ingredients/i), ratio: D.ratio }) : null, ckpt_estilo: { anime: pick(caps.ckpts, /noob/i) || pick(caps.ckpts, /illustrious/i) || undefined }, pid: D.id, ver: D.ver, audio: D.song ? audioName() : null, start: D.start, duration: duration(),
-      idea: D.idea, notes: [D.director, notasFijas(), gustosTexto()].filter(Boolean).join('\n'), kind: D.auto.kind ? '' : D.kind, look: D.auto.look ? '' : D.look, lyrics: D.lyrics, segs: D.segs || [],
+      idea: D.idea, notes: [D.director, notasFijas(), gustosTexto(), D.epoca ? `Era: the story is ${fotoDe(EPOCAS, D.epoca)}; everything on screen belongs to that time.` : '', fotoDe(TEMPOS, D.tempo)].filter(Boolean).join('\n'), kind: D.auto.kind ? '' : D.kind, look: D.auto.look ? '' : D.look, lyrics: D.lyrics, segs: D.segs || [],
       chars: D.chars.filter((c) => c.look.trim()).map((c) => ({ name: c.name, look: c.look, ...(c.ficha?.kind ? { ser: c.ficha.kind } : {}), ...(c.ref && c.refUp ? { ref: c.ref } : {}) })), has_ref: D.chars.some((c) => c.upload),
       plano_msr: conLtx() && D.refs === 'msr' && lora(/Licon-MSR/i) && caps.nodes.has('ComfyUILTX25MSRMultiReferenceGuide') ? ltxMsrGraph({ files: ltxFiles(), lora: lora(/Licon-MSR/i), ratio: D.ratio }) : null,
-      parte: (D.graficas || 1) > 1 ? [0, Math.min(3, D.graficas)] : null,
+      parte: [0, Math.max(1, Math.min(3, D.graficas || 1))],      // la principal siempre reparte: si a mitad de rodaje se suben las gráficas, las nuevas cogen planos libres
       plano_cont: D.cont && !esCanvas() ? (conLtx() ? aLtx(plantillaRef(false, true)) : plantillaRef(false, true)) : null, continuidad: !!D.cont, candidatos: D.cand ? 2 : 0,
       plano_ref: conLtx() ? aLtx(plantillaRef(false)) : plantillaRef(false), plano_voz_ref: D.song && D.lips !== 'no' ? plantillaRef(true) : null,
       plano_baile: D.song && D.dance !== 'no' ? plantillaBaile(false) : null, plano_baile_ref: D.song && D.dance !== 'no' ? plantillaBaile(true) : null, fade: D.fade ? 0.6 : 0,
@@ -1947,24 +1978,31 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
 
   async function cancel() {
     if (!D.job) return;
-    for (const id of D.apoyo || []) rp('/cancel/' + id, {}, 15000).catch(() => {});      // y las gráficas de apoyo
+    for (const a of D.apoyo || []) rp('/cancel/' + (typeof a === 'string' ? a : a.id), {}, 15000).catch(() => {});      // y las gráficas de apoyo
     try { await rp('/cancel/' + D.job, {}, 20000); toast('Parando. Lo hecho se queda guardado.'); } catch (e) { toast(e.message || explain(e), 6000); }
   }
   /** ×2 o ×3: cuando el guion ya está, otras gráficas cogen planos pendientes a la vez que la principal (cada una el que esté libre). */
-  async function lanzaApoyo() {
+  async function lanzaApoyo(aMano) {
     const n = Math.min(3, D.graficas || 1);
-    if (n < 2 || !D.job || D.apoyoDe === D.job || (prog?.total || 0) - (prog?.hechos || 0) < 2) return;
-    D.apoyoDe = D.job;
-    for (const id of D.apoyo || []) {      // si las de antes siguen trabajando, no se lanzan más
-      const st = await rp('/status/' + id, undefined, 15000).catch(() => null);
-      if (st && ['IN_QUEUE', 'IN_PROGRESS'].includes(st.status)) return;
-    }
-    D.apoyo = [];
-    for (let k = 1; k < n; k++) {
-      try { D.apoyo.push((await rp('/run', { input: { ...lastInput(), parte: [k, n] } }, 60000)).id); } catch { /* la principal sigue sola */ }
-    }
-    save();
-    if (D.apoyo.length) toast(`${D.apoyo.length + 1} gráficas rodando planos a la vez.`, 5000);
+    if (n < 2 || !D.job || (!aMano && D.apoyoDe === D.job) || apoyando) return;
+    const quedan = (prog?.total || 0) - (prog?.hechos || 0);
+    if (quedan < 2) { if (aMano) toast('Quedan muy pocos planos: con una gráfica acaba igual de rápido.', 5000); return; }
+    apoyando = true; D.apoyoDe = D.job;
+    try {
+      const vivas = [];
+      for (const a of D.apoyo || []) {      // las que siguen trabajando se quedan; solo se lanzan las que falten
+        const id = typeof a === 'string' ? a : a.id; const k = typeof a === 'string' ? 0 : a.k;
+        const st = await rp('/status/' + id, undefined, 15000).catch(() => null);
+        if (st && ['IN_QUEUE', 'IN_PROGRESS'].includes(st.status) && k) vivas.push({ id, k });
+      }
+      const usadas = new Set(vivas.map((a) => a.k)); const nuevas = [];
+      for (let k = 1; k < n && vivas.length + nuevas.length < Math.min(n - 1, quedan - 1); k++) {
+        if (usadas.has(k)) continue;
+        try { nuevas.push({ id: (await rp('/run', { input: { ...lastInput(), parte: [k, n] } }, 60000)).id, k }); } catch { /* la principal sigue sola */ }
+      }
+      D.apoyo = [...vivas, ...nuevas]; save();
+      if (nuevas.length) toast(`Aplico ×${vivas.length + nuevas.length + 1}: arranco ${nuevas.length} gráfica${nuevas.length > 1 ? 's' : ''} más para rodar ${nuevas.length > 1 ? 'varios planos' : 'dos planos'} a la vez. Tarda${nuevas.length > 1 ? 'n' : ''} 1 o 2 minutos en ponerse.`, 7000);
+    } finally { apoyando = false; paint(); }
   }
 
   async function plan() {
@@ -3056,8 +3094,8 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       h('p.note', `${fmtTime(duration())} de vídeo: ${n} planos de 5 segundos.`),
       piloting ? directorVivo() : [
         resumenDirector(),
-        h('div.row', h('span', 'Gráficas a la vez', h('small', (D.graficas || 1) > 1 ? `Los planos se reparten entre ${D.graficas} gráficas: va unas ${D.graficas} veces más rápido. Cuesta parecido (cada una cobra mientras trabaja), algo más por arrancarlas.` : 'Una sola gráfica, lo normal. Con ×2 o ×3 se reparten los planos y va más rápido.')),
-          h('div.seg', { style: { margin: 0, gridTemplateColumns: 'repeat(3, 46px)' } }, [1, 2, 3].map((v) => h('button', { class: (D.graficas || 1) === v ? 'on' : '', disabled: working, onclick: () => { D.graficas = v; store.set('graficas', v); save(); paint(); } }, '×' + v)))),
+        h('div.row', h('span', 'Gráficas a la vez', h('small', (D.graficas || 1) > 1 ? `Los planos se reparten entre ${D.graficas} gráficas: va unas ${D.graficas} veces más rápido. Cuesta parecido (cada una cobra mientras trabaja), algo más por arrancarlas. Compensa con 4 planos o más; te aviso cuando las arranco.` : 'Una sola gráfica, lo normal. Con ×2 o ×3 se reparten los planos y va más rápido; compensa con 4 planos o más. Puedes subirlo también a mitad de rodaje.')),
+          h('div.seg', { style: { margin: 0, gridTemplateColumns: 'repeat(3, 46px)' } }, [1, 2, 3].map((v) => h('button', { class: (D.graficas || 1) === v ? 'on' : '', onclick: () => { const sube = v > (D.graficas || 1); D.graficas = v; store.set('graficas', v); save(); paint(); if (sube && D.job && prog?.fase === 'planos') lanzaApoyo(true); } }, '×' + v)))),
         h('button.btn', { disabled: working, style: { background: 'var(--calima)', marginTop: '10px' }, onclick: () => autopilot(false) }, D.shots.length ? 'Crear otro videoclip desde cero' : 'Crear el videoclip'),
         D.shots.length && doneCount() < D.shots.length ? h('button.btn', { disabled: working, onclick: () => autopilot(true) }, `Continuar: faltan ${D.shots.length - doneCount()} planos`) : null,
         h('p.note', `La IA saca la letra, decide la idea, escribe el guion, genera los ${shotCount()} planos y lo monta con la canción: ${estimate(shotCount())}. Lo que rellenes abajo lo respeta.`),
@@ -3094,6 +3132,12 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       h('p.tit', 'Paleta fija', h('small', 'La misma frase de color en todos los planos: es lo que más ata el estilo.')),
       muestras(PALETAS.map((x) => [x[0], x[1]]), () => [D.paleta || ''], (v) => { D.paleta = v; save(); }, (v) => ({ style: { background: PALETA_CSS[v] || '' } })),
       h('div.row', h('span', 'Luz fija', h('small', 'La misma luz en todos los planos.')), sel(LUCES.map((x) => [x[0], x[1]]), D.luz || '', (v) => { D.luz = v; })),
+      h('p.tit', 'Dirección de fotografía', h('small', 'Como en un rodaje de verdad: con qué cámara, qué óptica, en qué época y a qué ritmo. Se aplica a todos los planos.')),
+      h('div.row', h('span', 'Cámara'), sel(CUERPOS.map((x) => [x[0], x[1]]), D.cuerpo || '', (v) => { D.cuerpo = v; })),
+      h('div.row', h('span', 'Óptica'), sel(LENTES.map((x) => [x[0], x[1]]), D.lente || '', (v) => { D.lente = v; })),
+      h('div.row', h('span', 'Diafragma'), sel(APERTURAS.map((x) => [x[0], x[1]]), D.apert || '', (v) => { D.apert = v; })),
+      h('div.row', h('span', 'Época'), sel(EPOCAS.map((x) => [x[0], x[1]]), D.epoca || '', (v) => { D.epoca = v; })),
+      h('div.row', h('span', 'Ritmo', h('small', 'Pausado: planos que respiran. Frenético: cambios fuertes y cámara viva.')), sel(TEMPOS.map((x) => [x[0], x[1]]), D.tempo || '', (v) => { D.tempo = v; })),
       ltxFiles() ? [h('h3', 'Motor de vídeo'),
         h('div.row', h('span', 'Planos que no cantan', h('small', D.motor === 'ltx' ? 'LTX-2.5: sale a 720p y con movimiento más rico. Los planos que cantan siguen con el modelo de labios.' : 'Wan 2.2: el de siempre, 480p.')), sel([['ltx', 'LTX-2.5 (recomendado)'], ['', 'Wan 2.2']], D.motor || '', (v) => { D.motor = v; })),
         D.motor === 'ltx' && ltxLibreFiles() ? h('button.row', { disabled: working, onclick: () => { store.set('ltxLibre', !store.get('ltxLibre', false)); paint(); } }, h('span', 'NSFW (contenido adulto)', h('small', 'Activado: los vídeos se ruedan con la versión sin censura de LTX, que no suaviza ni bloquea desnudos, sangre o violencia. Se queda así para todos los proyectos hasta que lo cambies.')), h('em', { style: store.get('ltxLibre', false) ? { color: 'var(--calima)', fontWeight: 700 } : null }, store.get('ltxLibre', false) ? 'ACTIVADO' : 'Desactivado')) : null,

@@ -122,7 +122,8 @@ Author: ${H.idea.trim()}`, 400));
   /** Biblia o tratamiento: frase de venta, mundo, personajes y las partes con su giro y su final. */
   const estructura = () => trabaja(`Escribiendo ${H.tipo === 'serie' ? 'la biblia y los capítulos' : H.tipo === 'peli' ? 'el tratamiento y los actos' : 'las tres propuestas'}…`, async () => {
     const t = T();
-    const res = parseJson(await ask(`You are a professional screenwriter. Plan ${t.escribe(H.n)}.
+    const res = parseJson(await ask(`You are an award-winning screenwriter (the level of Oscar, Goya and Emmy winners). Plan ${t.escribe(H.n)}.
+Craft: a protagonist with a concrete want and a hidden need, a real opposing force, stakes that grow part by part, a midpoint turn, a darkest moment and an earned ending that pays off what was planted. Every part ends on a hook that makes people want the next one. Fresh, specific details instead of clichés; if the story happens in a real place, use its real streets, light, food and way of talking.
 ${ficha()}
 Each part lasts about ${H.dur} seconds on screen, so it holds ${Math.max(2, Math.round(H.dur / 15))} short scenes at most: keep it small and visual.
 Write everything in Spanish from Spain except "look", which is in English. Answer ONLY with JSON:
@@ -134,6 +135,7 @@ Rules: 2 to 4 characters, all adults. Exactly ${H.n} items in "partes". Distribu
     if (Array.isArray(res.personajes) && res.personajes.length) H.personajes = res.personajes.slice(0, 5).map((p) => ({ name: String(p.name || '').slice(0, 30), rol: String(p.rol || ''), look: String(p.look || '') }));
     H.partes = res.partes.slice(0, t.nMax).map((p, i) => ({ ...(H.partes[i]?.pid ? { pid: H.partes[i].pid } : {}), titulo: String(p.titulo || `${t.parte} ${i + 1}`), sinopsis: String(p.sinopsis || ''), giro: String(p.giro || ''), final: String(p.final || ''), guion: '' }));
   });
+  const OFICIO = `Award-level craft: enter each scene late and leave it early; every scene has a conflict and ends different from how it started; characters never say exactly what they feel (subtext, actions, objects); one strong concrete image per scene; dialogue short, natural and specific to each character; plant something early and pay it off at the end; open with an image that hooks and close with one that lingers.`;
   const formato = () => (H.tipo === 'short'
     ? `Format, one line per beat with its time range, like "0-2 s · GANCHO: ...", then "DESARROLLO", then "REMATE". Under each beat: what is SEEN (one or two lines) and, only if needed, a spoken line as NAME: «line». Last line: "BUCLE:" how the last image links back to the first.`
     : `Format: screenplay. Each scene starts with a heading like "ESCENA 1. INT. BAR - NOCHE", then the action in present tense in two or three lines, then the dialogue as NAME: «line». Short lines that can be said in a few seconds. End with "FINAL:" and the closing image.`);
@@ -146,11 +148,26 @@ World: ${H.mundo}
 Characters: ${H.personajes.map((c) => `${c.name}: ${c.rol}`).join(' | ')}
 ${H.tipo !== 'short' && prev ? `Previously: ${prev.sinopsis} It ended with: ${prev.final}\n` : ''}This part, "${p.titulo}": ${p.sinopsis}${p.giro ? `\nTwist that must happen here: ${p.giro}` : ''}${p.final ? `\nIt must end with: ${p.final}` : ''}
 Length: about ${H.dur} seconds on screen, ${Math.max(2, Math.round(H.dur / 15))} scenes at most. Show, do not explain: every scene must be something a camera can film.
+${OFICIO}
 ${formato()}
 Output only the script, no comments.`, 1500);
-    const limpio = String(txt || '').replace(/```\w*/g, '').trim();
+    let limpio = String(txt || '').replace(/```\w*/g, '').trim();
     if (limpio.length < 40) throw new Error('El guion salió vacío. Dale otra vez.');
     p.guion = limpio;
+    if (H.pulir !== false) {      // segunda pasada: un «script doctor» con el modelo grande lo reescribe más afilado, con la misma historia y el mismo formato
+      busy = `Puliendo el guion de ${T().parte.toLowerCase()} ${i + 1} (segunda pasada)…`; repinta();
+      try {
+        const mejor = String(await ask(`You are a script doctor for award-winning films and series. Rewrite this script in Spanish from Spain to make it outstanding while keeping the same story, characters, scenes, format and length.
+Fix: scenes without conflict or change, dialogue that says the feelings out loud (turn it into subtext and action), exposition, clichés, flat or generic images, weak opening and closing images. Make each line sound like real people from the place where it happens. Keep every scene filmable in a few seconds.
+${OFICIO}
+${formato()}
+Script:
+${limpio}
+
+Output only the improved script, no comments.`, 1700, true) || '').replace(/```\w*/g, '').trim();
+        if (mejor.length > limpio.length * 0.6) p.guion = mejor;
+      } catch { /* se queda el primer borrador */ }
+    }
   });
   /** Estilo visual propio: nombre y descripción en español; el guionista la pasa al inglés que entiende el modelo de imagen. */
   function estiloNuevo() {
@@ -281,7 +298,8 @@ Output only the script, no comments.`, 1500);
       })(),
       hayEstr ? h('div', { style: { display: 'flex', gap: '8px', margin: '10px 0 30px' } },
         h('button.btn.ghost', { disabled: w, style: { flex: 1, margin: 0 }, onclick: async () => { for (let i = 0; i < H.partes.length; i++) if (!H.partes[i].guion.trim()) { await guion(i); if (!H.partes[i].guion.trim()) break; } } }, 'Escribir los guiones que faltan'),
-        h('button.btn.ghost', { style: { flex: 1, margin: 0 }, onclick: bajaGuiones }, 'Descargar guiones')) : h('p.note', { style: { margin: '10px 0 30px' } }, `Cuando tengas la estructura, aquí salen ${t.partes === 'propuestas' ? 'las propuestas' : 'los ' + t.partes} para escribir su guion y rodarlos uno a uno.`));
+        h('button.btn.ghost', { style: { flex: 1, margin: 0 }, onclick: bajaGuiones }, 'Descargar guiones')) : null,
+      hayEstr ? h('button.row', { disabled: w, style: { margin: '-20px 0 30px' }, onclick: () => { H.pulir = H.pulir === false; guarda(); repinta(); } }, h('span', 'Pulido de guionista', h('small', 'Cada guion pasa por una segunda lectura con el modelo de texto grande: más conflicto, subtexto y mejores imágenes. Tarda un poco más.')), h('em', H.pulir !== false ? 'Sí' : 'No')) : h('p.note', { style: { margin: '10px 0 30px' } }, `Cuando tengas la estructura, aquí salen ${t.partes === 'propuestas' ? 'las propuestas' : 'los ' + t.partes} para escribir su guion y rodarlos uno a uno.`));
   }
 
   function paint(el, tipo) {

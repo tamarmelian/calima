@@ -1,7 +1,7 @@
 // Calima: conexión con RunPod Serverless. La gráfica solo existe mientras hay trabajo:
 // se manda el grafo de ComfyUI al endpoint y las imágenes vuelven dentro de la respuesta.
 import { FAMILIES, guessFamily, isVPred, VERSION } from './data.js';
-import { sleep, store } from './core.js';
+import { sleep, store, toast } from './core.js';
 
 export class AuthError extends Error {}
 
@@ -104,9 +104,20 @@ export async function runJobRapido(input, limit = 8 * 60000) {
   }
   if (st?.status === 'COMPLETED') {
     if (st.output?.error) throw new Error(detailText(st.output));
+    notaGpu(st.output?.gpu);
     return st.output || {};
   }
   throw new Error(typeof st?.error === 'string' && st.error ? st.error.slice(0, 200) : 'El trabajo falló en RunPod');
+}
+
+const gpusVistas = new Set();
+/** El trabajo lo hizo una gráfica de reserva (no la 4090 de siempre): se avisa una vez por sesión y gráfica. */
+export function notaGpu(nombre) {
+  const g = String(nombre || '').replace(/NVIDIA|GeForce/gi, '').replace(/\s+/g, ' ').trim();
+  if (!g || /4090/.test(g) || gpusVistas.has(g)) return;
+  gpusVistas.add(g);
+  const fuerte = /5090|L40|6000|A6000|A40|H100|A100/i.test(g);
+  toast(`No había 4090 libre: esta vez trabaja una ${g} de reserva. ${fuerte ? 'Es más potente: cobra algo más por segundo pero tarda menos.' : 'Va algo más lenta, pero no se queda esperando.'}`, 8000);
 }
 
 function detailText(out) {
@@ -130,6 +141,7 @@ export async function runJob(input, limit = 8 * 60000) {
     const st = await rp('/status/' + res.id, undefined, 20000);
     if (st.status === 'COMPLETED') {
       if (st.output?.error) throw new Error(detailText(st.output));
+      notaGpu(st.output?.gpu);
       return st.output || {};
     }
     if (['FAILED', 'CANCELLED', 'TIMED_OUT'].includes(st.status)) throw new Error(typeof st.error === 'string' ? st.error.slice(0, 200) : 'El trabajo falló en RunPod');
@@ -450,7 +462,7 @@ export class Jobs {
           if (e.status === 404 && ++job.misses >= 3) this.fail(job, 'RunPod ya no tiene este trabajo. Lánzalo otra vez.');
           continue;
         }
-        if (st.status === 'COMPLETED') { await this.finish(job, st.output || {}); continue; }
+        if (st.status === 'COMPLETED') { notaGpu(st.output?.gpu); await this.finish(job, st.output || {}); continue; }
         if (['FAILED', 'TIMED_OUT'].includes(st.status) && await this.relanza(job, 'fallo')) continue;
         if (['FAILED', 'CANCELLED', 'TIMED_OUT'].includes(st.status)) {
           this.fail(job, st.status === 'CANCELLED' ? null : (typeof st.error === 'string' && st.error ? st.error.slice(0, 200) : 'El trabajo falló en RunPod.'));
