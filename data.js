@@ -1,7 +1,7 @@
 // Calima: estilos, familias de modelos, tamaños y límites de contenido.
 // Todo lo de este archivo son datos y funciones puras (sin DOM ni red).
 
-export const VERSION = '3.58.0';
+export const VERSION = '3.59.0';
 
 // ---------------------------------------------------------------- familias
 // mode: 'tags' = etiquetas separadas por comas, 'nl' = frases en lenguaje natural.
@@ -398,7 +398,7 @@ for (const s of DEFAULT_STYLES) Object.assign(s, PRO[s.id] || {});
 
 DEFAULT_STYLES.push(
   {
-    id: 'glamour', name: 'Glamour (adultos)', kind: 'photo',
+    id: 'glamour', name: 'Glamour (adultos)', kind: 'photo', adult: true,
     tags: 'boudoir glamour photograph of {prompt}, adult woman, sensual confident pose, soft warm key light through sheer curtains, gentle rim light, 85mm lens, f/1.8, natural skin texture, silk and lace textures, shallow depth of field, intimate luxurious bedroom setting, tasteful editorial color grade',
     nl: 'A boudoir glamour photograph of {prompt}, an adult subject in a sensual, confident pose. Soft warm key light through sheer curtains with a gentle rim light, 85mm lens at f/1.8, natural skin texture, silk and lace textures, shallow depth of field, an intimate luxurious bedroom and a tasteful editorial color grade.',
     neg: 'illustration, painting, drawing, cartoon, anime, 3d render, cgi, plastic skin, airbrushed, harsh flash, cluttered background',
@@ -407,6 +407,13 @@ DEFAULT_STYLES.push(
       'a redhead woman in a silk robe by a window at golden hour',
       'a tattooed woman in her forties lying on white sheets, looking at the camera',
     ],
+  },
+  {
+    id: 'hentai', name: 'Hentai (adultos)', kind: 'art', adult: true,
+    tags: 'adult hentai anime illustration of {prompt}, adults only, every character is a grown adult over 25 with a mature face and body, detailed cel shading, glossy highlights, vivid colors, background drawn in the same anime style',
+    nl: 'An adult hentai anime illustration of {prompt}. Adults only: every character is a grown adult over 25 with a clearly mature face and body. Detailed cel shading, glossy highlights, vivid colors, and the background drawn in the same anime style.',
+    neg: 'child, childlike, loli, shota, underage, teen, young-looking, petite childlike body, school uniform, photo, photorealistic, 3d render, realistic background',
+    ideas: ['a confident woman in her thirties with long silver hair in a neon-lit apartment at night'],
   },
   {
     id: 'terror', name: 'Terror', kind: 'art',
@@ -477,6 +484,7 @@ export function composePrompt(opts) {
   }
   pos.push(body);
   neg.push(style.neg, opts.negative);
+  if (!ADULTOS) neg.push(NEG_SFW);
 
   const explicit = isExplicit(join(pos));
   if (explicit) {
@@ -507,6 +515,18 @@ function dedupe(text) {
 // Dos cosas que la app no genera: contenido sexual con menores, y contenido
 // sexual a partir de una foto de referencia. Lo demás pasa tal cual.
 const NEG_ADULT_ONLY = 'child, loli, shota, underage, toddler, kid';
+// Contenido adulto: apagado salvo que se active en Ajustes. Apagado, nada de desnudos ni sexo (un bañador o un beso sí).
+let ADULTOS = (() => { try { return JSON.parse(localStorage.getItem('calima.adultos') || 'false') === true; } catch { return false; } })();
+export const setAdultos = (v) => { ADULTOS = !!v; };
+export const adultos = () => ADULTOS;
+export const esAdulto = (st) => !!st && (st.adult || /^(glamour|hentai)$/.test(st.id || '') || /adultos/i.test(st.name || ''));
+const NEG_SFW = 'nsfw, nude, naked, nudity, topless, explicit, sexual content';
+const RX_NSFW = new RegExp('\\b(?:' + ['nude', 'nudity', 'naked', 'nsfw', 'topless', 'bottomless', 'undressed', 'unclothed', 'undressing', 'stripping', 'sex', 'sexual', 'erotic', 'erotica',
+  'porn', 'porno', 'pornographic', 'hentai', 'ecchi', 'lewd', 'explicit', 'nipple', 'nipples', 'areola', 'areolae', 'pussy', 'vagina', 'vulva', 'clitoris', 'penis', 'cock', 'dick',
+  'testicles', 'genital', 'genitals', 'genitalia', 'anus', 'cum', 'cumshot', 'creampie', 'orgasm', 'masturbating', 'masturbation', 'fellatio', 'blowjob', 'handjob', 'footjob', 'paizuri',
+  'intercourse', 'penetration', 'fuck', 'fucking', 'fucked', 'bdsm', 'bondage', 'spread legs', 'legs spread', 'upskirt', 'pantyshot', 'rating explicit', 'no clothes', 'without clothes',
+  'desnudo', 'desnuda', 'desnudos', 'desnudas', 'desnudez', 'sin ropa', 'sexo', 'erotico', 'erotica', 'pezon', 'pezones', 'pene', 'polla', 'coño', 'genitales', 'masturbando',
+  'masturbandose', 'mamada', 'follar', 'follando', 'tetas'].join('|') + ')\\b');
 const NEG_REFERENCE = 'nsfw, nude, naked';
 
 const RX_MINOR = new RegExp('\\b(?:' + [
@@ -565,6 +585,9 @@ export function checkLimits({ positive, negative, hasRef }) {
   const undress = RX_CLOTHES.test(neg);
   if ((RX_MINOR.test(pos) || RX_AGE.test(pos)) && (sexual || undress)) {
     return { code: 'minors', message: 'Esto no se genera: nada sexual con menores.' };
+  }
+  if (!ADULTOS && RX_NSFW.test(pos)) {
+    return { code: 'adultos', message: 'El contenido adulto está apagado. Si lo quieres, actívalo en Ajustes → Contenido adulto.' };
   }
   if (hasRef && (sexual || undress)) {
     return {

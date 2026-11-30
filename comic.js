@@ -1,6 +1,6 @@
 // Calima: modo cómic. Un modelo de texto del pod escribe el guion (páginas, viñetas, diálogos),
 // el modelo de imagen dibuja cada viñeta y la app monta las páginas con sus bocadillos.
-import { sizeFor, ratioOf, FAMILIES, composePrompt, checkLimits } from './data.js';
+import { sizeFor, ratioOf, FAMILIES, composePrompt, checkLimits, adultos } from './data.js';
 import { gustosTexto } from './asistente.js';
 import { $, h, toast, store, gallery, loadBitmap, makeThumb, toJpeg, fitImage, saveFiles, plegar } from './core.js';
 import { caps, uploadRef, short, explain } from './runpod.js';
@@ -556,6 +556,7 @@ export function initComic(ctx) {
   }
 
   function paint() {
+    if (D?.adulto && !adultos()) { D.adulto = false; D.sexo = false; }      // con el contenido adulto apagado en Ajustes no hay cómic para adultos
     pinta();
     const body = $('#comicBody');
     if (!body || ctx.view() !== 'comic') return;
@@ -582,7 +583,7 @@ export function initComic(ctx) {
       h('h3', 'Estilo'),
       h('div.chips', { style: { margin: '0', padding: '0 0 6px', flexWrap: 'wrap', overflow: 'visible' } }, [...COMIC_STYLES, ...(D.estiloLibre ? [{ id: 'video', name: D.estiloLibre.name }] : [])].map((s) => h('button', { class: s.id === D.styleId ? 'chip on' : 'chip', disabled: working, onclick: () => { D.styleId = s.id; save(); paint(); } }, s.name))),
       h('h3', 'Contenido'),
-      h('div.seg', [[false, 'Para todos'], [true, 'Adultos (NSFW)']].map(([v, t]) => h('button', { class: v === D.adulto ? 'on' : '', disabled: working, onclick: () => { D.adulto = v; save(); paint(); } }, t))),
+      adultos() ? h('div.seg', [[false, 'Para todos'], [true, 'Adultos (NSFW)']].map(([v, t]) => h('button', { class: v === D.adulto ? 'on' : '', disabled: working, onclick: () => { D.adulto = v; save(); paint(); } }, t))) : null,
       h('p.note', D.adulto ? 'El guion puede llevar violencia, gore y desnudos si la historia lo pide, y se dibuja con un modelo sin censura. Los personajes sacados de una foto subida siguen sin desnudos.' : 'Sin desnudos ni contenido sexual: el guion se escribe para todos los públicos y el dibujo lo evita.'),
       D.adulto ? h('label.row', h('span', 'Guion de temática sexual', h('small', D.sexo ? 'El guionista escribe una historia erótica entre los personajes adultos.' : 'Adulto por violencia, lenguaje o desnudos sueltos, pero el sexo no es el tema.')), h('input.sw', { type: 'checkbox', checked: D.sexo, disabled: working, onchange: (e) => { D.sexo = e.target.checked; save(); paint(); } })) : null,
       h('h3', 'Personajes iguales en todas las viñetas'),

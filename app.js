@@ -3,7 +3,7 @@ import { initVisual, cargaMuestras } from './visual.js';
 import { initAsistente } from './asistente.js';
 import { initVigia } from './vigia.js';
 import {
-  VERSION, FAMILIES, FAMILY_ORDER, DEFAULT_STYLES, RATIOS, guessFamily, modelDefaults, ignoresNegative,
+  VERSION, FAMILIES, FAMILY_ORDER, DEFAULT_STYLES, adultos, setAdultos, esAdulto, RATIOS, guessFamily, modelDefaults, ignoresNegative,
   sizeFor, sizeForImage, ratioOf, composePrompt, checkLimits, modelInfo,
 } from './data.js';
 import { $, h, sleep, toast, store, gallery, stamp, fmtBytes, isIOS, makeThumb, fitImage, toJpeg, saveFiles, loadBitmap } from './core.js';
@@ -39,6 +39,12 @@ const S = Object.assign({
 }, store.get('s', {}));
 let prefs = store.get('models', {});
 let styles = store.get('styles', null) || DEFAULT_STYLES;
+{ // estilos nuevos de la app: entran también en la lista guardada (una vez; si luego lo borras, no vuelve)
+  const vistos = store.get('estilosVistos', null) || DEFAULT_STYLES.map((d) => d.id).filter((id) => id !== 'hentai');
+  for (const d of DEFAULT_STYLES) if (!vistos.includes(d.id) && !styles.some((x) => x.id === d.id)) styles = [...styles, d];
+  store.set('estilosVistos', DEFAULT_STYLES.map((d) => d.id));
+}
+const vis = (s) => adultos() || !esAdulto(s);      // con el contenido adulto apagado, los estilos para adultos ni aparecen
 let workflows = store.get('workflows', []);
 let ref = null;             // { blob, url, w, h }
 let current = null;         // trabajo que se ve en el escenario
@@ -47,7 +53,7 @@ let view = 'create';
 const urls = new Map();
 
 const persist = () => store.set('s', S);
-const style = () => styles.find((s) => s.id === S.styleId) || styles[0];
+const style = () => styles.find((s) => s.id === S.styleId && vis(s)) || styles.find(vis) || styles[0];
 const workflow = () => workflows.find((w) => w.id === S.wfId) || null;
 const models = () => listModels(prefs);
 function model() {
@@ -129,7 +135,7 @@ const video = initVideo({
 });
 
 const comic = initComic({
-  app, jobs, prepare, model, styles: () => styles, icoBtn, models: () => models().usable, adult: (m) => !!modelInfo(m.name)?.adult, sheet: (t, b) => sheet(t, b), pjNuevo: (...x) => video.pjNuevo(...x), aVideo: (tipo, sc, idea, estilo) => video.deComic(tipo, sc, idea, estilo),
+  app, jobs, prepare, model, styles: () => styles.filter(vis), icoBtn, models: () => models().usable, adult: (m) => !!modelInfo(m.name)?.adult, sheet: (t, b) => sheet(t, b), pjNuevo: (...x) => video.pjNuevo(...x), aVideo: (tipo, sc, idea, estilo) => video.deComic(tipo, sc, idea, estilo),
   familyMode: () => (FAMILIES[model()?.family] || FAMILIES.sdxl).mode,
   view: () => view, setView: (v) => { view = v; },
   showCreate: () => showCreate(), showGallery: () => showGallery(),
@@ -542,7 +548,7 @@ function paintComposer() {
     persist(); paintComposer();
   } }, 'Probar una idea para este estilo');
   box.replaceChildren(
-    h('div.chips', { role: 'listbox', 'aria-label': 'Estilo' }, styles.map((s) => h('button.chip', {
+    h('div.chips', { role: 'listbox', 'aria-label': 'Estilo' }, styles.filter(vis).map((s) => h('button.chip', {
       class: s.id === st.id ? 'chip on' : 'chip', role: 'option', 'aria-selected': s.id === st.id,
       onclick: () => { S.styleId = s.id; persist(); paintComposer(); },
     }, s.name))),
@@ -694,8 +700,27 @@ const MOTIVOS = [['cuerpo', 'Cuerpo deformado o partido', 'deformed or split bod
   ['reves', 'Imagen al revés o partida', 'upside down image, split frame, collage'], ['nopedi', 'No es lo que pedí', 'does not follow the description'], ['estilo', 'Estilo equivocado', 'wrong visual style'],
   ['mov', 'Movimiento raro', 'unnatural jerky motion, morphing'], ['feo', 'Feo sin más', 'ugly, low quality result']];
 /** Nota suelta a algo que no está en la galería (un plano de un vídeo): entra en la misma memoria que los votos. */
+/** Opiniones para entrenar: cada voto (imagen, plano o vídeo entero) se archiva en el volumen con su fotograma al mandar el siguiente encargo. */
+function archiva(o) {
+  const cola = store.get('opiniones', []);
+  cola.push({ id: 'op' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t: Date.now(), ...o });
+  store.set('opiniones', cola.slice(-30));
+}
+async function miniDe(blob) {      // miniatura pequeña de una imagen de la galería: solo existe en el teléfono
+  try {
+    if (!blob || !/^image\//.test(blob.type)) return '';
+    const b = await createImageBitmap(blob);
+    const k = Math.min(1, 384 / Math.max(b.width, b.height));
+    const c = document.createElement('canvas'); c.width = Math.round(b.width * k); c.height = Math.round(b.height * k);
+    c.getContext('2d').drawImage(b, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', 0.8);
+  } catch { return ''; }
+}
 function votarTexto(id, v, texto, motivos = []) {
   const m = memoria();
+  const pl = /^plano-(.+)-(\d+)$/.exec(id), vi = /^video-(.+)$/.exec(id);
+  if (v) archiva({ tipo: pl ? 'plano' : vi ? 'proyecto' : 'texto', ...(pl ? { pid: pl[1], plano: +pl[2] + 1 } : vi ? { pid: vi[1] } : {}), v, prompt: String(texto || '').slice(0, 400),
+    pegas: motivos.map((k) => (MOTIVOS.find((x) => x[0] === k) || [])[2]).filter(Boolean) });
   m.votos = m.votos.filter((x) => x.id !== id);
   const pegas = motivos.map((k) => (MOTIVOS.find((x) => x[0] === k) || [])[2]).filter(Boolean).join('; ');
   if (v && texto) m.votos.push({ id, v, t: (pegas ? `AVOID ${pegas} | ` : '') + String(texto).slice(0, 220) });
@@ -712,6 +737,8 @@ async function vote(it, v, motivos = []) {
   store.set('memoria', m);
   it.vote = v;
   const blob = await gallery.blob(it.id);
+  if (v) archiva({ tipo: it.kind === 'video' ? 'video' : 'imagen', v, prompt: String(it.promptEn || it.prompt || '').slice(0, 400), estilo: it.styleName || '', modelo: it.model || '',
+    pegas: pegas ? pegas.split('; ') : [], mini: await miniDe(blob) });
   if (blob) await gallery.put(it, blob);
 }
 function voteSheet(it) {
@@ -863,13 +890,18 @@ async function showSettings() {
     h('p.note', 'La gráfica se enciende sola al generar y se suelta al terminar. Solo pagas los segundos que trabaja.'),
     h('h3', 'Producción'),
     h('button.row', { onclick: () => video.opciones(again) }, h('span', 'Opciones de producción', h('small', 'Perfil, formato, estilo, paleta, transiciones, color y calidad con los que empieza cada proyecto de vídeo')), h('em', 'Abrir')),
+    h('h3', 'Contenido adulto'),
+    row('Contenido adulto (NSFW)', toggle(adultos(), (v) => {
+      if (v && !confirm('¿Activar el contenido para adultos? Siempre con personajes adultos, y lo que parte de una foto subida sigue sin desnudos.')) { again(); return; }
+      store.set('adultos', v); setAdultos(v); toast(v ? 'Contenido adulto activado.' : 'Contenido adulto apagado.'); setTimeout(() => location.reload(), 800);
+    }), adultos() ? 'Activado: estilos, guiones y modelos para adultos disponibles' : 'Apagado: nada de desnudos ni sexo y los estilos para adultos no aparecen'),
     h('h3', 'Dónde acaban las imágenes'),
     isIOS ? h('p.note', 'En iPhone, pulsa Guardar en cada imagen para mandarla a Fotos. Aquí en la galería se quedan siempre.')
       : row('Descargar al terminar', toggle(S.autosave, (v) => { S.autosave = v; persist(); }), 'Cada imagen baja sola a Descargas de este dispositivo'),
     row('Guardar como JPG', toggle(S.jpg, (v) => { S.jpg = v; persist(); }), 'Pesa menos y no lleva el prompt dentro del archivo'),
     h('p.note', 'Las imágenes llegan dentro de la respuesta y se borran de RunPod al momento.'),
     h('h3', 'Estilos'),
-    styles.map((st) => h('button.row', { onclick: () => styleSheet(st, again) }, h('span', st.name), h('em', 'Editar'))),
+    styles.filter(vis).map((st) => h('button.row', { onclick: () => styleSheet(st, again) }, h('span', st.name), h('em', 'Editar'))),
     h('button.row', { onclick: () => styleSheet(null, again) }, h('span', 'Estilo nuevo')),
     h('button.row', { onclick: () => { if (confirm('¿Volver a los estilos originales? Se pierden los tuyos.')) { styles = DEFAULT_STYLES; store.set('styles', null); again(); } } }, h('span', 'Restaurar los originales')),
     h('h3', 'Workflows propios'),

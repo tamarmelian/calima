@@ -40,7 +40,8 @@ const CAMARAS = [['', 'Como diga el guion', ''], ['fija', 'Cámara fija', 'stati
 const vocab = (list) => Object.fromEntries(list.filter((x) => x[0]).map((x) => [x[0], x[2]]));
 const LOOKS = ['Cine', 'Neón', 'Plastilina', 'Pop', 'Anime', 'Foto realista', 'Blanco y negro', 'Años 80', 'Animación 3D', 'Cómic', 'Acuarela', 'Cyberpunk', 'Terror gótico', 'Western', 'Documental', 'Onírico', 'Urbano', 'Tropical',
   'Anime de acción', 'Anime años 90', 'Anime pastoral', 'Anime oscuro', 'Chibi', 'Manga', 'Rotoscopia', 'Papel recortado', 'Fieltro', 'Pixel art', 'Low poly', 'Tinta china', 'Tiza', 'Dibujo años 30', 'Óleo', 'Collage', 'Vaporwave', 'Boceto a lápiz',
-  'Cine negro', 'Super 8', 'Analógico 35 mm', 'Hora dorada', 'Simétrico pastel', 'Cámara encontrada', 'Ciencia ficción retro', 'Fantasía épica', 'Videoclip 2000', 'Giallo', 'Dron épico', 'Miniatura', 'Stop motion', 'Glitch digital', 'Vidriera', 'Grabado antiguo'];
+  'Cine negro', 'Super 8', 'Analógico 35 mm', 'Hora dorada', 'Simétrico pastel', 'Cámara encontrada', 'Ciencia ficción retro', 'Fantasía épica', 'Videoclip 2000', 'Giallo', 'Dron épico', 'Miniatura', 'Stop motion', 'Glitch digital', 'Vidriera', 'Grabado antiguo',
+  'Cinematográfico', 'Pop art', 'Dibujos animados', 'Cartoon cuqui', 'Garabato', 'Libro para colorear', 'Isométrico', 'Impresionista', 'Puntillismo', 'Anime acuarela', 'Globo de helio', 'Origami', 'Ganchillo', 'Juguetes de vinilo', 'Bloques de juguete', 'Cristal', 'Ukiyo-e', 'Art déco', 'Art nouveau', 'Steampunk', 'Synthwave', 'Videojuego PS1', 'Tecnicolor', 'Cine mudo', 'Años 70', 'Sombras chinescas', 'Cartel'];
 const LOOK_EN = {
   Cine: 'cinematic film still, anamorphic lens, dramatic lighting, shallow depth of field, film grain',
   'Neón': 'neon noir, glowing neon signs, wet streets, magenta and cyan light, night',
@@ -94,7 +95,38 @@ const LOOK_EN = {
   'Glitch digital': 'datamosh glitch aesthetic, RGB channel split, scan lines, digital compression artifacts, neon accents on dark',
   Vidriera: 'stained glass animation, luminous colored glass pieces with black lead outlines, light shining through',
   'Grabado antiguo': 'antique engraving illustration in motion, fine black crosshatching on aged paper, 19th century etching',
+  'Cinematográfico': 'cinematic film still from a big-budget movie, anamorphic widescreen, dramatic volumetric lighting, rich color grading, shallow depth of field, 35mm film grain',
+  'Pop art': 'pop art illustration, bold black outlines, Ben-Day halftone dots, flat saturated primary colors, comic print look',
+  'Dibujos animados': 'modern 2D cartoon animation, clean bold outlines, flat bright colors, expressive squash and stretch, simple painted cartoon backgrounds',
+  'Cartoon cuqui': 'cute cartoon illustration, rounded chubby shapes, big shiny eyes, soft pastel colors, simple clean cartoon background',
+  'Garabato': 'hand drawn doodle, loose marker lines on white paper, playful scribbles, minimal flat colors',
+  'Libro para colorear': 'coloring book page, clean black line art on white, no shading, no color',
+  'Isométrico': 'isometric 3D illustration, diorama cutaway view, clean geometric shapes, soft even lighting, pastel colors',
+  'Impresionista': 'impressionist oil painting, loose visible brushstrokes, dappled light, soft broken color',
+  'Puntillismo': 'pointillism painting made of tiny dots of pure color, luminous and shimmering',
+  'Anime acuarela': 'watercolor anime illustration, soft color washes, delicate linework, pastel light, hand painted backgrounds',
+  'Globo de helio': 'everything made of shiny inflated helium balloons, glossy latex balloon textures, balloon art sculptures, bright party colors, soft studio light',
+  'Origami': 'origami paper craft world, folded paper characters and sets, crisp creases, soft studio light',
+  'Ganchillo': 'crocheted amigurumi yarn figures and sets, visible knitted stitches, cozy handmade look, soft light',
+  'Juguetes de vinilo': 'vinyl toy figures, glossy plastic collectible toys, miniature diorama set, studio lighting',
+  'Bloques de juguete': 'world built from plastic toy construction bricks, visible studs, bright primary colors, miniature brick set',
+  'Cristal': 'everything made of transparent glass, glass sculpture characters and sets, refractions and caustics, studio light',
+  'Ukiyo-e': 'ukiyo-e Japanese woodblock print, flat colors, bold outlines, washi paper texture',
+  'Art déco': 'art deco illustration, elegant geometric shapes, gold and black, 1920s poster style',
+  'Art nouveau': 'art nouveau illustration, flowing organic lines, ornamental floral frames, muted elegant colors',
+  'Steampunk': 'steampunk world, brass gears and pipes, Victorian costumes, steam, warm sepia light',
+  'Synthwave': 'synthwave digital illustration, retro-futuristic 1980s, neon grid horizon, magenta sunset, chrome',
+  'Videojuego PS1': '1990s PlayStation 3D graphics, jagged low poly models, blurry low resolution textures, dithering',
+  'Tecnicolor': '1950s Technicolor film, saturated vivid colors, soft glow, classic Hollywood look',
+  'Cine mudo': '1920s silent film, black and white with sepia tint, film scratches and flicker, iris vignette',
+  'Años 70': '1970s film look, warm faded colors, heavy film grain, retro fashion and decor',
+  'Sombras chinescas': 'shadow puppet silhouette animation, flat black cut-out figures against a glowing colored backdrop',
+  'Cartel': 'graphic poster illustration, bold flat shapes, limited color palette, striking composition',
+  'Hentai (adultos)': 'adult hentai anime art style, every character a grown adult over 25 with a mature face and body, detailed cel shading, glossy highlights, vivid colors',
 };
+// El estilo para adultos solo aparece con el contenido adulto activado en Ajustes (y nunca lo elige la IA por su cuenta)
+if (store.get('adultos', false)) LOOKS.push('Hentai (adultos)');
+const LOOKS_IA = () => LOOKS.filter((l) => !/adultos/i.test(l));
 const TRANS = [['', 'Corte'], ['fundido', 'Fundido'], ['negro', 'A negro'], ['destello', 'Destello'], ['deslizar', 'Deslizar'], ['barrido', 'Barrido'], ['zoom', 'Zoom'], ['circulo', 'Círculo'], ['pixel', 'Píxel'], ['disolver', 'Disolver'], ['radial', 'Radial'], ['desenfoque', 'Desenfoque'], ['gris', 'Paso por gris'], ['persiana', 'Persiana'], ['cortina', 'Cortina'], ['diagonal', 'Diagonal'], ['esquina', 'Desde la esquina'], ['aplastar', 'Aplastar'], ['viento', 'Viento'], ['cubrir', 'Cubrir'], ['destapar', 'Destapar'], ['subir', 'Subir y bajar'], ['suave', 'Deslizar suave'], ['distancia', 'Distancia'], ['recorte', 'Recorte'],
   ['estilo', 'Según el estilo'], ['cine', 'Mezcla de cine'], ['videoclip', 'Mezcla de videoclip'], ['dibujo', 'Mezcla de dibujo'], ['mezcla', 'Mezcla de todas']];
 const TRANS_VEL = [[0.25, 'Rápida'], [0.45, 'Normal'], [0.8, 'Lenta'], [1.3, 'Muy lenta']];
@@ -556,6 +588,12 @@ export const LTX_MOV = [
     pre: 'An animated exploded view: the exterior parts separate and float apart to reveal the components underneath. ' },
   { id: 'rodaje', name: 'Detrás de las cámaras', rx: /BTSMovieSet/i, fuerza: 1, hint: 'Lo convierte en un plató de rodaje: focos, grúas, equipo técnico alrededor.',
     pre: 'Behind the scenes on a movie set, film crew, camera rigs and lights visible around the action. ' },
+  { id: 'globo', name: 'Inflar como globo de helio', rx: /ltx2-inflate/i, fuerza: 1, hint: 'Lo principal del plano se hincha como un globo de helio y sale flotando.',
+    pre: 'The video showcases the main subject, then infl4t3 inflates it, the subject expanding into a giant, perfect inflated helium balloon that slowly floats up into the air. ' },
+  { id: 'tarta', name: 'Por dentro es tarta', rx: /ltx2-cakeify/i, fuerza: 1, hint: 'Un cuchillo corta lo principal del plano y por dentro es bizcocho.',
+    pre: 'A knife appears and cuts into the main subject to c4k3 cakeify it. As the knife slices it open, the inside is revealed to be layered cake. ' },
+  { id: 'estruja', name: 'Mano gigante que lo estruja', rx: /ltx2-handsquish/i, fuerza: 1, hint: 'Una mano enorme entra, coge lo principal del plano y lo aprieta como un juguete blando.',
+    pre: 'handsquish. A gigantic long human arm appears from the side, stretches all the way to the main subject, grabs it and squishes it in the hand like a soft toy. ' },
 ];
 /** Plano con hoja de referencia (LoRA Ingredients de LTX): la cara y la ropa salen de la hoja que monta el servidor; el texto solo cuenta la acción. */
 export function ltxIngGraph({ files, lora, ratio }) {
@@ -1218,7 +1256,7 @@ ${D.idea.trim() ? `What the artist wants: ${D.idea.trim()}\n` : ''}${D.director.
 ${(D.lyrics || 'instrumental, no lyrics').slice(0, 2500)}
 
 Answer with JSON only:
-{"idea":"what the song is about and what the video shows, two sentences, in Spanish","kind":"one of: ${KINDS.map((k) => k.id).join(', ')}","look":"one of: ${LOOKS.join(', ')}","characters":[{"name":"short name","look":"English description: adult, gender, age, hair, face, build, clothes, colors"}]}
+{"idea":"what the song is about and what the video shows, two sentences, in Spanish","kind":"one of: ${KINDS.map((k) => k.id).join(', ')}","look":"one of: ${LOOKS_IA().join(', ')}","characters":[{"name":"short name","look":"English description: adult, gender, age, hair, face, build, clothes, colors"}]}
 Use one to three characters. All characters are adults.`;
       let res;
       try { res = parseJson(await ask(prompt, 700)); } catch { res = parseJson(await ask(prompt, 700)); }
@@ -1275,7 +1313,7 @@ Use one to three characters. All characters are adults.`;
   /** Modelo de imagen de los planos y de los retratos de referencia. Con «Máxima calidad» usa Qwen-Image si está instalado (más detalle y piel más real, pero tarda más); si no, el elegido en Crear. */
   const qwenImg = () => { const l = (ctx.models?.() || []).filter((x) => x.family === 'qwen' && !/edit/i.test(x.name)); return l.find((x) => /2512/.test(x.name)) || l[0] || null; };
   // Estilos dibujados: con un modelo realista acaban pareciendo foto. Para ellos la imagen de cada plano la pinta Qwen-Image (con el acelerador de 4 pasos), salvo el anime si hay modelo de anime.
-  const DIBUJO_RX = /anime|chibi|manga|plastilina|animaci|c[oó]mic|acuarela|rotoscopia|papel|fieltro|pixel|low poly|tinta|tiza|dibujo|[oó]leo|collage|boceto|pop|vaporwave|l[ií]nea clara|noir|cartoon|underground|novela gr|cuento|stop motion|vidriera|grabado/i;
+  const DIBUJO_RX = /anime|chibi|manga|plastilina|animaci|c[oó]mic|acuarela|rotoscopia|papel|fieltro|pixel|low poly|tinta|tiza|dibujo|[oó]leo|collage|boceto|pop|vaporwave|l[ií]nea clara|noir|cartoon|underground|novela gr|cuento|stop motion|vidriera|grabado|garabato|colorear|isom|impresion|puntill|ukiyo|art d|art nou|synthwave|sombras|cartel|globo|origami|ganchillo|juguete|bloques|cristal|ps1|hentai|dibujos/i;
   const esDibujo = (look) => !!look && (DIBUJO_RX.test(look) || /illustrat|anime|cartoon|painting|watercolou?r|hand[- ]drawn|2d animation|cel[- ]shad|comic book|sketch|ink wash|claymation|pixel art/i.test(LOOK_EN[look] || ''));
   const dibujoAuto = () => {
     const look = D.auto?.look ? '' : D.look;
@@ -1287,14 +1325,39 @@ Use one to three characters. All characters are adults.`;
     const q = retrato || D.imgMotor === 'qwen' || (D.imgMotor !== 'propio' && dibujoAuto()) ? qwenImg() : null;
     return q || ctx.model();
   }
-  /** Qwen-Image con el acelerador de 4 pasos: la imagen del plano en segundos en vez de casi un minuto. */
+  /** LoRA de estilo para Qwen-Image (estilo del proyecto → archivo, palabra clave de su ficha y fuerza): la imagen del plano nace ya en su estilo. */
+  const LORA_ESTILO = [
+    [/^cine$|cinematogr|anal[oó]gico/i, /redmond-filmstill/i, 'CINEMATIC, FILM STILL', 0.8], [/plastilina|stop motion/i, /redmond-clay/i, 'Clay animation, Clay', 0.9],
+    [/animaci[oó]n 3d|juguetes de vinilo/i, /redmond-3drender/i, '3D Render Style, 3DRenderAF', 0.8], [/anime acuarela|anime pastoral/i, /watercolor-anime/i, 'watercolor anime', 0.9],
+    [/cuento/i, /storybook-anime/i, 'storybook anime illustration', 0.85], [/^anime|hentai/i, /redmond-anime/i, 'Anime, AnimedREDAF', 0.85],
+    [/cartoon cuqui|chibi/i, /redmond-cutecartoon/i, 'CuteCartoonAF, Cute Cartoon', 0.9], [/dibujos animados|^cartoon$/i, /toon-tacular/i, 't00n', 0.9],
+    [/garabato/i, /redmond-doodle/i, 'Doodle, DoodleRedm', 0.9], [/colorear/i, /redmond-coloringbook/i, 'Coloring Book, ColoringBookAF', 0.9],
+    [/isom[eé]trico/i, /redmond-isometric/i, 'ISOMETRIC, ISOMETRICREDM', 0.9], [/cartel/i, /redmond-poster/i, 'POSTER', 0.85], [/pixel/i, /2512-pixelart/i, 'Pixel Art', 0.9],
+    [/impresionista/i, /2512-monet/i, 'Monet Style', 0.9], [/puntillismo/i, /2512-pointillism/i, 'pointillism painting', 0.9], [/boceto/i, /sketch-smudge/i, 'Sketch Smudge', 0.85],
+    [/foto realista|documental/i, /flymy-realism/i, '', 0.8]];
+  const loraEstilo = (look) => {
+    for (const [rl, rf, trig, f] of look ? LORA_ESTILO : []) if (rl.test(look)) { const file = pick(caps.loras, rf); return file ? { file, trig, f } : null; }
+    return null;
+  };
+  /** Qwen-Image con el acelerador de 4 pasos (la imagen del plano en segundos) y, encima, el LoRA del estilo del proyecto si está instalado. */
   function relampago(g, m) {
-    const lr = m?.family === 'qwen' ? pick(caps.loras, /Qwen-Image-2512-Lightning-4steps/i) : null;
-    const u = lr ? Object.keys(g).find((k) => g[k].class_type === 'UNETLoader') : null;
-    if (!u) return g;
-    for (const n of Object.values(g)) for (const [i, v] of Object.entries(n.inputs || {})) if (Array.isArray(v) && v[0] === u && v[1] === 0) n.inputs[i] = ['p_lt', 0];
-    g.p_lt = { class_type: 'LoraLoaderModelOnly', inputs: { model: [u, 0], lora_name: lr, strength_model: 1 } };
-    for (const n of Object.values(g)) if (n.class_type === 'KSampler') { n.inputs.steps = 4; n.inputs.cfg = 1; }
+    let top = m?.family === 'qwen' ? Object.keys(g).find((k) => g[k].class_type === 'UNETLoader') : null;
+    if (!top) return g;
+    const encima = (id, file, fuerza) => {      // un LoRA entre el modelo y todo lo que lo usaba
+      for (const n of Object.values(g)) for (const [i, v] of Object.entries(n.inputs || {})) if (Array.isArray(v) && v[0] === top && v[1] === 0) n.inputs[i] = [id, 0];
+      g[id] = { class_type: 'LoraLoaderModelOnly', inputs: { model: [top, 0], lora_name: file, strength_model: fuerza } };
+      top = id;
+    };
+    const lr = pick(caps.loras, /Qwen-Image-2512-Lightning-4steps/i);
+    if (lr) { encima('p_lt', lr, 1); for (const n of Object.values(g)) if (n.class_type === 'KSampler') { n.inputs.steps = 4; n.inputs.cfg = 1; } }
+    const es = /edit/i.test(m.name || '') ? null : loraEstilo(D.auto?.look ? '' : D.look);
+    if (es) {
+      encima('p_es', es.file, es.f);
+      const ks = Object.values(g).find((n) => n.class_type === 'KSampler');
+      let p = ks && g[ks.inputs.positive?.[0]];
+      for (let k = 0; p && typeof p.inputs?.text !== 'string' && k < 3; k++) p = g[(Object.values(p.inputs || {}).find((v) => Array.isArray(v) && g[v[0]]) || [])[0]];
+      if (es.trig && p && typeof p.inputs.text === 'string' && !p.inputs.text.includes(es.trig)) p.inputs.text = `${es.trig}, ${p.inputs.text}`;
+    }
     return g;
   }
   /** Cambia la animación Wan de una plantilla por LTX-2.5, conservando cómo se pinta la imagen fija. */
@@ -1664,7 +1727,7 @@ ${JSON.stringify(estado)}
 
 Allowed values:
 - kind: auto, ${KINDS.map((k) => `${k.id} (${k.name})`).join(', ')}
-- look: auto, ${LOOKS.join(', ')}
+- look: auto, ${LOOKS_IA().join(', ')}
 - ratio: 16:9 (horizontal), 9:16 (vertical, shorts, reels, tiktok), 1:1
 - span: full (whole song), 30, custom (then "custom" = seconds); "start" = second of the song where it begins
 - lips, dance: auto, si, no
@@ -3010,6 +3073,14 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         done > 1 ? h('button.btn.ghost', { disabled: working, onclick: variantes }, 'Probar 4 montajes distintos') : null,
         h('button.btn', { disabled: working || !done, onclick: editor }, 'Editor: reordenar, recortar y rótulos'),
         D.final ? h('p.note', `Montado con ${D.final.clips} planos. Está en la galería.`) : null,
+        D.final && ctx.votar ? h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap', margin: '4px 0 8px' } },
+          h('span', { style: { fontSize: '14px' } }, '¿Qué tal el vídeo entero?'),
+          ...[[1, '👍 Bien'], [-1, '👎 Mal']].map(([v, t]) => h('button', { class: D.voto === v ? 'chip on' : 'chip', onclick: () => {
+            D.voto = D.voto === v ? 0 : v;
+            ctx.votar(`video-${D.id}`, D.voto, [D.idea, D.look && `style: ${D.look}`, D.votoNota && `note: ${D.votoNota}`].filter(Boolean).join(' | '));
+            save(); paint(); toast(D.voto > 0 ? 'Archivado: así sí. La IA y los modelos lo aprenden.' : D.voto < 0 ? 'Archivado: así no. Lo tendrá en cuenta.' : 'Sin nota.');
+          } }, t)),
+          h('input', { placeholder: 'Qué cambiarías (opcional)', value: D.votoNota || '', style: { flex: '1 1 160px' }, onchange: (e) => { D.votoNota = e.target.value.trim(); save(); if (D.voto) ctx.votar(`video-${D.id}`, D.voto, [D.idea, D.look && `style: ${D.look}`, D.votoNota && `note: ${D.votoNota}`].filter(Boolean).join(' | ')); } })) : null,
         h('h3', 'Planos'),
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '10px', margin: '6px 0 12px' } }, D.shots.map((s, i) => h('button', { onclick: () => shotSheet(i),
           style: { textAlign: 'left', color: 'inherit', background: 'var(--ceniza)', border: '1px solid var(--linea)', borderRadius: '12px', overflow: 'hidden', padding: 0 } },

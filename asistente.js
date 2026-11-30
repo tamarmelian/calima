@@ -44,6 +44,11 @@ export function initAsistente({ sheet, pantalla }) {
     const out = await runJobRapido({ op: 'prompt', workflow: llmGraph({ llm: m, prompt, maxLength: max, seed: Math.floor(Math.random() * 2 ** 31) }) }, 10 * 60000);
     return (out.text || []).join('\n');
   }
+  async function preguntaJson(prompt, max) {      // un JSON roto o con texto alrededor no se da por bueno: se repite una vez pidiéndolo bien
+    try { return parseJson(await pregunta(prompt, max)); } catch {
+      return parseJson(await pregunta(`${prompt}\n\nYour previous answer was not valid JSON. Answer again with ONLY the JSON object, nothing before or after it.`, max));
+    }
+  }
   const describe = (p) => `Screen: ${p.nombre}.\nWhat is there now:\n${p.resumen || '(empty)'}\nFields you can change (key: current value — allowed values):\n${Object.entries(p.campos).map(([k, c]) => `- ${k}: ${JSON.stringify(c.valor)} — ${c.opciones ? 'one of: ' + c.opciones.join(', ') : c.tipo || 'free text in Spanish'}`).join('\n')}`;
   const base = (p) => `${PERSONA}\n${gustosTexto()}\n\n${describe(p)}\n\n${vigiaTexto()}\nIf the author asks why something is slow, waiting or stuck, answer from the job list above in plain Spanish (what is happening, why, what to do) and change no fields.\n`;
 
@@ -81,14 +86,14 @@ export function initAsistente({ sheet, pantalla }) {
         if (!q) return toast('Aquí no hay nada que cambiar. Ve a Vídeo o a Cómic.');
         const duda = /\?\s*$/.test(t) || /^[¿\s]*(por qu[eé]|qu[eé]|c[oó]mo|cu[aá]l|cu[aá]ndo|d[oó]nde|crees|deber[ií]a)\b/i.test(t);      // una pregunta no cambia nada sola: lo que proponga se ofrece con su botón
         trabaja('Pensando…', async () => {
-          const res = parseJson(await pregunta(`${base(q)}\nThe author asks: """${t}"""\nDo what he asks by changing the fields (in "cambios"), and add up to two extra "propuestas" only if they clearly improve the piece.\n${formato}`));
+          const res = (await preguntaJson(`${base(q)}\nThe author asks: """${t}"""\nDo what he asks by changing the fields (in "cambios"), and add up to two extra "propuestas" only if they clearly improve the piece.\n${formato}`));
           if (duda && res.cambios && Object.keys(res.cambios).length) { res.propuestas = [{ titulo: 'Lo que cambiaría', por_que: 'Era una pregunta: no he tocado nada. Si te cuadra, aplícalo.', cambios: res.cambios }, ...(Array.isArray(res.propuestas) ? res.propuestas : [])]; res.cambios = {}; }
           const n = aplica(res.cambios); const g = guardaGustos(res.gustos);
           pinta(res); if (n || g) toast(`${n ? `${n} ${n === 1 ? 'cambio aplicado' : 'cambios aplicados'}` : ''}${n && g ? ' · ' : ''}${g ? 'gusto apuntado' : ''}`, 4000);
         }); };
       const revisar = () => { const q = pantalla(); if (!q) return toast('Aquí no hay nada que revisar.');
         trabaja('Revisando lo que tienes…', async () => {
-          pinta(parseJson(await pregunta(`${base(q)}\nReview this piece as the editor and script doctor you are. Name its real weak points (flat hook, no turn, vague characters, look that fights the genre, wrong length or format, clichés) and give 3 to 5 concrete "propuestas", each one with the exact field changes that fix it. Be creative: at least one proposal must be a bolder idea the author did not think of. Do not change anything yourself: leave top-level "cambios" empty.\n${formato}`, 1800)));
+          pinta((await preguntaJson(`${base(q)}\nReview this piece as the editor and script doctor you are. Name its real weak points (flat hook, no turn, vague characters, look that fights the genre, wrong length or format, clichés) and give 3 to 5 concrete "propuestas", each one with the exact field changes that fix it. Be creative: at least one proposal must be a bolder idea the author did not think of. Do not change anything yourself: leave top-level "cambios" empty.\n${formato}`, 1800)));
         }); };
       // Crear hablando: el asistente hace de director en la primera reunión. Pregunta de una en una, ofrece respuestas para tocar y va rellenando el proyecto con lo que le dices.
       const charla = () => {
@@ -106,7 +111,7 @@ export function initAsistente({ sheet, pantalla }) {
           if (texto) { hist.push({ quien: 'yo', t: texto }); pintaChat(); }
           trabaja('Pensando…', async () => {
             const q = pantalla(); if (!q) throw new Error('Se cerró el proyecto.');
-            const res = parseJson(await pregunta(`${base(q)}\nYou are now in a first meeting with the author, building this piece with him step by step like a director would. Conversation so far:\n${hist.map((m) => (m.quien === 'yo' ? 'Author: ' : 'You: ') + m.t).join('\n') || '(nothing yet: greet in five words and ask the first question)'}\n\nRules: ask ONE short question at a time, in informal Spanish of Spain. Give 2 to 4 short tappable answers in "opciones": concrete, creative and different from each other, never yes/no. Each time the author answers, put what you learned into "cambios" using the field keys, and write it richer than he said it (a real logline in "idea", shot and rhythm ideas in "notas"). Order: what it is about, who appears, look and colors, format and length, rhythm and ending. Never ask about a field that already has a value or that he already answered. After 6 questions at most, or as soon as he says to go ahead, set "listo" to true and put in "decir" a two-sentence summary of what will be shot.\nAnswer ONLY with JSON: {"decir":"your question or the summary","opciones":["..."],"cambios":{"field key":"value"},"gustos":[],"listo":false}\nWhen a field lists allowed values, copy one of them EXACTLY as written.`, 900));
+            const res = (await preguntaJson(`${base(q)}\nYou are now in a first meeting with the author, building this piece with him step by step like a director would. Conversation so far:\n${hist.map((m) => (m.quien === 'yo' ? 'Author: ' : 'You: ') + m.t).join('\n') || '(nothing yet: greet in five words and ask the first question)'}\n\nRules: ask ONE short question at a time, in informal Spanish of Spain. Give 2 to 4 short tappable answers in "opciones": concrete, creative and different from each other, never yes/no. Each time the author answers, put what you learned into "cambios" using the field keys, and write it richer than he said it (a real logline in "idea", shot and rhythm ideas in "notas"). Order: what it is about, who appears, look and colors, format and length, rhythm and ending. Never ask about a field that already has a value or that he already answered. After 6 questions at most, or as soon as he says to go ahead, set "listo" to true and put in "decir" a two-sentence summary of what will be shot.\nAnswer ONLY with JSON: {"decir":"your question or the summary","opciones":["..."],"cambios":{"field key":"value"},"gustos":[],"listo":false}\nWhen a field lists allowed values, copy one of them EXACTLY as written.`, 900));
             aplica(res.cambios); guardaGustos(res.gustos);
             hist.push({ quien: 'ia', t: String(res.decir || '¿Seguimos?') });
             pintaChat(Array.isArray(res.opciones) ? res.opciones : [], res.listo === true || hist.filter((m) => m.quien === 'ia').length >= 8);

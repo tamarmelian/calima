@@ -44,7 +44,17 @@ function apunta(path, body, data, fallo) {
   } catch { /* el vigía nunca rompe un trabajo */ }
 }
 
+/** Con cada encargo viajan: si el contenido adulto está activado y las opiniones pendientes de archivar en el volumen (para entrenar). */
+function extras(path, body) {
+  if (!body?.input || !(path === '/run' || path.startsWith('/runsync'))) return null;
+  body.input._adultos = !!store.get('adultos', false);
+  const cola = store.get('opiniones', []).slice(0, 20);
+  if (!cola.length) { delete body.input._opiniones; return null; }
+  body.input._opiniones = cola;
+  return new Set(cola.map((o) => o.id));
+}
 export async function rp(path, body, timeout = 30000) {
+  const enviadas = extras(path, body);
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeout);
   let res;
@@ -69,6 +79,7 @@ export async function rp(path, body, timeout = 30000) {
     if (res.status === 404 && path.startsWith('/status/')) vistos.delete(path.slice(8));
     throw err;
   }
+  if (enviadas) store.set('opiniones', store.get('opiniones', []).filter((o) => !enviadas.has(o.id)));
   apunta(path, body, data, false);
   return data;
 }
