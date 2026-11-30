@@ -2333,8 +2333,8 @@ def op_director(inp, avisa=lambda d: None):
                         elif k in ("seed", "noise_seed") and isinstance(v, (int, float)) and not isinstance(v, bool):
                             node["inputs"][k] = (s["seed"] + mas) % (2 ** 40)
                 _estiliza(wf, c["look"], look_en, inp.get("ckpt_estilo"))
-                if s.get("ancla"):
-                    _ancla_estilo(wf)
+                if s.get("ancla") or (inp.get("ancla", True) and _clase_estilo(c["look"], look_en) != "foto"):
+                    _ancla_estilo(wf, 0.6 if s.get("ancla") else 0.5)      # dibujos y materiales: el final del plano no se escapa a foto
                 return wf, copias
 
             def lanza(tpl, cortes, refs=(), elegir=False):
@@ -3150,7 +3150,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 48, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 49, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
