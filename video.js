@@ -1242,7 +1242,7 @@ Use one to three characters. All characters are adults.`;
     const [iw, ih] = sizeFor(D.ratio, m.family);
     const made = ctx.prepare('CALIMA_IMG', st, m, { w: iw, h: ih, seed: 1, hasRef: false, prefix: 'calima/CALIMA_TAG-img' });
     if (made.stop) return { stop: made.stop.message || made.stop };
-    const g = made.graph;
+    const g = relampago(made.graph, m);
     const key = Object.keys(g).find((k) => g[k].class_type === 'SaveImage');
     if (!key) return { stop: 'Ese modelo de imagen no sirve para el vídeo. Elige otro.' };
     const src = g[key].inputs.images;
@@ -1273,10 +1273,29 @@ Use one to three characters. All characters are adults.`;
   /** Plantilla de un plano que baila con la música: imagen de cuerpo entero (del modelo de imagen o de la referencia) y Wan-Dancer. */
   const conLtx = () => D.motor === 'ltx' && !!ltxFiles();
   /** Modelo de imagen de los planos y de los retratos de referencia. Con «Máxima calidad» usa Qwen-Image si está instalado (más detalle y piel más real, pero tarda más); si no, el elegido en Crear. */
-  const qwenImg = () => (ctx.models?.() || []).find((x) => x.family === 'qwen') || null;
-  function imgModel(retrato) {      // los retratos de referencia se hacen una vez: siempre con el mejor. Los planos, solo si se pide, porque cambiar de modelo en cada plano triplica el tiempo
-    const q = retrato || D.imgMotor === 'qwen' ? qwenImg() : null;
+  const qwenImg = () => { const l = (ctx.models?.() || []).filter((x) => x.family === 'qwen' && !/edit/i.test(x.name)); return l.find((x) => /2512/.test(x.name)) || l[0] || null; };
+  // Estilos dibujados: con un modelo realista acaban pareciendo foto. Para ellos la imagen de cada plano la pinta Qwen-Image (con el acelerador de 4 pasos), salvo el anime si hay modelo de anime.
+  const DIBUJO_RX = /anime|chibi|manga|plastilina|animaci|c[oó]mic|acuarela|rotoscopia|papel|fieltro|pixel|low poly|tinta|tiza|dibujo|[oó]leo|collage|boceto|pop|vaporwave|l[ií]nea clara|noir|cartoon|underground|novela gr|cuento|stop motion|vidriera|grabado/i;
+  const esDibujo = (look) => !!look && (DIBUJO_RX.test(look) || /illustrat|anime|cartoon|painting|watercolou?r|hand[- ]drawn|2d animation|cel[- ]shad|comic book|sketch|ink wash|claymation|pixel art/i.test(LOOK_EN[look] || ''));
+  const dibujoAuto = () => {
+    const look = D.auto?.look ? '' : D.look;
+    if (!esDibujo(look)) return false;
+    if (/anime|chibi|manga/i.test(look) && (pick(caps.ckpts, /noob/i) || pick(caps.ckpts, /illustrious/i))) return false;      // el servidor ya cambia a su modelo de anime
+    return !/noob|illustrious|anim|toon|cartoon|comic/i.test(ctx.model()?.name || '');
+  };
+  function imgModel(retrato) {      // los retratos de referencia se hacen una vez: siempre con el mejor. Los planos, según el estilo o lo que elijas
+    const q = retrato || D.imgMotor === 'qwen' || (D.imgMotor !== 'propio' && dibujoAuto()) ? qwenImg() : null;
     return q || ctx.model();
+  }
+  /** Qwen-Image con el acelerador de 4 pasos: la imagen del plano en segundos en vez de casi un minuto. */
+  function relampago(g, m) {
+    const lr = m?.family === 'qwen' ? pick(caps.loras, /Qwen-Image-2512-Lightning-4steps/i) : null;
+    const u = lr ? Object.keys(g).find((k) => g[k].class_type === 'UNETLoader') : null;
+    if (!u) return g;
+    for (const n of Object.values(g)) for (const [i, v] of Object.entries(n.inputs || {})) if (Array.isArray(v) && v[0] === u && v[1] === 0) n.inputs[i] = ['p_lt', 0];
+    g.p_lt = { class_type: 'LoraLoaderModelOnly', inputs: { model: [u, 0], lora_name: lr, strength_model: 1 } };
+    for (const n of Object.values(g)) if (n.class_type === 'KSampler') { n.inputs.steps = 4; n.inputs.cfg = 1; }
+    return g;
   }
   /** Cambia la animación Wan de una plantilla por LTX-2.5, conservando cómo se pinta la imagen fija. */
   function aLtx(g) {
@@ -1888,6 +1907,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     const [iw, ih] = sizeFor(D.ratio, m.family);
     const made = ctx.prepare(encuadre + s.image + (cola ? '. ' + cola : ''), st, m, { w: iw, h: ih, seed: s.seed, hasRef: D.chars.some((c) => c.upload), prefix: prefix + '-img' });
     if (made.stop) return { stop: made.stop };
+    relampago(made.graph, m);
     const stop = ctx.limits(motion, D.chars.some((c) => c.upload));
     if (stop) return { stop };
     const g = made.graph;
@@ -2882,7 +2902,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         h('div.row', h('span', 'Planos que no cantan', h('small', D.motor === 'ltx' ? 'LTX-2.5: sale a 720p y con movimiento más rico. Los planos que cantan siguen con el modelo de labios.' : 'Wan 2.2: el de siempre, 480p.')), sel([['ltx', 'LTX-2.5 (recomendado)'], ['', 'Wan 2.2']], D.motor || '', (v) => { D.motor = v; })),
         D.motor === 'ltx' && ltxLibreFiles() ? h('button.row', { disabled: working, onclick: () => { store.set('ltxLibre', !store.get('ltxLibre', false)); paint(); } }, h('span', 'NSFW (contenido adulto)', h('small', 'Activado: los vídeos se ruedan con la versión sin censura de LTX, que no suaviza ni bloquea desnudos, sangre o violencia. Se queda así para todos los proyectos hasta que lo cambies.')), h('em', { style: store.get('ltxLibre', false) ? { color: 'var(--calima)', fontWeight: 700 } : null }, store.get('ltxLibre', false) ? 'ACTIVADO' : 'Desactivado')) : null,
         D.motor === 'ltx' && D.song ? h('button.row', { disabled: working, onclick: () => { D.lipsLtx = D.lipsLtx === false; save(); paint(); } }, h('span', 'Los planos que cantan, también con LTX', h('small', 'La boca sigue la voz con el propio LTX-2.5 y el plano sale a 720p como los demás. Si lo quitas, cantan con el modelo de labios de Wan, a 480p.')), h('em', D.lipsLtx !== false ? 'Sí' : 'No')) : null,
-        qwenImg() ? h('div.row', h('span', 'Imagen de cada plano', h('small', 'Qwen-Image da más detalle, piel más real y escribe bien los rótulos, pero cada plano tarda casi el doble (unos 5 minutos en vez de 3, porque la gráfica va cambiando de modelo). Los retratos de referencia de los personajes se hacen siempre con Qwen-Image.')), sel([['', 'El modelo de Crear (rápido)'], ['qwen', 'Qwen-Image (máxima calidad, lento)']], D.imgMotor || '', (v) => { D.imgMotor = v || null; })) : null,
+        qwenImg() ? h('div.row', h('span', 'Imagen de cada plano', h('small', dibujoAuto() ? 'Este estilo es dibujado: los planos los pinta Qwen-Image para que no se vuelvan foto. Tarda algo más porque la gráfica cambia de modelo.' : 'Automático: tu modelo de Crear en estilos de foto y Qwen-Image en los dibujados (anime, cómic, acuarela, plastilina…), para que no se vuelvan foto.')), sel([['', 'Automático según el estilo'], ['qwen', 'Qwen-Image siempre'], ['propio', 'Mi modelo de Crear siempre']], D.imgMotor || '', (v) => { D.imgMotor = v; })) : null,
         D.motor === 'ltx' && lora(/ic-lora-ingredients/i) ? h('button.row', { disabled: working, onclick: () => { D.hojaRef = D.hojaRef === false; save(); paint(); } }, h('span', 'Consistencia con hoja de referencia', h('small', 'Los personajes con imagen de referencia se pasan a LTX en una hoja (cara y cuerpo): salen con la misma cara y ropa en todos los planos que no cantan. Esos planos salen a 768×448; súbelos con «Mejora con IA».')), h('em', D.hojaRef !== false ? 'Sí' : 'No')) : null,
         D.motor === 'ltx' && movsLtx().length ? h('div.row', h('span', 'Movimiento especial', h('small', movLtx() ? movLtx().hint : 'Cámara lenta de verdad, foto que respira, despiece… Se aplica a todos los planos que no cantan.')), sel([['', 'Normal'], ...movsLtx().map((m) => [m.id, m.name])], D.ltxMov || '', (v) => { D.ltxMov = v; })) : null,
         D.motor === 'ltx' && movLtx() ? h('div.row', h('span', 'Cuánto se nota'), sel([[0.7, 'Suave'], [1, 'Normal'], [1.25, 'Fuerte']], D.ltxFuerza || 1, (v) => { D.ltxFuerza = Number(v); })) : null] : null,
@@ -3073,7 +3093,8 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     const E = D.edit?.items?.length && D.edit.ver === D.ver ? D.edit : { items: baseEdit(), titulos: [] }; const on = E.items.filter((x) => x.on);
     return { montaje_orden: { valor: on.map((x) => x.i + 1), tipo: 'JSON array of shot numbers (1-based) in the order they play in the final cut; leave a number out to remove that shot; a number may repeat' },
       montaje_recortes: { valor: Object.fromEntries(on.filter((x) => x.ini || x.dur).map((x) => [x.i + 1, { desde: x.ini, dura: x.dur }])), tipo: 'JSON object: shot number -> {"desde": start second 0-3, "dura": 1-5 seconds, or 0 for the whole shot}' },
-      rotulos: { valor: (E.titulos || []).map((x) => ({ texto: x.t, desde: x.a, hasta: x.b, pos: x.pos || 'abajo' })), tipo: 'JSON array of on-screen titles {"texto": Spanish text, "desde": second, "hasta": second, "pos": "abajo|centro|arriba"}' } };
+      rotulos: { valor: (E.titulos || []).map((x) => ({ texto: x.t, desde: x.a, hasta: x.b, pos: x.pos || 'abajo' })), tipo: 'JSON array of on-screen titles {"texto": Spanish text, "desde": second, "hasta": second, "pos": "abajo|centro|arriba"}' },
+      rehacer_planos: { valor: [], tipo: 'JSON array, only for shots the author wants changed: {"n": shot number, "image": new ENGLISH description of the shot first frame, full and concrete, keeping the characters, "motion": new ENGLISH description of the movement}; those shots are generated again' } };
   };
   function ia() {
     if (TIPOS[mode]) return historias.ia();
@@ -3096,6 +3117,14 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         const pon = (lista, v, vacio, campo) => { const x = v === vacio ? '' : v; if (v != null && lista.some((y) => y[0] === x)) D[campo] = x; };
         pon(TRANS, k.transicion, 'corte', 'trans'); pon(COLORES, k.color, 'ninguno', 'color'); pon(FX, k.efecto, 'ninguno', 'fx'); pon(PALETAS, k.paleta, 'libre', 'paleta');
         if (k.tipo != null && KINDS.some((x) => x.id === k.tipo)) { D.kind = k.tipo; D.auto = { ...(D.auto || {}), kind: false }; }
+        let rehechos = 0;
+        for (const c of Array.isArray(k.rehacer_planos) ? k.rehacer_planos.slice(0, 12) : []) {      // planos concretos con otra descripción: quedan pendientes de volver a generar
+          const x = D.shots[Number(c?.n) - 1]; if (!x) continue;
+          if (typeof c.image === 'string' && c.image.trim() && !x.own) x.image = c.image.trim().slice(0, 900);
+          if (typeof c.motion === 'string' && c.motion.trim()) x.motion = c.motion.trim().slice(0, 500);
+          x.state = 'new'; x.seed = Math.floor(Math.random() * 2 ** 40); rehechos += 1;
+        }
+        if (rehechos) { D.final = null; toast(`${rehechos === 1 ? 'Un plano queda' : rehechos + ' planos quedan'} pendiente${rehechos === 1 ? '' : 's'} de volver a generar: dale a «Continuar».`, 7000); }
         if (k.montaje_orden != null || k.montaje_recortes != null || Array.isArray(k.rotulos)) {      // el montaje: orden, recortes y rótulos, con deshacer
           const E = aseguraEdit(); anotaEdit();
           aplicaCorte(E, numeros(k.montaje_orden).length ? k.montaje_orden : E.items.filter((x) => x.on).map((x) => x.i + 1), k.montaje_recortes);
