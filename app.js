@@ -35,7 +35,7 @@ const icoBtn = (name, label, onclick) => h('button.ico', { 'aria-label': label, 
 const S = Object.assign({
   prompt: '', negative: '', styleId: 'foto', ratio: '2:3', count: null, model: null, wfId: null,
   seedFixed: false, seed: 0, loras: [], denoise: 0.6, quality: true, autosave: !isIOS, jpg: false,
-  autoStop: 'never', wakeUrl: '', velocidad: 'rapido', refinar: true,
+  autoStop: 'never', wakeUrl: '', velocidad: 'rapido', refinar: true, ampliar: 0,
 }, store.get('s', {}));
 let prefs = store.get('models', {});
 let styles = store.get('styles', null) || DEFAULT_STYLES;
@@ -125,6 +125,24 @@ function acelerador(m) {
     return lora ? { lora, steps: v === 'turbo' ? 4 : 8, cfg: 1, sampler: 'lcm', scheduler: 'exponential' } : null;
   }
   return null;
+}
+/** El mejor ampliador con IA instalado (UltraSharp V2 > los rápidos). */
+const ampliador = () => (caps.upscalers || []).find((n) => /UltraSharpV2(?!_Lite)/i.test(n)) || (caps.upscalers || []).find((n) => /RealPLKSR|UltraSharp|RealESRGAN/i.test(n)) || (caps.upscalers || [])[0] || '';
+/** Una imagen de la galería ampliada por la IA del servidor (×2): sale como imagen nueva al lado de la original. */
+async function ampliarItem(it) {
+  if (it.kind === 'video') return toast('Esto amplía imágenes. Para los vídeos está «Mejorar calidad» en el editor.');
+  const modelo = ampliador();
+  if (!modelo) return toast('Falta el ampliador en la gráfica: actualiza la lista de modelos en Ajustes.', 6000);
+  const b = await gallery.blob(it.id); if (!b) return;
+  try {
+    const up = await uploadRef(b, `amp-${stamp()}-${Math.random().toString(36).slice(2, 6)}.${/png/.test(b.type) ? 'png' : 'jpg'}`);
+    const g = { a: { class_type: 'LoadImage', inputs: { image: up.image } }, m: { class_type: 'UpscaleModelLoader', inputs: { model_name: modelo } },
+      u: { class_type: 'ImageUpscaleWithModel', inputs: { upscale_model: ['m', 0], image: ['a', 0] } }, s: { class_type: 'ImageScaleBy', inputs: { image: ['u', 0], upscale_method: 'lanczos', scale_by: 0.5 } },
+      v: { class_type: 'SaveImage', inputs: { images: ['s', 0], filename_prefix: `calima/${stamp()}-amp` } } };
+    await jobs.submit(g, { prompt: it.prompt || '', promptEn: it.promptEn, negative: it.negative, styleId: it.styleId, styleName: `${it.styleName || 'Imagen'} · ampliada ×2`, model: it.model, family: it.family,
+      seed: it.seed, ratio: it.ratio, w: (it.w || 0) * 2, h: (it.h || 0) * 2 });
+    toast('Ampliando ×2 con IA en la gráfica. Sale en la galería al lado de la original.', 6000);
+  } catch (e) { toast(e.message || explain(e), 6000); }
 }
 /** Palabras clave de los LoRA de estilo puestos: las pide su ficha para que el estilo se note. */
 const conTrig = (text, m) => [...new Set(S.loras.filter((l) => l.trig && caps.loras.includes(l.name) && (!m || loraFit(l.name, m))).map((l) => l.trig)), text].join(', ');
@@ -246,7 +264,7 @@ async function generate(over = {}) {
         ...p, model: m, family, enc: m.kind === 'unet' ? encodersFor(family) : null,
         loras: S.loras.filter((l) => caps.loras.includes(l.name) && loraFit(l.name, m)), noNeg: ignoresNegative(family, m.name),
         steps: mp.steps, cfg: mp.cfg, sampler: mp.sampler, scheduler: mp.scheduler, shift: mp.shift, guidance: mp.guidance,
-        clipSkip: mp.clipSkip, acel: acelerador(m), refina: S.refinar !== false && batch <= 2,
+        clipSkip: mp.clipSkip, acel: acelerador(m), refina: S.refinar !== false && batch <= 2, ampliar: S.ampliar && ampliador() && batch <= 2 ? { modelo: ampliador(), factor: S.ampliar } : null,
       });
     }
     const meta = {
@@ -460,6 +478,8 @@ function tuneSheet() {
         h('h3', 'Velocidad y calidad'),
         row('Velocidad', select(['rapido', 'turbo', 'max'], S.velocidad || 'rapido', (v) => { S.velocidad = v; persist(); s.redraw(); }, (v) => ({ rapido: 'Rápida con detalle (8 pasos)', turbo: 'Turbo (4 pasos)', max: 'Sin acelerador (lenta)' })[v]),
           acelerador(m) ? `Acelerador: ${short(acelerador(m).lora)}. Los pasos y el CFG de abajo no se usan.` : (S.velocidad === 'max' ? 'Usa los pasos y el CFG de abajo.' : 'Este modelo no tiene acelerador instalado: va a su velocidad normal.')),
+        row('Ampliar con IA', select(['0', '2', '4'], String(S.ampliar || 0), (v) => { S.ampliar = Number(v); persist(); s.redraw(); }, (v) => ({ 0: 'No', 2: '×2 (recomendado)', 4: '×4 (enorme)' })[v]),
+          ampliador() ? `Después de generar, otra IA del servidor la amplía (${short(ampliador())}). Con 1 o 2 imágenes por tanda.` : 'Falta el ampliador en la gráfica: actualiza la lista de modelos.'),
         row('Refinar ×1,5', toggle(S.refinar !== false, (v) => { S.refinar = v; persist(); }), 'Segunda pasada: más resolución y detalle fino (piel, pelo, texturas) sin cambiar la imagen. Con 1 o 2 imágenes por tanda'),
         h('h3', 'LoRA'),
         S.loras.map((l, i) => h('div', null,
@@ -713,6 +733,7 @@ function openViewer(items, start) {
       act('ref', 'Personaje', async (it) => { if (it.kind === 'video') return toast('Para guardar un personaje hace falta una imagen, no un vídeo.'); const b = await gallery.blob(it.id); if (!b) return; const n = prompt('Nombre del personaje', 'Personaje'); if (n === null) return; await video.pjNuevo(b, n, it.promptEn || it.prompt || '', !!(it.photo ?? it.ref)); toast('Guardado en Personajes. Repasa su aspecto escrito antes de usarlo.', 6000); }),
       act('again', 'Animar', async (it) => { if (it.kind === 'video') return toast('Ya es un vídeo. Para animar hace falta una imagen.'); const b = await gallery.blob(it.id); if (!b) return; close(); video.animar(b, !(it.photo ?? it.ref)); }),
       act('reuse', 'Retocar', async (it) => { const b = await gallery.blob(it.id); if (!b) return; close(); if (it.kind === 'video') video.retocar(b, it); else video.editarImagen(b, it); }),
+      act('save', 'Ampliar ×2', (it) => { close(); ampliarItem(it); }),
       act('info', 'Datos', infoSheet),
       act('trash', 'Borrar', async (it) => { if (confirm('¿Borrar esta imagen de la galería?')) { await gallery.remove([it.id]); close(); if (view === 'gallery') showGallery(); else { results = results.filter((r) => r.id !== it.id); paintStage(); } } })));
   slides.addEventListener('scroll', () => requestAnimationFrame(sync), { passive: true });

@@ -60,6 +60,28 @@ export function initHistorias({ ctx, ask, llmOk, LOOKS, LOOK_EN, rodar, rodaje, 
   let body = null; let tipoVista = 'serie';
   const guarda = () => { if (!H) return; H.t = Date.now(); const all = todas(); all[H.id] = H; const ids = Object.keys(all).sort((a, b) => all[b].t - all[a].t); ids.slice(60).forEach((id) => delete all[id]); store.set('historias', all); };
   const repinta = () => { if (body && body.isConnected) paint(body, tipoVista); };
+  /** Referencias de cine y series para la inspiración: el guionista sugiere más cada vez que tiras el dado, sin repetir. */
+  async function sugiereRefs() {
+    if (!H || busy) return;
+    const ya = [...(H.refsIA || []).map((r) => r.t), ...H.inspira.split(',').map((x) => x.trim()).filter(Boolean)];
+    busy = 'Buscando referencias…'; repinta();
+    try {
+      const p = `You are a film and TV curator for a screenwriter. Suggest 6 real, well-known films, series, directors or authors whose spirit, rhythm and tone fit this production. Mix eras and countries. Never repeat any of these: ${ya.join('; ') || 'none'}.
+Production: ${H.tipo}. Genre: ${H.genero}${H.genero2 ? ' + ' + H.genero2 : ''}. Tone: ${H.tono}. Idea: ${(H.idea || '').slice(0, 500) || 'not written yet'}
+Answer with JSON only: {"refs":[{"t":"Title (year) or author name","por":"why it fits, in Spanish, max 12 words"}]}`;
+      let r; try { r = parseJson(await ask(p, 500)); } catch { r = parseJson(await ask(p + '\nAnswer with ONLY the JSON object.', 500)); }
+      const nuevas = (r.refs || []).filter((x) => x && x.t && !ya.includes(String(x.t).trim())).map((x) => ({ t: String(x.t).trim().slice(0, 60), por: String(x.por || '').slice(0, 90) }));
+      if (!nuevas.length) toast('No salió ninguna nueva. Tira otra vez.');
+      H.refsIA = [...nuevas, ...(H.refsIA || [])].slice(0, 24); guarda();
+    } catch (e) { toast(e.message || 'No salió. Prueba otra vez.'); }
+    busy = ''; repinta();
+  }
+  function toggleRef(t) {
+    const l = H.inspira.split(',').map((x) => x.trim()).filter(Boolean);
+    const k = l.indexOf(t);
+    if (k >= 0) l.splice(k, 1); else l.push(t);
+    H.inspira = l.join(', ').slice(0, 200); guarda(); repinta();
+  }
   const T = () => TIPOS[H.tipo];
   const gen = (id) => GENEROS.find((g) => g[0] === id);
 
@@ -215,7 +237,12 @@ Output only the script, no comments.`, 1500);
       h('p.note', 'Mezclado con (opcional)'), h('div.hgen', chips([['', 'Nada'], ...GENEROS.filter((g) => g[0] !== H.genero)], H.genero2, (v) => { H.genero2 = v; })),
       h('p.note', 'Tono'), chips(TONOS.map((x) => [x, x]), H.tono, (v) => { H.tono = v; }),
       h('label.row', h('span', 'Giros de guion', h('small', H.giros ? 'Cada giro se prepara antes para que no salga de la nada.' : 'Historia recta, sin sorpresas.')), h('div.seg', { style: { margin: 0, gridTemplateColumns: 'repeat(6, 38px)' } }, [0, 1, 2, 3, 4, 5].map((n) => h('button', { class: n === H.giros ? 'on' : '', disabled: w, style: { padding: '8px 0' }, onclick: () => { H.giros = n; guarda(); repinta(); } }, String(n))))),
-      h('input.inp', { type: 'text', placeholder: 'Inspiración: series, pelis o autores cuyo aire quieres (se coge el espíritu, no se copia)', value: H.inspira, maxLength: 200, oninput: (e) => { H.inspira = e.target.value; guarda(); } }),
+      h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center' } },
+        h('input.inp', { type: 'text', placeholder: 'Inspiración: series, pelis o autores cuyo aire quieres (se coge el espíritu, no se copia)', value: H.inspira, maxLength: 200, style: { flex: 1, margin: 0 }, oninput: (e) => { H.inspira = e.target.value; guarda(); } }),
+        h('button.chip', { disabled: w || !llmOk(), 'aria-label': 'Sugerir más referencias', title: 'Sugerir más referencias', onclick: sugiereRefs }, '🎲')),
+      (H.refsIA || []).length ? h('div.chips', { style: { margin: '6px 0 0', padding: 0, flexWrap: 'wrap', overflow: 'visible' } }, H.refsIA.map((r) => h('button', {
+        class: H.inspira.split(',').map((x) => x.trim()).includes(r.t) ? 'chip on' : 'chip', title: r.por, onclick: () => { toggleRef(r.t); } }, r.t))) : null,
+      (H.refsIA || []).length ? h('p.note', 'Toca las que quieras y dale al dado para que salgan más.') : null,
       t.nMax > t.nMin ? h('label.row', h('span', `Número de ${t.partes}`), h('input', { type: 'number', min: t.nMin, max: t.nMax, value: H.n, disabled: w, onchange: (e) => { H.n = Math.max(t.nMin, Math.min(t.nMax, Math.round(+e.target.value) || t.n)); guarda(); repinta(); } })) : null,
       h('p.note', `Duración de cada ${t.parte.toLowerCase()}${H.tipo === 'short' ? '' : ` (en total, unos ${Math.round(H.n * H.dur / 60 * 10) / 10} min)`}`),
       h('div.seg', t.durs.map(([s, tx]) => h('button', { class: s === H.dur ? 'on' : '', disabled: w, onclick: () => { H.dur = s; guarda(); repinta(); } }, tx))),

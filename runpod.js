@@ -163,7 +163,7 @@ async function fetchCaps() {
   const c = {
     nodes: Object.keys(info),
     ckpts: options(info, 'CheckpointLoaderSimple', 'ckpt_name'), unets: options(info, 'UNETLoader', 'unet_name'),
-    loras: options(info, 'LoraLoader', 'lora_name'), loraInfo: out.loras || {}, vaes: options(info, 'VAELoader', 'vae_name'),
+    loras: options(info, 'LoraLoader', 'lora_name'), loraInfo: out.loras || {}, upscalers: options(info, 'UpscaleModelLoader', 'model_name'), vaes: options(info, 'VAELoader', 'vae_name'),
     samplers: options(info, 'KSampler', 'sampler_name'), schedulers: options(info, 'KSampler', 'scheduler'),
     clips1: options(info, 'DualCLIPLoader', 'clip_name1'), clipsSingle: options(info, 'CLIPLoader', 'clip_name'),
     gpu: m ? m[0].replace(/NVIDIA|GeForce/gi, '').trim() : '', comfy: out.stats?.system?.comfyui_version || '',
@@ -291,6 +291,11 @@ export function buildGraph(p) {
     const l2 = add('VAEEncode', { pixels: [up, 0], vae });
     const k2 = add('KSampler', { model, seed: p.seed, ...muestreo, steps: acel ? Math.max(4, Math.round(acel.steps / 2)) : Math.max(10, Math.round(p.steps * 0.5)), positive: pos, negative: neg, latent_image: [l2, 0], denoise: acel ? 0.4 : 0.35 });
     dec = add('VAEDecode', { samples: [k2, 0], vae });
+  }
+  if (p.ampliar?.modelo) {      // ampliación con IA (UltraSharp, Real-ESRGAN…): ×4 del modelo y, si se pide ×2, se baja a la mitad con lanczos
+    const um = add('UpscaleModelLoader', { model_name: p.ampliar.modelo });
+    dec = add('ImageUpscaleWithModel', { upscale_model: [um, 0], image: [dec, 0] });
+    if ((p.ampliar.factor || 2) === 2) dec = add('ImageScaleBy', { image: [dec, 0], upscale_method: 'lanczos', scale_by: 0.5 });
   }
   add('SaveImage', { images: [dec, 0], filename_prefix: p.prefix });
   return g;

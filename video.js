@@ -800,7 +800,7 @@ export function initVideo(ctx) {
     span: 'full', custom: 60, start: 0, fade: true, auto: { kind: true, look: true }, job: null, song: null, chars: [], shots: [], final: null,
     lips: 'auto', dance: 'auto', asked: false, trans: 'fundido', fx: '', q: 0, smooth: false, places: [], props: [], palette: '', motor: 'ltx',
   });
-  let D = Object.assign(blank(), store.get('video', {}));
+  let D = Object.assign(blank(), { graficas: store.get('graficas', 1) }, store.get('video', {}));
   if (D.motor === undefined && !D.shots.length) D.motor = 'ltx';      // LTX-2.5 es el motor de partida; Wan queda como alternativa (y entra solo si LTX no está en el volumen)
   D.auto = D.auto || { kind: false, look: false };
   D = Object.assign({ lips: 'auto', dance: 'auto', asked: false, trans: 'fundido', fx: '', q: 0, smooth: false, places: [], props: [], palette: '' }, D);
@@ -1647,6 +1647,7 @@ Use one to three characters. All characters are adults.`;
         if (st.status === 'IN_QUEUE') { prog = { msg: 'Esperando una gráfica libre', hechos: 0, total: shotCount() }; }
         else if (st.status === 'IN_PROGRESS') {
           if (st.output?.msg) prog = st.output;
+          if (prog?.fase === 'planos' && (D.graficas || 1) > 1) lanzaApoyo();
           if (prog?.fase === 'planos' && prog.hechos && prog.hechos !== minisH) { minisH = prog.hechos; minisCarga(prog.total); }      // el guion gráfico se va llenando según salen los planos
         }
         else {
@@ -1725,6 +1726,7 @@ Use one to three characters. All characters are adults.`;
       idea: D.idea, notes: [D.director, notasFijas(), gustosTexto()].filter(Boolean).join('\n'), kind: D.auto.kind ? '' : D.kind, look: D.auto.look ? '' : D.look, lyrics: D.lyrics, segs: D.segs || [],
       chars: D.chars.filter((c) => c.look.trim()).map((c) => ({ name: c.name, look: c.look, ...(c.ficha?.kind ? { ser: c.ficha.kind } : {}), ...(c.ref && c.refUp ? { ref: c.ref } : {}) })), has_ref: D.chars.some((c) => c.upload),
       plano_msr: conLtx() && D.refs === 'msr' && lora(/Licon-MSR/i) && caps.nodes.has('ComfyUILTX25MSRMultiReferenceGuide') ? ltxMsrGraph({ files: ltxFiles(), lora: lora(/Licon-MSR/i), ratio: D.ratio }) : null,
+      parte: (D.graficas || 1) > 1 ? [0, Math.min(3, D.graficas)] : null,
       plano_cont: D.cont && !esCanvas() ? (conLtx() ? aLtx(plantillaRef(false, true)) : plantillaRef(false, true)) : null, continuidad: !!D.cont, candidatos: D.cand ? 2 : 0,
       plano_ref: conLtx() ? aLtx(plantillaRef(false)) : plantillaRef(false), plano_voz_ref: D.song && D.lips !== 'no' ? plantillaRef(true) : null,
       plano_baile: D.song && D.dance !== 'no' ? plantillaBaile(false) : null, plano_baile_ref: D.song && D.dance !== 'no' ? plantillaBaile(true) : null, fade: D.fade ? 0.6 : 0,
@@ -1945,7 +1947,24 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
 
   async function cancel() {
     if (!D.job) return;
+    for (const id of D.apoyo || []) rp('/cancel/' + id, {}, 15000).catch(() => {});      // y las gráficas de apoyo
     try { await rp('/cancel/' + D.job, {}, 20000); toast('Parando. Lo hecho se queda guardado.'); } catch (e) { toast(e.message || explain(e), 6000); }
+  }
+  /** ×2 o ×3: cuando el guion ya está, otras gráficas cogen planos pendientes a la vez que la principal (cada una el que esté libre). */
+  async function lanzaApoyo() {
+    const n = Math.min(3, D.graficas || 1);
+    if (n < 2 || !D.job || D.apoyoDe === D.job || (prog?.total || 0) - (prog?.hechos || 0) < 2) return;
+    D.apoyoDe = D.job;
+    for (const id of D.apoyo || []) {      // si las de antes siguen trabajando, no se lanzan más
+      const st = await rp('/status/' + id, undefined, 15000).catch(() => null);
+      if (st && ['IN_QUEUE', 'IN_PROGRESS'].includes(st.status)) return;
+    }
+    D.apoyo = [];
+    for (let k = 1; k < n; k++) {
+      try { D.apoyo.push((await rp('/run', { input: { ...lastInput(), parte: [k, n] } }, 60000)).id); } catch { /* la principal sigue sola */ }
+    }
+    save();
+    if (D.apoyo.length) toast(`${D.apoyo.length + 1} gráficas rodando planos a la vez.`, 5000);
   }
 
   async function plan() {
@@ -3037,6 +3056,8 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       h('p.note', `${fmtTime(duration())} de vídeo: ${n} planos de 5 segundos.`),
       piloting ? directorVivo() : [
         resumenDirector(),
+        h('div.row', h('span', 'Gráficas a la vez', h('small', (D.graficas || 1) > 1 ? `Los planos se reparten entre ${D.graficas} gráficas: va unas ${D.graficas} veces más rápido. Cuesta parecido (cada una cobra mientras trabaja), algo más por arrancarlas.` : 'Una sola gráfica, lo normal. Con ×2 o ×3 se reparten los planos y va más rápido.')),
+          h('div.seg', { style: { margin: 0, gridTemplateColumns: 'repeat(3, 46px)' } }, [1, 2, 3].map((v) => h('button', { class: (D.graficas || 1) === v ? 'on' : '', disabled: working, onclick: () => { D.graficas = v; store.set('graficas', v); save(); paint(); } }, '×' + v)))),
         h('button.btn', { disabled: working, style: { background: 'var(--calima)', marginTop: '10px' }, onclick: () => autopilot(false) }, D.shots.length ? 'Crear otro videoclip desde cero' : 'Crear el videoclip'),
         D.shots.length && doneCount() < D.shots.length ? h('button.btn', { disabled: working, onclick: () => autopilot(true) }, `Continuar: faltan ${D.shots.length - doneCount()} planos`) : null,
         h('p.note', `La IA saca la letra, decide la idea, escribe el guion, genera los ${shotCount()} planos y lo monta con la canción: ${estimate(shotCount())}. Lo que rellenes abajo lo respeta.`),
