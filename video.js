@@ -3,7 +3,7 @@
 // une los planos con la canción y el resultado baja a trozos a este dispositivo.
 import { $, h, toast, store, gallery, trozos, makeThumb, toJpeg, fitImage, saveFiles, loadBitmap, plegar } from './core.js';
 import { sizeFor } from './data.js';
-import { caps, short, runJob, rp, uploadRef, explain, loadCaps } from './runpod.js';
+import { caps, short, runJob, runJobRapido, rp, uploadRef, explain, loadCaps } from './runpod.js';
 import { llmGraph, parseJson, COMIC_STYLES } from './comic.js';
 import { initHistorias, TIPOS } from './historias.js';
 import { gustosTexto } from './asistente.js';
@@ -12,6 +12,7 @@ const FPS = 16;
 const FRAMES = 81;                 // 5 s largos por plano
 const SHOT = FRAMES / FPS;
 const CHUNK = 3_000_000;
+const BAJADA = 4_500_000;         // trozo de bajada: el máximo que da el servidor (6 MB en base64, lejos del límite de 20 MB de runsync)
 const SIZES = { '16:9': [832, 480], '9:16': [480, 832], '1:1': [624, 624] };
 const KINDS = [
   { id: 'historia', name: 'Historia', hint: 'un cortometraje que cuenta lo que dice la canción' },
@@ -1983,7 +1984,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         busy = `Bajando el vídeo: ${pct} % (${mb(off)} de ${mb(size)} MB)`; paint();
         pintaBarra(`Bajando el vídeo · ${pct} % · ${mb(off)} de ${mb(size)} MB`, pct, reanuda ? 'Pausar' : '', () => { pausar = true; pintaBarra(`Pausando al acabar este trozo · ${pct} %`, pct); });
         let out;
-        try { out = await runJob({ op: 'get', pid: proyecto, name, offset: off, length: CHUNK }); fallos = 0; } catch (e) {
+        try { out = await runJobRapido({ op: 'get', pid: proyecto, name, offset: off, length: BAJADA }); fallos = 0; } catch (e) {
           if (/ya no está en el proyecto/.test(e.message || '')) { tacha(clave); await borraTrozos(clave); throw e; }
           if (e && e.message === 'auth') throw e;
           if (document.hidden) {      // pantalla bloqueada o app de fondo: el sistema la ha parado; no cuenta como fallo y sigue sola al volver

@@ -27,8 +27,9 @@ export const vistos = new Map();
 function apunta(path, body, data, fallo) {
   try {
     const ahora = Date.now();
-    if (path === '/run' && data?.id) { vistos.set(data.id, { id: data.id, op: body?.input?.op || 'prompt', t0: ahora, estado: 'IN_QUEUE', desde: ahora, visto: ahora, firma: '', msg: '', red: 0 }); return; }
-    const m = /^\/status\/(.+)$/.exec(path);
+    const fin = ['COMPLETED', 'FAILED', 'CANCELLED', 'TIMED_OUT'];
+    if ((path === '/run' || path.startsWith('/runsync')) && data?.id && !fin.includes(data.status)) { vistos.set(data.id, { id: data.id, op: body?.input?.op || 'prompt', t0: ahora, estado: data.status || 'IN_QUEUE', desde: ahora, visto: ahora, firma: '', msg: '', red: 0 }); return; }
+    const m = /^\/status(?:-sync)?\/([^?]+)/.exec(path);
     if (!m) return;
     let j = vistos.get(m[1]);
     if (fallo) { if (j) j.red += 1; return; }
@@ -73,6 +74,29 @@ export async function rp(path, body, timeout = 30000) {
 }
 
 export const health = () => rp('/health');
+
+/** Trabajos cortos (bajar un trozo de vídeo): una sola petición que espera el resultado, sin la pausa fija de 2 s entre preguntas.
+ *  Si la gráfica está arrancando, sigue esperando con status-sync; si eso no existiera, vuelve a preguntar como siempre. */
+export async function runJobRapido(input, limit = 8 * 60000) {
+  const t0 = Date.now();
+  const fin = ['COMPLETED', 'FAILED', 'CANCELLED', 'TIMED_OUT'];
+  let st = await rp('/runsync?wait=60000', { input }, 75000);
+  let sinSync = false;
+  while (st && !fin.includes(st.status)) {
+    if (!st.id) throw new Error('RunPod no devolvió el trabajo.');
+    if (Date.now() - t0 > limit) throw new Error('La gráfica no respondió a tiempo.');
+    if (!sinSync) {
+      try { st = await rp(`/status-sync/${st.id}?wait=60000`, undefined, 75000); continue; } catch (e) { if (e.status !== 404 && e.status !== 405) throw e; sinSync = true; }
+    }
+    await sleep(2000);
+    st = await rp('/status/' + st.id, undefined, 20000);
+  }
+  if (st?.status === 'COMPLETED') {
+    if (st.output?.error) throw new Error(detailText(st.output));
+    return st.output || {};
+  }
+  throw new Error(typeof st?.error === 'string' && st.error ? st.error.slice(0, 200) : 'El trabajo falló en RunPod');
+}
 
 function detailText(out) {
   const d = out?.detail || {};
