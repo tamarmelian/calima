@@ -266,7 +266,7 @@ def _ram_usada():
     return 0.0
 
 
-def _alivia_memoria(umbral=0.6):
+def _alivia_memoria(umbral=0.85):      # solo cuando va de verdad al límite: soltar modelos obliga a recargarlos (1-2 min cada vez) y con 0.6 lo hacía en casi todos los trabajos
     """Tantos modelos grandes distintos (imagen, vídeo, texto) acaban llenando la memoria y matando ComfyUI: si va justa, se sueltan los que no se usan antes de seguir."""
     try:
         if _ram_usada() >= umbral:
@@ -2683,7 +2683,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 37, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 38, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
