@@ -4,6 +4,57 @@
 import { h, toast, store } from './core.js';
 import { parseJson } from './comic.js';
 import { gustosTexto } from './asistente.js';
+import { runJob } from './runpod.js';
+
+const ES_CAB = /^\s*(?:\d+[.)]?\s+)?(?:(?:ESCENA|SECUENCIA|SCENE)\s+\d+[.:\s-]*)?(?:INT|EXT|INT\.?\s*\/\s*EXT|I\/E|INTERIOR|EXTERIOR)\b[.\s]/i;
+/** Un guion en texto: escenas por sus encabezados (INT./EXT., ESCENA 1…) y personajes (los nombres en mayúsculas que dan paso a un diálogo). */
+export function analizaGuion(txt) {
+  const lineas = String(txt || '').split('\n');
+  const esCab = (l) => ES_CAB.test(l) || /^\s*(?:ESCENA|SECUENCIA|SCENE)\s+\d+/i.test(l);
+  const escenas = []; let cur = null;
+  for (const l of lineas) {
+    if (esCab(l)) { cur = { cab: l.trim(), texto: [] }; escenas.push(cur); continue; }
+    if (!cur) { cur = { cab: '', texto: [] }; escenas.push(cur); }
+    cur.texto.push(l);
+  }
+  const cuenta = new Map();
+  for (let i = 0; i < lineas.length - 1; i++) {
+    const l = lineas[i].trim().replace(/\s*\((?:V\.?O\.?|O\.?S\.?|O\.?C\.?|CONT'?D?\.?|cont\.?|off|en off)\)\s*$/i, '').replace(/\s*\([^)]*\)\s*$/, '');
+    if (l.length >= 2 && l.length <= 28 && /^[A-ZÁÉÍÓÚÜÑ][A-ZÁÉÍÓÚÜÑ0-9 .'-]+$/.test(l) && !esCab(l) && !/^(CORTE|CORTA|FUNDIDO|FIN|CONTIN|TRANSICI|CUT|FADE|DISSOLVE|SMASH|TÍTULO|TITULO|CRÉDITOS|CREDITOS|ESCENA|SECUENCIA|NOCHE|DÍA|DIA)\b/.test(l) && lineas[i + 1].trim()) cuenta.set(l, (cuenta.get(l) || 0) + 1);
+  }
+  const todos = [...cuenta.entries()]; const fuertes = todos.filter(([, n]) => n >= 2);      // los que hablan más de una vez (fuera títulos sueltos)
+  const personajes = (fuertes.length >= 2 ? fuertes : todos).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([name, n]) => {
+    const intro = lineas.find((x) => x.includes(name) && x.trim() !== name && x.trim().length > name.length + 10) || '';
+    return { name, n, intro: intro.trim().slice(0, 240) };
+  });
+  let lista = escenas.map((e) => ({ cab: e.cab, texto: e.texto.join('\n').trim() })).filter((e) => e.cab || e.texto);
+  let titulo = '';
+  if (lista.length > 3 && !lista[0].cab && lista[0].texto.length < 700) { titulo = lista[0].texto.split('\n')[0].trim().slice(0, 60); lista = lista.slice(1); }      // la portada no es una escena
+  if (lista.length < 3) {      // sin encabezados (un tratamiento, un relato): se trocea por párrafos
+    const pars = String(txt).split(/\n\s*\n/).map((x) => x.trim()).filter(Boolean);
+    const trozo = Math.max(1, Math.ceil(pars.length / 12));
+    lista = []; for (let k = 0; k < pars.length; k += trozo) lista.push({ cab: '', texto: pars.slice(k, k + trozo).join('\n\n') });
+  }
+  return { escenas: lista, personajes, titulo };
+}
+/** Reparte las escenas en n partes de largo parecido, sin partir ninguna. */
+export function repartePartes(escenas, n) {
+  const largo = (e) => e.cab.length + e.texto.length + 1;
+  const total = escenas.reduce((a, e) => a + largo(e), 0) || 1;
+  const partes = Array.from({ length: n }, () => []);
+  let acc = 0;
+  for (const e of escenas) { partes[Math.min(n - 1, Math.floor((acc + largo(e) / 2) / (total / n)))].push(e); acc += largo(e); }
+  return partes.filter((x) => x.length);
+}
+const textoEscenas = (lista, tope) => {
+  let out = lista.map((e) => [e.cab, e.texto].filter(Boolean).join('\n')).join('\n\n');
+  if (out.length > tope) {      // demasiado largo para el modelo de texto: se queda el principio de cada escena
+    const cada = Math.max(200, Math.floor(tope / lista.length) - 20);
+    out = lista.map((e) => [e.cab, e.texto.slice(0, cada)].filter(Boolean).join('\n')).join('\n\n').slice(0, tope);
+  }
+  return out;
+};
+const aBase64 = (file) => new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.onerror = ko; r.readAsDataURL(file); });
 
 export const GENEROS = [
   ['accion', 'Acción', 'action: physical stakes, chases and fights, short tense scenes, clear geography, a ticking clock'],
@@ -119,6 +170,47 @@ Author: ${H.idea.trim()}`, 400));
     if (LOOKS.includes(res.look)) H.look = res.look;
     toast('Ficha rellena. Repásala y cambia lo que no te cuadre.', 5000);
   });
+  /** Guion propio: se sube (PDF, Word, Final Draft, Fountain o texto), el servidor lo lee y el guionista lo convierte en la ficha y las partes,
+   *  respetando la historia, los personajes y las frases del autor. Cada parte guarda su trozo del original para adaptarlo fielmente. */
+  function subirGuion() {
+    if (busy) return toast('Espera a que termine lo que está escribiendo.');
+    const inp = h('input', { type: 'file', accept: '.pdf,.docx,.fdx,.fountain,.txt,.md,.rtf,text/plain,application/pdf', style: { display: 'none' } });
+    inp.onchange = () => { const f = inp.files?.[0]; inp.remove(); if (f) importaGuion(f); };
+    document.body.append(inp); inp.click();
+  }
+  const importaGuion = (file) => trabaja(`Leyendo «${file.name}»…`, async () => {
+    if (file.size > 7.5e6) throw new Error('Ese archivo pesa demasiado: hasta 7 MB. Si es un PDF con imágenes, expórtalo solo con texto.');
+    if (/\.doc$/i.test(file.name)) throw new Error('Ese es el Word antiguo (.doc): guárdalo como .docx o PDF y súbelo otra vez.');
+    const t = T();
+    const r = await runJob({ op: 'leer_guion', name: file.name, data: await aBase64(file) }, 6 * 60000);
+    const txt = String(r.texto || '');
+    if (txt.length < 200) throw new Error('No saqué texto de ese archivo. Prueba en PDF con texto, Word o Final Draft.');
+    const { escenas, personajes, titulo } = analizaGuion(txt);
+    if (titulo && !H.titulo.trim()) H.titulo = titulo.charAt(0) + titulo.slice(1).toLowerCase();
+    const n = Math.max(t.nMin, Math.min(t.nMax, Math.min(H.n || t.n, escenas.length)));
+    const grupos = repartePartes(escenas, n);
+    busy = `Entendiendo el guion: ${escenas.length} escenas, ${personajes.length} personajes…`; repinta();
+    const indice = grupos.map((g, k) => `PART ${k + 1}:\n` + textoEscenas(g, Math.floor(9000 / grupos.length))).join('\n\n');
+    const res = parseJson(await ask(`You are adapting an EXISTING screenplay written by the author into ${t.escribe(grupos.length)}.
+Respect the author: keep his story, characters, names, places, tone and key lines. Do not invent a different plot; only name, summarise and organise what is there.
+Characters found in the script (name, times they speak, how they are introduced): ${personajes.map((p) => `${p.name} (${p.n}) ${p.intro}`).join(' | ') || 'find them in the text'}
+The script, already split in ${grupos.length} parts (beginning of each scene):
+${indice}
+
+Write in Spanish from Spain except "look", which is in English. Answer ONLY with JSON:
+{"titulo":"the script's title or a short one in Spanish","logline":"the story in one sentence","mundo":"where and when it happens, two sentences","genero":"one of: ${GENEROS.map((g) => g[0]).join(', ')}","tono":"one of: ${TONOS.join(', ')}","personajes":[{"name":"name as in the script","rol":"who they are and what they want, one sentence","look":"English: adult, gender, age, hair, face, build, clothes, colors; take what the script says and complete the rest"}],"partes":[{"titulo":"title","sinopsis":"what happens in this part, three sentences","giro":"the twist or reveal in this part, or empty","final":"the last image or line of this part"}]}
+Rules: 2 to 5 main characters, all adults. Exactly ${grupos.length} items in "partes", in order, each one about ITS part of the script.`, 1800, true));
+    if (!Array.isArray(res.partes) || !res.partes.length) throw new Error('El guionista no devolvió la estructura. Dale otra vez.');
+    if (res.titulo && !H.titulo.trim()) H.titulo = String(res.titulo).slice(0, 60);
+    if (!H.idea.trim()) H.idea = String(res.logline || '').slice(0, 600);
+    if (gen(res.genero)) H.genero = res.genero;
+    if (TONOS.includes(res.tono)) H.tono = res.tono;
+    H.logline = String(res.logline || ''); H.mundo = String(res.mundo || '');
+    if (Array.isArray(res.personajes) && res.personajes.length) H.personajes = res.personajes.slice(0, 5).map((p) => ({ name: String(p.name || '').slice(0, 30), rol: String(p.rol || ''), look: String(p.look || '') }));
+    H.n = grupos.length; H.fuente = { archivo: file.name, escenas: escenas.length, chars: txt.length };
+    H.partes = grupos.map((g, i) => { const p = res.partes[i] || {}; return { ...(H.partes[i]?.pid ? { pid: H.partes[i].pid } : {}), titulo: String(p.titulo || `${t.parte} ${i + 1}`), sinopsis: String(p.sinopsis || ''), giro: String(p.giro || ''), final: String(p.final || ''), guion: '', original: textoEscenas(g, 14000), escenas: g.length }; });
+    toast(`Guion cargado: ${escenas.length} escenas repartidas en ${grupos.length} ${t.partes}. Ahora dale a «Escribir los guiones que faltan»: se adaptan de tu original.`, 9000);
+  });
   /** Biblia o tratamiento: frase de venta, mundo, personajes y las partes con su giro y su final. */
   const estructura = () => trabaja(`Escribiendo ${H.tipo === 'serie' ? 'la biblia y los capítulos' : H.tipo === 'peli' ? 'el tratamiento y los actos' : 'las tres propuestas'}…`, async () => {
     const t = T();
@@ -134,6 +226,7 @@ Rules: 2 to 4 characters, all adults. Exactly ${H.n} items in "partes". Distribu
     H.logline = String(res.logline || ''); H.mundo = String(res.mundo || '');
     if (Array.isArray(res.personajes) && res.personajes.length) H.personajes = res.personajes.slice(0, 5).map((p) => ({ name: String(p.name || '').slice(0, 30), rol: String(p.rol || ''), look: String(p.look || '') }));
     H.partes = res.partes.slice(0, t.nMax).map((p, i) => ({ ...(H.partes[i]?.pid ? { pid: H.partes[i].pid } : {}), titulo: String(p.titulo || `${t.parte} ${i + 1}`), sinopsis: String(p.sinopsis || ''), giro: String(p.giro || ''), final: String(p.final || ''), guion: '' }));
+    delete H.fuente;      // estructura nueva inventada: ya no sale del guion subido
   });
   const OFICIO = `Award-level craft: enter each scene late and leave it early; every scene has a conflict and ends different from how it started; characters never say exactly what they feel (subtext, actions, objects); one strong concrete image per scene; dialogue short, natural and specific to each character; plant something early and pay it off at the end; open with an image that hooks and close with one that lingers.`;
   const formato = () => (H.tipo === 'short'
@@ -141,7 +234,16 @@ Rules: 2 to 4 characters, all adults. Exactly ${H.n} items in "partes". Distribu
     : `Format: screenplay. Each scene starts with a heading like "ESCENA 1. INT. BAR - NOCHE", then the action in present tense in two or three lines, then the dialogue as NAME: «line». Short lines that can be said in a few seconds. End with "FINAL:" and the closing image.`);
   const guion = (i) => trabaja(`Escribiendo el guion de ${T().parte.toLowerCase()} ${i + 1}…`, async () => {
     const p = H.partes[i]; const prev = H.partes[i - 1];
-    const txt = await ask(`You are a professional screenwriter. Write in Spanish from Spain the script of ${H.tipo === 'serie' ? `episode ${i + 1} of ${H.partes.length} of a series` : H.tipo === 'peli' ? `act ${i + 1} of ${H.partes.length} of a film` : 'a vertical short for social media'}.
+    const txt = p.original ? await ask(`You are an award-winning screenwriter adapting the AUTHOR'S OWN screenplay. Adapt, in Spanish from Spain, this fragment into the script of ${H.tipo === 'serie' ? `episode ${i + 1} of ${H.partes.length} of a series` : `act ${i + 1} of ${H.partes.length} of a film`} that lasts about ${H.dur} seconds on screen, ${Math.max(2, Math.round(H.dur / 15))} scenes at most.
+Be faithful: same events, characters, names, places and meaning; keep the author's best lines word for word (you may shorten them) and merge or drop minor moments to fit the time. Never add a different plot. Every scene must be something a camera can film.
+Story: ${H.logline}
+Characters: ${H.personajes.map((c) => `${c.name}: ${c.rol}`).join(' | ')}
+${prev?.final ? `The previous part ended with: ${prev.final}\n` : ''}${OFICIO}
+${formato()}
+The author's fragment:
+${p.original}
+
+Output only the adapted script, no comments.`, 1700, true) : await ask(`You are a professional screenwriter. Write in Spanish from Spain the script of ${H.tipo === 'serie' ? `episode ${i + 1} of ${H.partes.length} of a series` : H.tipo === 'peli' ? `act ${i + 1} of ${H.partes.length} of a film` : 'a vertical short for social media'}.
 ${ficha()}
 Story: ${H.logline}
 World: ${H.mundo}
@@ -154,7 +256,7 @@ Output only the script, no comments.`, 1500);
     let limpio = String(txt || '').replace(/```\w*/g, '').trim();
     if (limpio.length < 40) throw new Error('El guion salió vacío. Dale otra vez.');
     p.guion = limpio;
-    if (H.pulir !== false) {      // segunda pasada: un «script doctor» con el modelo grande lo reescribe más afilado, con la misma historia y el mismo formato
+    if (H.pulir !== false && !p.original) {      // segunda pasada (no en guiones del autor: ahí manda su texto): un «script doctor» con el modelo grande lo reescribe más afilado, con la misma historia y el mismo formato
       busy = `Puliendo el guion de ${T().parte.toLowerCase()} ${i + 1} (segunda pasada)…`; repinta();
       try {
         const mejor = String(await ask(`You are a script doctor for award-winning films and series. Rewrite this script in Spanish from Spain to make it outstanding while keeping the same story, characters, scenes, format and length.
@@ -248,6 +350,8 @@ Output only the improved script, no comments.`, 1700, true) || '').replace(/```\
       h('input.inp', { type: 'text', placeholder: 'Título (si lo dejas vacío, lo pone el guionista)', value: H.titulo, maxLength: 60, oninput: (e) => { H.titulo = e.target.value; guarda(); } }),
       area(H, 'idea', { serie: 'Cuéntalo a tu manera: de qué va, dónde pasa, quién sale, cuántos capítulos… «Una serie de seis capítulos sobre un operario de rampa que descubre contrabando en el aeropuerto de Fuerteventura, thriller con dos giros».', peli: 'Cuéntalo a tu manera: de qué va, dónde pasa, quién sale y cómo quieres que acabe.', short: 'Cuéntalo a tu manera: la idea en una frase y qué quieres que sienta quien lo vea (risa, susto, intriga…).' }[H.tipo], 100),
       h('button.btn.ghost', { disabled: w || !H.idea.trim(), style: { width: '100%', margin: '0 0 4px' }, onclick: rellenar }, 'Que la IA rellene la ficha con esto'),
+      H.tipo !== 'short' ? h('button.btn.ghost', { disabled: w, style: { width: '100%', margin: '0 0 4px' }, onclick: () => { if (H.partes.some((p) => p.guion) && !confirm('Se reescribe la estructura con tu guion y se pierden los guiones que hay. ¿Seguir?')) return; subirGuion(); } }, H.fuente ? `📄 Cambiar el guion (${H.fuente.archivo})` : '📄 Subir tu guion (PDF, Word, Final Draft…)') : null,
+      H.tipo !== 'short' ? h('p.note', H.fuente ? `De tu guion: ${H.fuente.escenas} escenas repartidas en ${H.partes.length} ${T().partes}. Cada uno se adapta de su trozo del original, con tus personajes y tus frases.` : 'Si ya tienes el guion escrito, súbelo: saca el reparto, las escenas y los capítulos o actos respetando tu historia.') : null,
 
       paso(2, 'Género, giros e inspiración', true),
       h('p.note', 'Género principal'), h('div.hgen', chips(GENEROS, H.genero, (v) => { H.genero = v; if (H.genero2 === v) H.genero2 = ''; })),
@@ -283,6 +387,7 @@ Output only the improved script, no comments.`, 1700, true) || '').replace(/```\
         return h('div.hparte', null,
           h('div.hparte-h', h('b', `${t.parte} ${i + 1}`), h('input', { type: 'text', value: p.titulo, 'aria-label': 'Título', oninput: (e) => { p.titulo = e.target.value; guarda(); } }),
             r ? h('em', r.final ? 'Rodado' : r.hechos ? `${r.hechos} de ${r.total} planos` : 'En rodaje') : null),
+          p.original ? h('small', { style: { display: 'block', opacity: 0.75, margin: '2px 0 4px' } }, `📄 Del guion original: ${p.escenas || 'varias'} escena${p.escenas === 1 ? '' : 's'}. Se adapta de ahí.`) : null,
           area(p, 'sinopsis', 'Qué pasa', 64),
           h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' } }, h('label', h('small', 'Giro'), area(p, 'giro', 'Sin giro', 44)), h('label', h('small', H.tipo === 'short' ? 'Remate' : 'Final en alto'), area(p, 'final', '', 44))),
           p.guion ? area(p, 'guion', '', 220) : null,
