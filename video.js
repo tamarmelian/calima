@@ -5,7 +5,7 @@ import { $, h, toast, store, gallery, trozos, makeThumb, toJpeg, fitImage, saveF
 import { sizeFor } from './data.js';
 import { caps, short, runJob, runJobRapido, rp, uploadRef, explain, loadCaps, notaGpu } from './runpod.js';
 import { llmGraph, parseJson, COMIC_STYLES } from './comic.js';
-import { initHistorias, TIPOS } from './historias.js';
+import { initHistorias, TIPOS, GENEROS } from './historias.js';
 import { gustosTexto } from './asistente.js';
 
 const FPS = 16;
@@ -166,12 +166,22 @@ const TRANS_VEL = [[0.25, 'Rápida'], [0.45, 'Normal'], [0.8, 'Lenta'], [1.3, 'M
 const transDe = (look) => (/anime|chibi|manga|c[oó]mic|pixel|low poly|papel|cartoon|l[ií]nea|dibujo|plastilina|fieltro|stop motion|3d/i.test(look || '') ? 'dibujo' : /ne[oó]n|cyber|vapor|glitch|pop|urbano|videoclip|80/i.test(look || '') ? 'videoclip' : 'cine');
 const COLORES = [['', 'Sin tocar'], ['teal', 'Azul y naranja (superproducción)'], ['dorado', 'Dorado'], ['kodak', 'Película Kodak'], ['fuji', 'Película Fuji'], ['noir', 'Cine negro'], ['bleach', 'Lavado (bleach bypass)'], ['technicolor', 'Technicolor'], ['pastel', 'Pastel'], ['desvaido', 'Desvaído'], ['noche', 'Noche americana'], ['matrix', 'Verde digital'], ['sepia', 'Sepia'], ['calido', 'Cálido'], ['frio', 'Frío'], ['vibrante', 'Colores vivos'], ['bn', 'Blanco y negro']];
 /** Paleta fija: la misma frase de color y luz va en todos los planos, para que el estilo no baile. */
-const PALETAS = [['', 'Libre', ''], ['calida', 'Cálida dorada', 'consistent warm golden color palette, amber highlights, soft brown shadows'], ['fria', 'Fría azulada', 'consistent cold blue color palette, steel blue shadows, pale highlights'], ['teal', 'Azul y naranja', 'consistent teal and orange color palette, teal shadows, warm orange skin tones'], ['pastel', 'Pastel', 'consistent soft pastel color palette, low contrast, airy light'], ['neon', 'Neón', 'consistent magenta and cyan neon color palette, deep dark shadows'], ['tierra', 'Tierra apagada', 'consistent muted earth tone palette, desaturated ochre, olive and brown'], ['mono', 'Un solo color', 'consistent monochromatic color palette, a single dominant hue'], ['contraste', 'Alto contraste', 'consistent high contrast look, deep blacks, bright highlights, bold saturated primaries']];
+const PALETAS = [['', 'Libre', ''], ['calida', 'Cálida dorada', 'consistent warm golden color palette, amber highlights, soft brown shadows'], ['fria', 'Fría azulada', 'consistent cold blue color palette, steel blue shadows, pale highlights'], ['teal', 'Azul y naranja', 'consistent teal and orange color palette, teal shadows, warm orange skin tones'], ['pastel', 'Pastel', 'consistent soft pastel color palette, low contrast, airy light'], ['neon', 'Neón', 'consistent magenta and cyan neon color palette, deep dark shadows'], ['tierra', 'Tierra apagada', 'consistent muted earth tone palette, desaturated ochre, olive and brown'], ['mono', 'Un solo color', 'consistent monochromatic color palette, a single dominant hue'], ['contraste', 'Alto contraste', 'consistent high contrast look, deep blacks, bright highlights, bold saturated primaries'],
+  ['lluvia_neon', 'Lluvia de neón', 'consistent palette of wet asphalt blacks, magenta and electric blue neon reflections, cold night air'], ['ocre', 'Óleo y ocre', 'consistent palette of ochre, burnt sienna and olive, soft painterly warmth'],
+  ['niebla', 'Niebla industrial', 'consistent desaturated palette of steel grey, rust and sodium orange haze'], ['manana', 'Mañana tras la lluvia', 'consistent fresh palette of pale blue, wet green and silver morning light'],
+  ['terciopelo', 'Terciopelo rosa', 'consistent palette of dusty pink, velvet burgundy and soft gold'], ['carmesi', 'Ballet carmesí', 'consistent palette of deep crimson, black and ivory, theatrical contrast'],
+  ['fresco', 'Fresco desvaído', 'consistent faded palette of chalky terracotta, washed turquoise and bone white'], ['esmeralda', 'Emboscada esmeralda', 'consistent palette of deep emerald greens, black shadows and a single warm accent'],
+  ['mediodia', 'Mediodía quieto', 'consistent bleached palette of harsh white noon light, pale sand and sky blue'], ['crepusculo', 'Fábula del crepúsculo', 'consistent dusk palette of violet, peach and deep navy'],
+  ['volcan', 'Volcán y salitre', 'consistent palette of black lava rock, rust red earth, white surf and deep Atlantic blue'], ['blanqueado', 'Sin blanqueo', 'consistent bleach bypass look, desaturated colors, silvery highlights, crushed contrast']];
 // Muestras para elegir de un vistazo: el color de cine se enseña sobre una escena en miniatura, los efectos con su icono y las paletas con sus colores.
 const ESCENA = 'radial-gradient(circle at 68% 30%, #ffe9a8 0 9%, transparent 10%), linear-gradient(180deg, #4f9be0 0 46%, #e9b48a 46% 62%, #2f7d46 62%)';
 const COLOR_CSS = { '': '', teal: 'contrast(1.12) saturate(1.15) hue-rotate(-10deg)', dorado: 'sepia(.4) saturate(1.35)', kodak: 'sepia(.2) saturate(1.15) contrast(1.05)', fuji: 'hue-rotate(10deg) saturate(1.05)', noir: 'grayscale(1) contrast(1.45)', bleach: 'saturate(.45) contrast(1.35)', technicolor: 'saturate(1.8) contrast(1.12)', pastel: 'saturate(.7) contrast(.88) brightness(1.1)', desvaido: 'saturate(.75) contrast(.8) brightness(1.06)', noche: 'hue-rotate(-18deg) brightness(.62) saturate(.7)', matrix: 'sepia(.5) hue-rotate(70deg) saturate(.9) contrast(1.1)', sepia: 'sepia(1)', calido: 'sepia(.28) saturate(1.15)', frio: 'hue-rotate(-14deg) saturate(.88)', vibrante: 'saturate(1.5) contrast(1.08)', bn: 'grayscale(1)' };
 const FX_ICO = { '': '🚫', cine: '🎞️', grano: '🌫️', vhs: '📼', retro: '📻', bn: '◐', vibrante: '🌈', calido: '🔥', frio: '❄️', sueno: '✨', halo: '💡', neon: '🔮', super8: '🎥', antiguo: '🎩', glitch: '⚡', estela: '💨', espejo: '🪞', scope: '▬', vineta: '⭕', nitido: '🔍' };
-const PALETA_CSS = { '': 'conic-gradient(#ff5d5d, #ffd166, #06d6a0, #4cc9f0, #b388ff, #ff5d5d)', calida: 'linear-gradient(135deg, #ffb703, #7f4f24)', fria: 'linear-gradient(135deg, #8ecae6, #023047)', teal: 'linear-gradient(135deg, #0f4c5c, #e36414)', pastel: 'linear-gradient(135deg, #ffc8dd, #bde0fe)', neon: 'linear-gradient(135deg, #ff2bd6, #00e5ff)', tierra: 'linear-gradient(135deg, #a68a64, #582f0e)', mono: 'linear-gradient(135deg, #03045e, #90e0ef)', contraste: 'linear-gradient(135deg, #000 0 40%, #ffd60a 40% 70%, #d00000 70%)' };
+const PALETA_CSS = { '': 'conic-gradient(#ff5d5d, #ffd166, #06d6a0, #4cc9f0, #b388ff, #ff5d5d)', calida: 'linear-gradient(135deg, #ffb703, #7f4f24)', fria: 'linear-gradient(135deg, #8ecae6, #023047)', teal: 'linear-gradient(135deg, #0f4c5c, #e36414)', pastel: 'linear-gradient(135deg, #ffc8dd, #bde0fe)', neon: 'linear-gradient(135deg, #ff2bd6, #00e5ff)', tierra: 'linear-gradient(135deg, #a68a64, #582f0e)', mono: 'linear-gradient(135deg, #03045e, #90e0ef)', contraste: 'linear-gradient(135deg, #000 0 40%, #ffd60a 40% 70%, #d00000 70%)',
+  lluvia_neon: 'linear-gradient(135deg, #0b0b14, #ff2bd6 55%, #2b6cff)', ocre: 'linear-gradient(135deg, #c8913c, #8a3b12 60%, #6b6b2a)', niebla: 'linear-gradient(135deg, #8a8f94, #8b4513 60%, #ff9f43)',
+  manana: 'linear-gradient(135deg, #bcd4e6, #4f7942 60%, #c0c0c0)', terciopelo: 'linear-gradient(135deg, #d8a7b1, #6d1a36 60%, #d4af37)', carmesi: 'linear-gradient(135deg, #9b111e, #000 60%, #fffff0)',
+  fresco: 'linear-gradient(135deg, #c96f4a, #7fb7b0 60%, #f1ede4)', esmeralda: 'linear-gradient(135deg, #014421, #000 60%, #e9a23b)', mediodia: 'linear-gradient(135deg, #fffdf5, #e8d8b0 60%, #9ecbf0)',
+  crepusculo: 'linear-gradient(135deg, #7b5ea7, #ffb38a 55%, #1b2a49)', volcan: 'linear-gradient(135deg, #111, #8b2e16 45%, #f5f5f5 65%, #0b3d6e)', blanqueado: 'linear-gradient(135deg, #3a3a3a, #c9c9c9 60%, #6b6b5a)' };
 /** Tira de muestras que se desliza con el dedo. Tocar una no repinta la pantalla: solo cambia la marca, así la tira no salta al principio. */
 function muestras(opts, activas, toca, pinta) {
   const caja = h('div.tira');
@@ -193,7 +203,13 @@ const EPOCAS = [['', 'Actual', ''], ['20s', 'Años 20', 'set in the 1920s'], ['5
 const TEMPOS = [['', 'Normal', ''], ['pausado', 'Pausado', 'Tempo: slow and contemplative. Long takes, gentle camera moves, linger on faces, hands and places.'],
   ['nervioso', 'Frenético', 'Tempo: fast and energetic. Strong framing changes from shot to shot, dynamic camera moves, constant action.']];
 const fotoDe = (lista, v) => (lista.find((x) => x[0] === (v || '')) || [])[2] || '';
-const LUCES = [['', 'Libre', ''], ['suave', 'Suave', 'soft diffused lighting in every shot'], ['dura', 'Dura con sombras', 'hard directional lighting with strong shadows in every shot'], ['contraluz', 'Contraluz', 'backlit with rim light in every shot'], ['noche', 'Nocturna', 'night time, low-key lighting in every shot'], ['estudio', 'De estudio', 'clean studio lighting in every shot']];
+const LUCES = [['', 'Libre', ''], ['suave', 'Suave', 'soft diffused lighting in every shot'], ['dura', 'Dura con sombras', 'hard directional lighting with strong shadows in every shot'], ['contraluz', 'Contraluz', 'backlit with rim light in every shot'], ['noche', 'Nocturna', 'night time, low-key lighting in every shot'], ['estudio', 'De estudio', 'clean studio lighting in every shot'],
+  ['rembrandt', 'Rembrandt', 'Rembrandt lighting, one key light at 45 degrees, a small triangle of light on the shadow cheek'], ['clave_baja', 'Clave baja (noir)', 'low-key noir lighting, hard shadows, pools of light in darkness'],
+  ['clave_alta', 'Clave alta', 'high-key bright even lighting, almost no shadows'], ['dorada', 'Hora dorada', 'golden hour, low warm sunlight raking across the scene, long shadows'],
+  ['azul', 'Hora azul', 'blue hour twilight, cool ambient light and warm practical lights turning on'], ['ventana', 'Luz de ventana', 'soft window light from one side, chiaroscuro falloff into shadow'],
+  ['practica', 'Luces en cuadro', 'motivated practical lights visible in frame: lamps, screens, signs'], ['fuego', 'Fuego y velas', 'warm flickering firelight and candlelight, deep orange glow'],
+  ['luna', 'Luz de luna', 'cold silver moonlight, deep blue night shadows'], ['fluor', 'Fluorescente sucio', 'harsh greenish fluorescent overhead light, institutional and uneasy'],
+  ['neblina', 'Contraluz con neblina', 'backlight through haze, visible light beams, silhouettes']];
 const FX = [['', 'Ninguno'], ['cine', 'Cine con bandas'], ['grano', 'Grano de película'], ['vhs', 'VHS'], ['retro', 'Retro'], ['bn', 'Blanco y negro'], ['vibrante', 'Colores vivos'], ['calido', 'Cálido'], ['frio', 'Frío'], ['sueno', 'Resplandor'], ['halo', 'Halo en las luces'], ['neon', 'Brillo neón'], ['super8', 'Super 8'], ['antiguo', 'Cine mudo'], ['glitch', 'Glitch'], ['estela', 'Estela de movimiento'], ['espejo', 'Espejo'], ['scope', 'Bandas panorámicas'], ['vineta', 'Viñeta'], ['nitido', 'Más nítido']];
 const FX2 = [['', 'Ninguno'], ...FX.slice(1)];
 const QUAL = [[0, '480p'], [720, 'HD 720p'], [1080, 'Full HD 1080p']];
@@ -770,7 +786,7 @@ export function initVideo(ctx) {
   // Opciones de producción: lo que eliges aquí vale para todo lo que se ruede a partir de ahora (videoclips, series, películas, shorts y lo que venga de un cómic).
   const PERFILES = [['', 'A mi manera', null], ['borrador', 'Borrador rápido', { cont: false, cand: false, sup: false, q: 0, smooth: false }], ['equilibrado', 'Equilibrado', { cont: true, cand: false, sup: true, q: 720, smooth: false }], ['maxima', 'Máxima calidad', { cont: true, cand: true, sup: true, q: 1080, smooth: false }]];
   const PERFIL_NOTA = { '': 'Tú decides cada opción.', borrador: 'Para probar ideas: sin repasos ni tomas extra. Lo más rápido y barato.', equilibrado: 'Planos encadenados y supervisor, en HD. El punto medio para el día a día.', maxima: 'Planos encadenados, dos tomas por plano, supervisor y Full HD. Tarda más del doble: para la versión final.' };
-  const CLAVES_PROD = ['perfil', 'ratio', 'look', 'paleta', 'luz', 'cuerpo', 'lente', 'apert', 'epoca', 'tempo', 'trans', 'transVel', 'color', 'fx', 'fx2', 'iguala', 'cont', 'cand', 'sup', 'rev', 'guiado', 'q', 'smooth', 'fade', 'sonidoLtx'];
+  const CLAVES_PROD = ['perfil', 'ratio', 'look', 'paleta', 'luz', 'cuerpo', 'lente', 'apert', 'epoca', 'tempo', 'genero', 'trans', 'transVel', 'color', 'fx', 'fx2', 'iguala', 'cont', 'cand', 'sup', 'rev', 'guiado', 'q', 'smooth', 'fade', 'sonidoLtx'];
   const prod = () => store.get('produccion', {});
   const notasFijas = () => String(prod().notas || '').trim();
   const ponPerfil = (o, id) => { o.perfil = id || ''; const p = (PERFILES.find((x) => x[0] === id) || [])[2]; if (p) Object.assign(o, p); return o; };
@@ -1594,7 +1610,7 @@ Use one to three characters. All characters are adults.`;
     if (c) { if (c.idea) D.idea = c.idea; if (KINDS.some((k) => k.id === c.kind)) D.kind = c.kind; if (LOOKS.includes(c.look)) D.look = c.look; if (c.chars?.length && !D.chars.length) D.chars = c.chars.map((x) => ({ name: x.name || '', look: x.look || '' }));
       for (const k of ['places', 'props']) if (c[k]?.length && !(D[k] || []).length) D[k] = c[k].map((x) => ({ id: x.id || '', look: x.look || '' }));
       if (c.palette && !D.palette) D.palette = c.palette; }
-    if (est.shots?.length) D.shots = est.shots.map((x, i) => ({ image: x.image, motion: x.motion, seed: x.seed, act: x.act || 'none', plano: x.plano || '', cam: x.cam || '', place: x.place || '', state: x.state === 'done' ? 'done' : x.state === 'blocked' ? 'blocked' : x.state === 'error' ? 'error' : 'new', note: x.note || '', motor: x.motor || '', rev: x.rev || null, retoma: x.retoma || 0, boceto: x.boceto || '', own: D.shots[i]?.own }));
+    if (est.shots?.length) D.shots = est.shots.map((x, i) => ({ image: x.image, motion: x.motion, seed: x.seed, act: x.act || 'none', plano: x.plano || '', cam: x.cam || '', place: x.place || '', state: x.state === 'done' ? 'done' : x.state === 'blocked' ? 'blocked' : x.state === 'error' ? 'error' : 'new', note: x.note || '', motor: x.motor || '', rev: x.rev || null, retoma: x.retoma || 0, boceto: x.boceto || '', own: D.shots[i]?.own, ...(D.shots[i]?.luz ? { luz: D.shots[i].luz } : {}), ...(D.shots[i]?.cam2 ? { cam2: D.shots[i].cam2 } : {}), ...(D.shots[i]?.editado && D.shots[i]?.image ? { editado: true, image: D.shots[i].image, motion: D.shots[i].motion, plano: D.shots[i].plano || '', cam: D.shots[i].cam || '' } : {}) }));
     save();
   }
 
@@ -1785,12 +1801,15 @@ Use one to three characters. All characters are adults.`;
     } catch (e) { busy = ''; paint(); toast(e.message || explain(e), 7000); }
   }
 
+  /** Lo que el artista retocó a mano en cada plano (texto, encuadre, cámaras, luz): el director lo respeta en el guion gráfico y al animar. */
+  const retoques = () => D.shots.map((x, i) => (x.editado || x.cam2 || x.luz ? { n: i + 1, cam: x.cam || '', plano: x.plano || '', cam2: x.cam2 || '', luz: x.luz ? fotoDe(LUCES, x.luz).replace(/ in every shot$/, '') : '',
+    ...(x.editado ? { image: x.image, motion: x.motion } : {}) } : null)).filter(Boolean);
   function lastInput() {
     const t = plantilla();
     if (t.stop) throw new Error(t.stop);
     return {
       op: 'director', motor_voz: labiosLtx() ? 'LTX-2.5 (canta)' : '', plano_ing: conLtx() && D.hojaRef !== false && lora(/ic-lora-ingredients/i) ? ltxIngGraph({ files: ltxFiles(), lora: lora(/ic-lora-ingredients/i), ratio: D.ratio }) : null, ckpt_estilo: { anime: pick(caps.ckpts, /noob/i) || pick(caps.ckpts, /illustrious/i) || undefined }, pid: D.id, ver: D.ver, audio: D.song ? audioName() : null, start: D.start, duration: duration(),
-      idea: D.idea, notes: [D.director, notasFijas(), gustosTexto(), D.epoca ? `Era: the story is ${fotoDe(EPOCAS, D.epoca)}; everything on screen belongs to that time.` : '', fotoDe(TEMPOS, D.tempo)].filter(Boolean).join('\n'), kind: D.auto.kind ? '' : D.kind, look: D.auto.look ? '' : D.look, lyrics: D.lyrics, segs: D.segs || [],
+      idea: D.idea, notes: [D.director, notasFijas(), gustosTexto(), D.epoca ? `Era: the story is ${fotoDe(EPOCAS, D.epoca)}; everything on screen belongs to that time.` : '', fotoDe(TEMPOS, D.tempo), D.genero ? `Genre conventions to follow: ${(GENEROS.find((g) => g[0] === D.genero) || [])[2] || D.genero}.` : ''].filter(Boolean).join('\n'), retoques: retoques(), kind: D.auto.kind ? '' : D.kind, look: D.auto.look ? '' : D.look, lyrics: D.lyrics, segs: D.segs || [],
       chars: D.chars.filter((c) => c.look.trim()).map((c) => ({ name: c.name, look: c.look, ...(c.ficha?.kind ? { ser: c.ficha.kind } : {}), ...(c.ref && c.refUp ? { ref: c.ref } : {}) })), has_ref: D.chars.some((c) => c.upload),
       plano_msr: conLtx() && D.refs === 'msr' && lora(/Licon-MSR/i) && caps.nodes.has('ComfyUILTX25MSRMultiReferenceGuide') ? ltxMsrGraph({ files: ltxFiles(), lora: lora(/Licon-MSR/i), ratio: D.ratio }) : null,
       parte: [0, Math.max(1, Math.min(3, D.graficas || 1))],      // la principal siempre reparte: si a mitad de rodaje se suben las gráficas, las nuevas cogen planos libres
@@ -2075,6 +2094,18 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
 
   /** Grafo completo de un plano: imagen fija (o la que subió el usuario) y su animación. */
   /** Un plano suelto (paso a paso) también se rueda con LTX si es el motor elegido: antes iba siempre por Wan. */
+  /** LoRA de control de cámara de Lightricks para los planos sueltos de LTX: la cámara hace el movimiento elegido y no otro. */
+  const LORA_CAM = { acercar: /camera-control-dolly-in/i, alejar: /camera-control-dolly-out/i, truck_izq: /camera-control-dolly-left/i, truck_der: /camera-control-dolly-right/i, grua: /camera-control-jib-up/i, grua_baja: /camera-control-jib-down/i, fija: /camera-control-static/i };
+  function camLora(g, cam) {
+    const rx = LORA_CAM[cam || '']; const file = rx && lora(rx);
+    if (!file || !Object.values(g).some((n) => String(n.class_type).startsWith('LTXV'))) return g;
+    const esGuia = (n) => ['LTXVDualCFGGuider', 'CFGGuider'].includes(n.class_type) && Array.isArray(n.inputs?.model);
+    const guia = Object.values(g).find(esGuia); if (!guia) return g;
+    const base = JSON.stringify(guia.inputs.model);
+    g.cam_lora = { class_type: 'LoraLoaderModelOnly', inputs: { model: guia.inputs.model, lora_name: file, strength_model: 0.9 } };
+    for (const n of Object.values(g)) if (esGuia(n) && JSON.stringify(n.inputs.model) === base) n.inputs.model = ['cam_lora', 0];
+    return g;
+  }
   function ltxManual(g, positive, seed, prefix) {
     if (!conLtx()) return g;
     aLtx(g);
@@ -2091,15 +2122,15 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     const [w, hh] = SIZES[D.ratio] || SIZES['16:9'];
     const look = looksFijos()[D.look] || '';
     const prefix = `calima/${D.id}-${pad(i + 1)}-${Date.now().toString(36)}`;
-    const motion = [s.motion, vocab(CAMARAS)[s.cam] || '', look].filter(Boolean).join('. ');
-    const encuadre = vocab(PLANOS)[s.plano] ? vocab(PLANOS)[s.plano] + '. ' : '';
+    const motion = [s.motion, vocab(CAMARAS)[s.cam] || '', s.cam2 && vocab(CAMARAS)[s.cam2] ? 'then ' + vocab(CAMARAS)[s.cam2] : '', look].filter(Boolean).join('. ');
+    const encuadre = (vocab(PLANOS)[s.plano] ? vocab(PLANOS)[s.plano] + '. ' : '') + (s.luz ? fotoDe(LUCES, s.luz).replace(/ in every shot$/, '') + '. ' : '');
     const sitio = (D.places || []).find((x) => x.id && x.id === s.place)?.look;
     const cola = [sitio ? 'Setting: ' + sitio : '', D.palette || ''].filter(Boolean).join('. ');
     const input = { op: 'prompt', timeout: 1500, save: { pid: D.id, name: clipName(i, D.ver) } };
     if (s.own && owns.has(i)) {
       const stop = ctx.limits(motion, true);
       if (stop) return { stop };
-      input.workflow = ltxManual(addWan({ w_in: { class_type: 'LoadImage', inputs: { image: '' } } }, ['w_in', 0], { files, positive: motion, w, hh, seed: s.seed, prefix }), motion, s.seed, prefix);
+      input.workflow = camLora(ltxManual(addWan({ w_in: { class_type: 'LoadImage', inputs: { image: '' } } }, ['w_in', 0], { files, positive: motion, w, hh, seed: s.seed, prefix }), motion, s.seed, prefix), s.cam);
       input.workflow.w_in.inputs.image = owns.get(i).image;
       input.images = [owns.get(i).file];
       return { input };
@@ -2116,7 +2147,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     const g = made.graph;
     const saveImg = Object.values(g).find((n) => n.class_type === 'SaveImage');
     if (!saveImg) return { stop: 'Ese modelo de imagen no sirve para el vídeo. Elige otro.' };
-    input.workflow = ltxManual(addWan(g, saveImg.inputs.images, { files, positive: `${s.image}. ${motion}`, w, hh, seed: s.seed, prefix }), `${s.image}. ${motion}`, s.seed, prefix);
+    input.workflow = camLora(ltxManual(addWan(g, saveImg.inputs.images, { files, positive: `${s.image}. ${motion}`, w, hh, seed: s.seed, prefix }), `${s.image}. ${motion}`, s.seed, prefix), s.cam);
     return { input };
   }
 
@@ -2552,11 +2583,19 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         } }, 'Ver el clip') : null,
         s.note ? h('p.note', { style: { color: 'var(--calima)' } }, s.note) : null,
         s.own ? h('p.note', 'Este plano parte de una imagen tuya: se anima tal cual, sin desnudos ni contenido sexual.') : h('h3', 'Imagen'),
-        s.own ? null : h('textarea.inp', { value: s.image, style: { minHeight: '90px' }, 'aria-label': 'Descripción de la imagen', oninput: (e) => { s.image = e.target.value; save(); } }),
+        s.own ? null : h('textarea.inp', { value: s.image, style: { minHeight: '90px' }, 'aria-label': 'Descripción de la imagen', oninput: (e) => { s.image = e.target.value; s.editado = true; save(); } }),
         h('h3', 'Movimiento'),
-        h('textarea.inp', { value: s.motion, 'aria-label': 'Movimiento', oninput: (e) => { s.motion = e.target.value; save(); } }),
-        s.own ? null : h('div.row', h('span', 'Plano'), h('select', { 'aria-label': 'Plano', onchange: (e) => { s.plano = e.target.value; save(); } }, PLANOS.map(([v, t]) => h('option', { value: v, selected: v === (s.plano || '') }, t)))),
-        h('div.row', h('span', 'Cámara'), h('select', { 'aria-label': 'Cámara', onchange: (e) => { s.cam = e.target.value; save(); } }, CAMARAS.map(([v, t]) => h('option', { value: v, selected: v === (s.cam || '') }, t)))),
+        h('textarea.inp', { value: s.motion, 'aria-label': 'Movimiento', oninput: (e) => { s.motion = e.target.value; s.editado = true; save(); } }),
+        s.own ? null : h('div.row', h('span', 'Plano'), h('select', { 'aria-label': 'Plano', onchange: (e) => { s.plano = e.target.value; s.editado = true; save(); } }, PLANOS.map(([v, t]) => h('option', { value: v, selected: v === (s.plano || '') }, t)))),
+        h('div.row', h('span', 'Cámara'), h('select', { 'aria-label': 'Cámara', onchange: (e) => { s.cam = e.target.value; s.editado = true; save(); } }, CAMARAS.map(([v, t]) => h('option', { value: v, selected: v === (s.cam || '') }, t)))),
+        h('div.row', h('span', 'Y luego', h('small', 'Un segundo movimiento en el mismo plano, por orden.')), h('select', { 'aria-label': 'Segundo movimiento', onchange: (e) => { s.cam2 = e.target.value; save(); } }, [['', 'Nada más'], ...CAMARAS.filter((c) => c[0])].map(([v, t]) => h('option', { value: v, selected: v === (s.cam2 || '') }, t)))),
+        h('div.row', h('span', 'Luz del plano'), h('select', { 'aria-label': 'Luz del plano', onchange: (e) => { s.luz = e.target.value; save(); } }, [['', 'La del proyecto'], ...LUCES.filter((l) => l[0])].map(([v, t]) => h('option', { value: v, selected: v === (s.luz || '') }, t)))),
+        s.own ? null : h('h3', 'Retoques rápidos'),
+        s.own ? null : h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', margin: '0 0 8px' } },
+          h('button.chip', { disabled: s.state === 'running', onclick: () => { const ang = ['general', 'medio', 'primer', 'contrapicado', 'picado', 'hombro', 'detalle', 'entero'].filter((x) => x !== (s.plano || '') && vocab(PLANOS)[x]); s.plano = ang[Math.floor(Math.random() * ang.length)] || s.plano; s.editado = true; s.seed = Math.floor(Math.random() * 2 ** 40); save(); sh.close(); toast(`Otro ángulo: ${(PLANOS.find((x) => x[0] === s.plano) || [])[1] || s.plano}.`); generate(i); } }, '🎥 Otro ángulo'),
+          h('button.chip', { disabled: s.state === 'running', onclick: () => { const movs = ['acercar', 'alejar', 'truck_izq', 'truck_der', 'grua', 'orbita', 'arco'].filter((x) => x !== (s.cam || '')); s.cam = movs[Math.floor(Math.random() * movs.length)]; s.editado = true; s.seed = Math.floor(Math.random() * 2 ** 40); save(); sh.close(); toast(`Mueve la cámara: ${(CAMARAS.find((x) => x[0] === s.cam) || [])[1]}.`); generate(i); } }, '↔️ Mover la cámara'),
+          h('button.chip', { disabled: s.state === 'running', onclick: () => { s.luz = s.luz === 'luna' ? 'dorada' : 'luna'; s.seed = Math.floor(Math.random() * 2 ** 40); save(); sh.close(); toast(s.luz === 'luna' ? 'Reiluminado de noche.' : 'Reiluminado a la hora dorada.'); generate(i); } }, s.luz === 'luna' ? '🌅 Hora dorada' : '🌙 De noche'),
+          (D.places || []).filter((x) => x.id && x.look.trim()).length > 1 ? h('button.chip', { disabled: s.state === 'running', onclick: () => { const sitios = D.places.filter((x) => x.id && x.look.trim() && x.id !== s.place); const nuevo = sitios[Math.floor(Math.random() * sitios.length)]; if (!nuevo) return; s.place = nuevo.id; s.editado = true; s.seed = Math.floor(Math.random() * 2 ** 40); save(); sh.close(); toast(`Cambia de sitio: ${nuevo.id}.`); generate(i); } }, '📍 Otro sitio') : null),
         file,
         h('button.btn', { disabled: s.state === 'running', onclick: () => { s.seed = Math.floor(Math.random() * 2 ** 40); sh.close(); generate(i); } }, s.state === 'done' ? 'Generar otra toma' : 'Generar este plano'),
         h('button.btn.ghost', { onclick: () => file.click() }, s.own ? 'Cambiar mi imagen' : 'Usar una imagen mía'),
@@ -3173,6 +3212,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       h('div.row', h('span', 'Cámara'), sel(CUERPOS.map((x) => [x[0], x[1]]), D.cuerpo || '', (v) => { D.cuerpo = v; })),
       h('div.row', h('span', 'Óptica'), sel(LENTES.map((x) => [x[0], x[1]]), D.lente || '', (v) => { D.lente = v; })),
       h('div.row', h('span', 'Diafragma'), sel(APERTURAS.map((x) => [x[0], x[1]]), D.apert || '', (v) => { D.apert = v; })),
+      h('div.row', h('span', 'Género', h('small', 'Las convenciones que sigue el director: cómo se rueda un thriller no es como se rueda una comedia.')), sel([['', 'Libre'], ...GENEROS.map((g) => [g[0], g[1]])], D.genero || '', (v) => { D.genero = v; })),
       h('div.row', h('span', 'Época'), sel(EPOCAS.map((x) => [x[0], x[1]]), D.epoca || '', (v) => { D.epoca = v; })),
       h('div.row', h('span', 'Ritmo', h('small', 'Pausado: planos que respiran. Frenético: cambios fuertes y cámara viva.')), sel(TEMPOS.map((x) => [x[0], x[1]]), D.tempo || '', (v) => { D.tempo = v; })),
       ltxFiles() ? [h('h3', 'Motor de vídeo'),

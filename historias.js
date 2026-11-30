@@ -54,6 +54,21 @@ const textoEscenas = (lista, tope) => {
   }
   return out;
 };
+/** Diálogos al formato de Calima (NOMBRE: «frase») aunque el guionista los deje como en un guion clásico (NOMBRE en una línea y la frase debajo). */
+export function aDialogos(txt, nombres) {
+  const N = new Set((nombres || []).map((n) => String(n || '').trim().toUpperCase()).filter(Boolean));
+  const L = String(txt || '').split('\n'); const out = [];
+  for (let k = 0; k < L.length; k++) {
+    const nom = L[k].trim().replace(/\s*\([^)]*\)\s*$/, '');
+    if (N.has(nom.toUpperCase()) && k + 1 < L.length && L[k + 1].trim() && !N.has(L[k + 1].trim().toUpperCase())) {
+      let j = k + 1; let paren = '';
+      if (/^\(.*\)$/.test(L[j].trim()) && j + 1 < L.length && L[j + 1].trim()) { paren = ' ' + L[j].trim(); j++; }
+      out.push(`${nom.toUpperCase()}${paren}: «${L[j].trim().replace(/^[«"]+|[»"]+$/g, '')}»`); k = j; continue;
+    }
+    out.push(L[k]);
+  }
+  return out.join('\n');
+}
 const aBase64 = (file) => new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.onerror = ko; r.readAsDataURL(file); });
 
 export const GENEROS = [
@@ -255,6 +270,7 @@ ${formato()}
 Output only the script, no comments.`, 1500);
     let limpio = String(txt || '').replace(/```\w*/g, '').trim();
     if (limpio.length < 40) throw new Error('El guion salió vacío. Dale otra vez.');
+    if (p.original) limpio = aDialogos(limpio, H.personajes.map((c) => c.name));
     p.guion = limpio;
     if (H.pulir !== false && !p.original) {      // segunda pasada (no en guiones del autor: ahí manda su texto): un «script doctor» con el modelo grande lo reescribe más afilado, con la misma historia y el mismo formato
       busy = `Puliendo el guion de ${T().parte.toLowerCase()} ${i + 1} (segunda pasada)…`; repinta();
