@@ -770,7 +770,7 @@ export function initVideo(ctx) {
   // Opciones de producción: lo que eliges aquí vale para todo lo que se ruede a partir de ahora (videoclips, series, películas, shorts y lo que venga de un cómic).
   const PERFILES = [['', 'A mi manera', null], ['borrador', 'Borrador rápido', { cont: false, cand: false, sup: false, q: 0, smooth: false }], ['equilibrado', 'Equilibrado', { cont: true, cand: false, sup: true, q: 720, smooth: false }], ['maxima', 'Máxima calidad', { cont: true, cand: true, sup: true, q: 1080, smooth: false }]];
   const PERFIL_NOTA = { '': 'Tú decides cada opción.', borrador: 'Para probar ideas: sin repasos ni tomas extra. Lo más rápido y barato.', equilibrado: 'Planos encadenados y supervisor, en HD. El punto medio para el día a día.', maxima: 'Planos encadenados, dos tomas por plano, supervisor y Full HD. Tarda más del doble: para la versión final.' };
-  const CLAVES_PROD = ['perfil', 'ratio', 'look', 'paleta', 'luz', 'trans', 'transVel', 'color', 'fx', 'fx2', 'iguala', 'cont', 'cand', 'sup', 'rev', 'q', 'smooth', 'fade', 'sonidoLtx'];
+  const CLAVES_PROD = ['perfil', 'ratio', 'look', 'paleta', 'luz', 'cuerpo', 'lente', 'apert', 'epoca', 'tempo', 'trans', 'transVel', 'color', 'fx', 'fx2', 'iguala', 'cont', 'cand', 'sup', 'rev', 'guiado', 'q', 'smooth', 'fade', 'sonidoLtx'];
   const prod = () => store.get('produccion', {});
   const notasFijas = () => String(prod().notas || '').trim();
   const ponPerfil = (o, id) => { o.perfil = id || ''; const p = (PERFILES.find((x) => x[0] === id) || [])[2]; if (p) Object.assign(o, p); return o; };
@@ -795,6 +795,7 @@ export function initVideo(ctx) {
         sino('cont', 'Encadenar los planos', 'Cada plano del mismo sitio nace del último fotograma del anterior. Suma en torno a un minuto por plano.', false),
         sino('cand', 'Dos tomas por plano', 'La IA saca dos imágenes y elige la buena antes de animar. Suma en torno a un minuto por plano.', false),
         sino('sup', 'Supervisor de calidad', 'Al acabar, la IA repasa cada plano y repite los que fallan.', true),
+        sino('guiado', 'Modo guiado: primero el guion gráfico', 'Saca la imagen de cada plano, la apruebas y luego se anima. Ahorra gráfica.', false),
         sino('rev', 'Parar para revisar antes de montar', 'Te enseña una hoja con todos los planos y montas tú.', false),
         h('h3', 'Montaje'),
         h('div.row', h('span', 'Transición'), sel2(TRANS, G.trans ?? 'fundido', (v) => { G.trans = v; })),
@@ -845,6 +846,35 @@ export function initVideo(ctx) {
   const owns = new Map();      // índice de plano -> imagen propia lista para viajar (solo en memoria)
   const refs = new Map();      // nombre de archivo -> { blob, url } de la imagen de referencia de un personaje (solo en memoria hasta subirla)
   let hoja = null;             // hoja de contactos de la última revisión (solo en memoria)
+  const bocetos = new Map();   // modo guiado: nombre del boceto → imagen en memoria
+  async function cargaBocetos() {
+    const names = D.shots.map((x) => x.boceto).filter((n) => n && !bocetos.has(n));
+    if (!names.length) return;
+    try {
+      const r = await runJob({ op: 'minis', pid: D.id, names, ancho: 360 });
+      for (const [n, b64] of Object.entries(r.minis || {})) bocetos.set(n, URL.createObjectURL(b64Blob(b64, 'image/jpeg')));
+    } catch { /* sin miniaturas: se pueden pedir otra vez */ }
+    paint();
+  }
+  /** Modo guiado: el guion gráfico (solo imágenes, rápido y barato) para aprobar antes de gastar gráfica en animar. */
+  function panelBocetos() {
+    if (!D.guiado || D.storyOk === D.ver || !D.shots.some((x) => x.boceto)) return null;
+    const working = !!busy || running > 0 || piloting;
+    const marcados = new Set(D.rebocetar || []);
+    const sinVer = D.shots.some((x) => x.boceto && !bocetos.has(x.boceto));
+    return [h('h3', 'Guion gráfico'),
+      h('p.note', 'Así va a quedar cada plano. Toca los que no te cuadren para repetir su imagen; cuando estén todos bien, dale a animar. Si quieres cambiar qué pasa en un plano, edítalo en «Planos» y márcalo.'),
+      sinVer ? h('button.btn.ghost', { disabled: working, onclick: cargaBocetos }, 'Ver las imágenes') : null,
+      h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px', margin: '8px 0' } }, D.shots.map((x, i) => {
+        const n = i + 1; const on = marcados.has(n);
+        return h('button', { disabled: working, style: { padding: 0, border: on ? '3px solid var(--calima)' : '1px solid var(--line, #333)', borderRadius: '10px', overflow: 'hidden', background: 'none', textAlign: 'left' },
+          onclick: () => { const l = new Set(D.rebocetar || []); if (l.has(n)) l.delete(n); else l.add(n); D.rebocetar = [...l].sort((a, b) => a - b); save(); paint(); } },
+          x.boceto && bocetos.has(x.boceto) ? h('img', { src: bocetos.get(x.boceto), alt: `Plano ${n}`, style: { width: '100%', display: 'block' } }) : h('div', { style: { aspectRatio: '16/9', display: 'grid', placeItems: 'center', fontSize: '12px', opacity: 0.7 } }, x.boceto ? '…' : 'Sin imagen'),
+          h('small', { style: { display: 'block', padding: '4px 6px' } }, `${n}${on ? ' · se repite' : ''}${x.cam ? ' · ' + ((CAMARAS.find((c) => c[0] === x.cam) || [])[1] || '') : ''}`));
+      })),
+      (D.rebocetar || []).length ? h('button.btn.ghost', { disabled: working, onclick: () => autopilot(true) }, `Repetir ${D.rebocetar.length === 1 ? 'la imagen marcada' : `las ${D.rebocetar.length} imágenes marcadas`}`) : null,
+      h('button.btn', { disabled: working, style: { background: 'var(--calima)' }, onclick: () => { D.storyOk = D.ver; D.rebocetar = []; save(); autopilot(true); } }, `Aprobar y animar los ${D.shots.length} planos`)];
+  }
   const cola = () => store.get('cola', []);      // lo que se hace solo cuando acabe el trabajo en marcha
   const tramo = () => D.beat?.shot || SHOT;      // con cortes al compás cada plano dura un número par de golpes
   /** Lo que de verdad ha gastado un proyecto: segundos de gráfica que apuntó el servidor, al precio de cada una. */
@@ -1564,7 +1594,7 @@ Use one to three characters. All characters are adults.`;
     if (c) { if (c.idea) D.idea = c.idea; if (KINDS.some((k) => k.id === c.kind)) D.kind = c.kind; if (LOOKS.includes(c.look)) D.look = c.look; if (c.chars?.length && !D.chars.length) D.chars = c.chars.map((x) => ({ name: x.name || '', look: x.look || '' }));
       for (const k of ['places', 'props']) if (c[k]?.length && !(D[k] || []).length) D[k] = c[k].map((x) => ({ id: x.id || '', look: x.look || '' }));
       if (c.palette && !D.palette) D.palette = c.palette; }
-    if (est.shots?.length) D.shots = est.shots.map((x, i) => ({ image: x.image, motion: x.motion, seed: x.seed, act: x.act || 'none', plano: x.plano || '', cam: x.cam || '', place: x.place || '', state: x.state === 'done' ? 'done' : x.state === 'blocked' ? 'blocked' : x.state === 'error' ? 'error' : 'new', note: x.note || '', motor: x.motor || '', rev: x.rev || null, retoma: x.retoma || 0, own: D.shots[i]?.own }));
+    if (est.shots?.length) D.shots = est.shots.map((x, i) => ({ image: x.image, motion: x.motion, seed: x.seed, act: x.act || 'none', plano: x.plano || '', cam: x.cam || '', place: x.place || '', state: x.state === 'done' ? 'done' : x.state === 'blocked' ? 'blocked' : x.state === 'error' ? 'error' : 'new', note: x.note || '', motor: x.motor || '', rev: x.rev || null, retoma: x.retoma || 0, boceto: x.boceto || '', own: D.shots[i]?.own }));
     save();
   }
 
@@ -1693,6 +1723,12 @@ Use one to three characters. All characters are adults.`;
           }
           if (out.error) { D.job = null; save(); toast(out.detail?.message || 'La gráfica devolvió un error', 8000); break; }
           applyEstado(out.estado);
+          if (out.storyboard) {
+            D.job = null; D.rebocetar = []; save();
+            await cargaBocetos();
+            toast('Guion gráfico listo: mira las imágenes, marca las que quieras repetir y dale a animar.', 9000);
+            break;
+          }
           if (out.revisar) {
             D.job = null; save();
             if (hoja) URL.revokeObjectURL(hoja);
@@ -1762,7 +1798,7 @@ Use one to three characters. All characters are adults.`;
       plano_ref: conLtx() ? aLtx(plantillaRef(false)) : plantillaRef(false), plano_voz_ref: D.song && D.lips !== 'no' ? plantillaRef(true) : null,
       plano_baile: D.song && D.dance !== 'no' ? plantillaBaile(false) : null, plano_baile_ref: D.song && D.dance !== 'no' ? plantillaBaile(true) : null, fade: D.fade ? 0.6 : 0,
       kinds: KINDS, looks: looksFijos(), llm: llmGraph({ llm: llmName(), prompt: 'x', maxLength: 1200, seed: 1 }), plano: conLtx() ? aLtx(t.workflow) : t.workflow, motor: conLtx() ? 'LTX-2.5' : 'Wan 2.2',
-      plano_voz: D.song && D.lips !== 'no' ? plantillaVoz() : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), planos: vocab(PLANOS), camaras: vocab(CAMARAS), places: (D.places || []).filter((x) => x.look.trim() && x.id.trim()), props: (D.props || []).filter((x) => x.look.trim() && x.id.trim()), palette: (PALETAS.find((x) => x[0] === (D.paleta || '')) || [])[2] || D.palette || '', ...montaje(), shot: SHOT, revisar: !!D.rev, compas: !!D.beatOn && !!D.song, plano_mov: D.song && D.dance !== 'no' ? plantillaMov(false) : null, plano_mov_ref: D.song && D.dance !== 'no' ? plantillaMov(true) : null, supervisar: D.sup !== false, ancla: D.ancla !== 'no', voces: D.voz !== false, auto_ref: D.autoRef !== false && !!qwenFiles(), habla: !!D.habla,
+      plano_voz: D.song && D.lips !== 'no' ? plantillaVoz() : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), planos: vocab(PLANOS), camaras: vocab(CAMARAS), places: (D.places || []).filter((x) => x.look.trim() && x.id.trim()), props: (D.props || []).filter((x) => x.look.trim() && x.id.trim()), palette: (PALETAS.find((x) => x[0] === (D.paleta || '')) || [])[2] || D.palette || '', ...montaje(), shot: SHOT, revisar: !!D.rev, storyboard: !!D.guiado && D.storyOk !== D.ver, rebocetar: D.rebocetar || [], compas: !!D.beatOn && !!D.song, plano_mov: D.song && D.dance !== 'no' ? plantillaMov(false) : null, plano_mov_ref: D.song && D.dance !== 'no' ? plantillaMov(true) : null, supervisar: D.sup !== false, ancla: D.ancla !== 'no', voces: D.voz !== false, auto_ref: D.autoRef !== false && !!qwenFiles(), habla: !!D.habla,
     };
   }
 
@@ -3105,6 +3141,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         h('strong', 'En cola'),
         h('p.note', `Cuando acabe esto se hace solo: ${cola().map((x) => ({ portada: 'la portada', short: 'el short vertical', canvas: 'el Canvas de Spotify' }[x.tipo])).join(', ')}. Deja la app abierta para que encadene.`),
         h('button.btn.ghost', { onclick: () => { store.set('cola', []); paint(); } }, 'Vaciar la cola')) : null,
+      !piloting ? panelBocetos() : null,
       hoja && !piloting ? [h('h3', 'Revisión antes de montar'),
         h('img', { src: hoja, alt: 'Un fotograma de cada plano, numerado', style: { width: '100%', borderRadius: '12px' } }),
         h('p.note', 'Un fotograma de cada plano. Si alguno no te cuadra, tócalo en la lista de «Planos» de abajo para verlo o sacar otra toma; el resto no se vuelve a generar.'),
@@ -3181,6 +3218,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       qwenFiles() ? h('button.row', { disabled: working, onclick: () => { D.cont = !D.cont; save(); paint(); } }, h('span', 'Encadenar los planos', h('small', 'Cuando dos planos seguidos pasan en el mismo sitio, el segundo nace del último fotograma del primero: misma luz, mismo color y misma gente. Es lo que más cose el vídeo. Suma en torno a un minuto por plano.')), h('em', D.cont ? 'Sí' : 'No')) : null,
       h('button.row', { disabled: working, onclick: () => { D.cand = !D.cand; save(); paint(); } }, h('span', 'Dos tomas por plano', h('small', 'De cada plano se sacan dos imágenes y la IA, que también ve, elige la buena antes de animarla. Menos planos raros. Suma en torno a un minuto por plano.')), h('em', D.cand ? 'Sí' : 'No')),
       h('button.row', { disabled: working, onclick: () => { D.sup = D.sup === false; save(); paint(); } }, h('span', 'Supervisor de calidad', h('small', 'Al acabar los planos, la IA mira un fotograma de cada uno junto a tu referencia: si no eres tú, no se parece a lo pedido o sale deforme, lo repite una vez. Añade unos minutos.')), h('em', D.sup !== false ? 'Sí' : 'No')),
+      h('button.row', { disabled: working, onclick: () => { D.guiado = !D.guiado; save(); paint(); } }, h('span', 'Modo guiado: primero el guion gráfico', h('small', 'Antes de animar nada saca la imagen de cada plano (rápido y barato). Las repasas, repites las que no te gusten y apruebas: solo entonces se gasta gráfica en el vídeo.')), h('em', D.guiado ? 'Sí' : 'No')),
       h('button.row', { disabled: working, onclick: () => { D.rev = !D.rev; save(); paint(); } }, h('span', 'Revisar los planos antes de montar', h('small', 'Se para con todos los planos hechos y te enseña una hoja con un fotograma de cada uno: repites los que fallen y montas tú.')), h('em', D.rev ? 'Sí' : 'No')),
       h('div.row', h('span', 'Letra en pantalla', h('small', 'Lyric video: cada frase aparece cuando se canta')), sel([['', 'No'], ['abajo', 'Abajo'], ['centro', 'En el centro'], ['arriba', 'Arriba']], D.lyr || '', (v) => { D.lyr = v; })),
       D.lyr ? h('div.row', h('span', 'Estilo de la letra', h('small', D.segs?.some((x) => x.w) ? 'Con el segundo exacto de cada palabra.' : 'Palabra a palabra queda clavado si sacas la letra del audio con esta versión.')), sel([['', 'Frase a frase'], ['palabra', 'Palabra a palabra, grande']], D.lyrStyle || '', (v) => { D.lyrStyle = v; })) : null,
