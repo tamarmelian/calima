@@ -720,7 +720,7 @@ def _tono(p):
         r = subprocess.run([_ffmpeg(), "-v", "error", "-i", p, "-an", "-vf", "fps=2,scale=160:-2,format=yuv420p,signalstats,metadata=print:file=-", "-f", "null", "-"],
                            capture_output=True, text=True, timeout=90)
         v = {}
-        for k in ("YAVG", "UAVG", "VAVG", "SATAVG"):
+        for k in ("YAVG", "UAVG", "VAVG", "SATAVG", "YLOW", "YHIGH"):
             xs = [float(x) for x in re.findall(r"lavfi\.signalstats\.%s=([\d.]+)" % k, r.stdout or "")]
             if not xs:
                 return None
@@ -737,7 +737,7 @@ def _iguala(clips, fuerza=0.65):
     if len(ok) < 2:
         return [""] * len(clips), 0
     med = lambda k: sorted(t[k] for t in ok)[len(ok) // 2]
-    T = {k: med(k) for k in ("YAVG", "UAVG", "VAVG", "SATAVG")}
+    T = {k: med(k) for k in ("YAVG", "UAVG", "VAVG", "SATAVG", "YLOW", "YHIGH")}
     lim = lambda x, a: max(-a, min(a, x))
     out, n = [], 0
     for p in clips:
@@ -747,11 +747,13 @@ def _iguala(clips, fuerza=0.65):
             continue
         dy, du, dv = lim((T["YAVG"] - t["YAVG"]) * fuerza, 20), lim((T["UAVG"] - t["UAVG"]) * fuerza, 9), lim((T["VAVG"] - t["VAVG"]) * fuerza, 9)
         sat = max(0.78, min(1.3, (T["SATAVG"] / t["SATAVG"]) ** fuerza)) if t["SATAVG"] > 4 and T["SATAVG"] > 4 else 1.0
-        if abs(dy) < 2 and abs(du) < 1 and abs(dv) < 1 and abs(sat - 1) < 0.04:
+        ancho, ancho_t = t["YHIGH"] - t["YLOW"], T["YHIGH"] - T["YLOW"]
+        gan = max(0.85, min(1.2, (ancho_t / ancho) ** fuerza)) if ancho > 20 and ancho_t > 20 else 1.0       # contraste: el rango entre sombras y luces se acerca al del conjunto
+        if abs(dy) < 2 and abs(du) < 1 and abs(dv) < 1 and abs(sat - 1) < 0.04 and abs(gan - 1) < 0.03:
             out.append("")
             continue
         n += 1
-        out.append(",lutyuv=y='clip(val+%.1f,minval,maxval)':u='clip((val-128)*%.3f+128+%.1f,minval,maxval)':v='clip((val-128)*%.3f+128+%.1f,minval,maxval)'" % (dy, sat, du, sat, dv))
+        out.append(",lutyuv=y='clip((val-%.1f)*%.3f+%.1f,minval,maxval)':u='clip((val-128)*%.3f+128+%.1f,minval,maxval)':v='clip((val-128)*%.3f+128+%.1f,minval,maxval)'" % (t["YAVG"], gan, t["YAVG"] + dy, sat, du, sat, dv))
     return out, n
 
 
@@ -2061,7 +2063,7 @@ def op_director(inp, avisa=lambda d: None):
             if not con_ref and len(c["chars"]) == 1 and c["chars"][0].get("ref") and os.path.isfile(_pfile(pid, c["chars"][0]["ref"])) and act != "none":
                 con_ref = [c["chars"][0]]
 
-            def lanza(tpl, cortes, refs=()):
+            def prepara(tpl, refs=(), mas=0):
                 wf = json.loads(json.dumps(tpl))
                 copias = [{"pid": pid, "name": x["ref"], "as": "%s-ref%d.jpg" % (tag, k + 1)} for k, x in enumerate(refs)]
                 if len(refs) < 2:                       # un solo personaje: sobra la segunda imagen
@@ -2075,9 +2077,66 @@ def op_director(inp, avisa=lambda d: None):
                                                  .replace("CALIMA_NEG", solo_adultos).replace("CALIMA_AUD", tag + ".wav")
                                                  .replace("CALIMA_REF1", tag + "-ref1.jpg").replace("CALIMA_REF2", tag + "-ref2.jpg").replace("CALIMA_GUIA", tag + "-guia.mp4").replace("CALIMA_TAG", tag))
                         elif k in ("seed", "noise_seed") and isinstance(v, (int, float)) and not isinstance(v, bool):
-                            node["inputs"][k] = s["seed"] % (2 ** 40)
+                            node["inputs"][k] = (s["seed"] + mas) % (2 ** 40)
                 _estiliza(wf, c["look"], look_en, inp.get("ckpt_estilo"))
-                return run_prompt({"workflow": wf, "timeout": 1800, "save": {"pid": pid, "name": name(i)}, "solo_guardar": True, "audio_clips": cortes, "copias": copias})
+                return wf, copias
+
+            def lanza(tpl, cortes, refs=(), elegir=False):
+                wf, copias = prepara(tpl, refs)
+                tomas = []
+                n_cand = max(0, min(3, int(inp.get("candidatos") or 0)))
+                fuente = next((k for k in ("l_fit", "w_fit") if isinstance((wf.get(k) or {}).get("inputs", {}).get("image"), list)), None)
+                if elegir and n_cand > 1 and fuente and not s.get("sin_cand") and time.time() - t0 < budget * 0.8:
+                    # dos tomas de la imagen del plano y el modelo de texto, que también ve, elige la buena antes de gastar gráfica en animarla
+                    try:
+                        for k in range(n_cand):
+                            wk, _ = prepara(tpl, refs, mas=k * 7919)
+                            src = wk[fuente]["inputs"]["image"]
+                            vivos, cola = set(), [src[0]]
+                            while cola:
+                                nid = cola.pop()
+                                if nid in vivos or nid not in wk:
+                                    continue
+                                vivos.add(nid)
+                                cola += [v[0] for v in wk[nid].get("inputs", {}).values() if isinstance(v, list) and len(v) == 2 and isinstance(v[0], str)]
+                            w2 = {nid: wk[nid] for nid in vivos}
+                            w2["cand_save"] = {"class_type": "SaveImage", "inputs": {"images": src, "filename_prefix": "calima/cand-%s-%d" % (tag, k)}}
+                            r = run_prompt({"workflow": w2, "timeout": 600, "copias": copias})
+                            img = next((x for x in r.get("images") or [] if str(x.get("mime", "")).startswith("image/")), None)
+                            if img:
+                                nombre_c = "%s-cand%d%s" % (tag, k, os.path.splitext(img["filename"])[1] or ".png")
+                                with open(os.path.join(COMFY, "input", nombre_c), "wb") as fh:
+                                    fh.write(base64.b64decode(img["data"]))
+                                tomas.append(nombre_c)
+                        if tomas:
+                            mejor = 0
+                            if len(tomas) > 1:
+                                junta = tag + "-cands.jpg"
+                                cmd = [_ffmpeg(), "-y", "-loglevel", "error"]
+                                for t_ in tomas:
+                                    cmd += ["-i", os.path.join(COMFY, "input", t_)]
+                                cmd += ["-filter_complex", "".join("[%d:v]scale=-2:448[c%d];" % (k, k) for k in range(len(tomas))) + "".join("[c%d]" % k for k in range(len(tomas))) + "hstack=inputs=%d" % len(tomas),
+                                        "-frames:v", "1", "-q:v", "3", os.path.join(COMFY, "input", junta)]
+                                if subprocess.run(cmd, capture_output=True, timeout=60).returncode == 0:
+                                    tomas.append(junta)
+                                    r = _llm_json(inp["llm"], ("This picture shows %d candidate first frames for the same film shot, side by side, numbered 1 to %d from left to right. "
+                                                               "Shot description: %s\nVisual style wanted: %s\nPick the candidate that best matches the description and the style, with correct anatomy, "
+                                                               "natural faces and hands, and no defects. Answer with JSON only: {\"best\": number, \"why\": \"five words\"}")
+                                                  % (len(tomas) - 1, len(tomas) - 1, s["image"][:400], (look_en or c["look"])[:200]), 80, junta)
+                                    mejor = max(1, min(len(tomas) - 1, int(float(r.get("best") or 1)))) - 1
+                                    s["cand"] = {"tomas": len(tomas) - 1, "elegida": mejor + 1, "por": str(r.get("why") or "")[:80]}
+                            wf["cand_in"] = {"class_type": "LoadImage", "inputs": {"image": tomas[mejor]}}
+                            wf[fuente]["inputs"]["image"] = ["cand_in", 0]
+                    except Exception as exc:
+                        s["sin_cand"] = str(exc)[:160]
+                try:
+                    return run_prompt({"workflow": wf, "timeout": 1800, "save": {"pid": pid, "name": name(i)}, "solo_guardar": True, "audio_clips": cortes, "copias": copias})
+                finally:
+                    for t_ in tomas:
+                        try:
+                            os.remove(os.path.join(COMFY, "input", t_))
+                        except OSError:
+                            pass
             out, motor = {}, ""
             # copiar el movimiento del artista: si subió un vídeo guía, los planos de baile lo siguen
             guia = _pfile(pid, "movimiento.mp4")
@@ -2101,6 +2160,27 @@ def op_director(inp, avisa=lambda d: None):
                     out = {}
             # los labios se mueven mejor oyendo solo la voz; la canción entera se pone luego en el montaje
             corte_voz = [{"pid": pid, "name": _voz(pid, audio) if inp.get("voces", True) else audio, "start": start + i * shot_len, "duration": shot_len, "as": tag + ".wav"}] if canta else []
+            # continuidad: si el plano anterior es del mismo sitio, este nace de su último fotograma (mismo estilo, misma luz, misma gente)
+            tpl_cont = inp.get("plano_cont")
+            if (isinstance(tpl_cont, dict) and inp.get("continuidad") and i > 0 and not canta and act != "dance" and not s.get("sin_cont") and not out.get("saved")
+                    and est["shots"][i - 1].get("state") == "done" and os.path.isfile(_pfile(pid, name(i - 1)))
+                    and (s.get("place") or "") == (est["shots"][i - 1].get("place") or "")):
+                try:
+                    cont = "cont-%03d.jpg" % (i + 1)
+                    res_c = subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-sseof", "-0.3", "-i", _pfile(pid, name(i - 1)), "-frames:v", "1", "-q:v", "2", _pfile(pid, cont)],
+                                           capture_output=True, text=True, timeout=60)
+                    if res_c.returncode == 0 and os.path.isfile(_pfile(pid, cont)):
+                        paso("planos", "Generando el plano %d de %d (sigue al anterior)" % (i + 1, total))
+                        out = lanza(tpl_cont, [], [{"ref": cont}] + list(con_ref[:1]), elegir=True)
+                        motor = "Qwen Edit (continuidad) + " + str(inp.get("motor") or "Wan 2.2")
+                        if not out.get("saved"):
+                            s["sin_cont"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
+                            out = {}
+                        else:
+                            s["cont"] = True
+                except Exception as exc:
+                    s["sin_cont"] = str(exc)[:200]
+                    out = {}
             # consistencia con hoja de referencia (LoRA Ingredients de LTX): cara y ropa salen de la hoja, el texto solo cuenta la acción
             tpl_ing = inp.get("plano_ing")
             if con_ref and isinstance(tpl_ing, dict) and not canta and act != "dance" and not s.get("sin_ing") and not out.get("saved"):
@@ -2128,7 +2208,7 @@ def op_director(inp, avisa=lambda d: None):
                         pass
             tpl_ref = inp.get("plano_voz_ref" if canta else "plano_ref")
             if con_ref and isinstance(tpl_ref, dict) and not s.get("sin_ref") and not out.get("saved"):
-                out = lanza(tpl_ref, corte_voz, con_ref)
+                out = lanza(tpl_ref, corte_voz, con_ref, elegir=not canta)
                 motor = "Qwen Edit + " + ((inp.get("motor_voz") or "Wan S2V") if canta else str(inp.get("motor") or "Wan 2.2"))
                 if not out.get("saved"):                # si la referencia falla, el plano sale por el camino normal
                     s["sin_ref"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
@@ -2152,7 +2232,7 @@ def op_director(inp, avisa=lambda d: None):
                 if not out.get("saved"):            # si el modelo de labios falla, el plano sale igual sin cantar
                     s["sin_voz"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
             if not out.get("saved"):
-                out = lanza(inp["plano"], [])
+                out = lanza(inp["plano"], [], elegir=True)
                 motor = str(inp.get("motor") or "Wan 2.2")
             if out.get("saved"):
                 s["motor"] = motor
@@ -2784,7 +2864,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 41, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 42, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
