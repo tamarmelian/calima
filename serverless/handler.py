@@ -1575,6 +1575,29 @@ def _unidad(look, look_en):
             "foto": "Everything in the frame, people and the whole background alike, is one real photograph; no part of it is a cartoon, an illustration, a painting or CGI."}[_clase_estilo(look, look_en)]
 
 
+def _ancla_estilo(wf, fuerza=0.6):
+    """Plano dibujado que se volvía foto al avanzar (los modelos de vídeo tiran a lo real): el último fotograma se guía con la misma imagen del primero,
+    con fuerza parcial, para que el estilo no se escape y aun así haya movimiento. Es lo mismo que «primer y último fotograma» de la app."""
+    need = ("l_fit", "l_i1", "l_c1", "l_k1", "l_sp1", "l_up", "l_i2", "l_c2", "l_k2", "l_sp2", "l_dec", "l_cond", "l_vv", "l_g")
+    if any(k not in wf for k in need) or "l_gd1" in wf:
+        return False
+    n = lambda c, i: {"class_type": c, "inputs": i}
+    fit = wf["l_fit"]["inputs"]
+    wf["l_fitB"] = n("ImageScale", {"image": fit["image"], "upscale_method": "lanczos", "width": fit["width"], "height": fit["height"], "crop": "center"})
+    wf["l_preB"] = n("LTXVPreprocess", {"image": ["l_fitB", 0], "img_compression": 18})
+    guia = lambda lat: n("LTXVAddGuide", {"positive": ["l_cond", 0], "negative": ["l_cond", 1], "vae": ["l_vv", 0], "latent": lat, "image": ["l_preB", 0], "frame_idx": -1, "strength": fuerza})
+    guider = lambda gd: n("LTXVDualCFGGuider", {"model": wf["l_g"]["inputs"]["model"], "positive": [gd, 0], "negative": [gd, 1], "video_cfg": 1, "audio_cfg": 1})
+    wf["l_gd1"], wf["l_gA"] = guia(["l_i1", 0]), guider("l_gd1")
+    wf["l_c1"]["inputs"]["video_latent"], wf["l_k1"]["inputs"]["guider"] = ["l_gd1", 2], ["l_gA", 0]
+    wf["l_cr1"] = n("LTXVCropGuides", {"positive": ["l_gd1", 0], "negative": ["l_gd1", 1], "latent": ["l_sp1", 0]})
+    wf["l_up"]["inputs"]["samples"] = ["l_cr1", 2]
+    wf["l_gd2"], wf["l_gB"] = guia(["l_i2", 0]), guider("l_gd2")
+    wf["l_c2"]["inputs"]["video_latent"], wf["l_k2"]["inputs"]["guider"] = ["l_gd2", 2], ["l_gB", 0]
+    wf["l_cr2"] = n("LTXVCropGuides", {"positive": ["l_gd2", 0], "negative": ["l_gd2", 1], "latent": ["l_sp2", 0]})
+    wf["l_dec"]["inputs"]["samples"] = ["l_cr2", 2]
+    return True
+
+
 def _estiliza(wf, look, look_en, ckpts):
     """Ajusta la plantilla del plano al estilo: el vídeo de LTX recibe el estilo en su texto, los estilos dibujados no llevan «cartoon» de negativo y el anime usa su modelo de imagen."""
     clase = _clase_estilo(look, look_en)
@@ -1976,7 +1999,7 @@ def _supervisa(pid, est, inp, name, c):
         tag = "sup-%s-%03d-%d.jpg" % (pid, i + 1, int(time.time()))
         dst = os.path.join(COMFY, "input", tag)
         if sale:
-            cmd = [_ffmpeg(), "-y", "-loglevel", "error", "-i", ref, "-ss", "1.5", "-i", clip, "-filter_complex",
+            cmd = [_ffmpeg(), "-y", "-loglevel", "error", "-i", ref, "-sseof", "-1", "-i", clip, "-filter_complex",
                    "[0:v]scale=-2:512[a];[1:v]scale=-2:512[b];[a][b]hstack=inputs=2", "-frames:v", "1", "-q:v", "3", dst]
             pregunta = ("This picture has two halves. LEFT: the reference photo of a person. RIGHT: one frame of a video shot that should show that same person. "
                         "Shot description: %s\nJudge the RIGHT half strictly. Answer with JSON only: "
@@ -1984,7 +2007,7 @@ def _supervisa(pid, est, inp, name, c):
                         "score is the overall quality for a professional music video; below 5 means the shot must be redone." % s["image"][:400])
             pregunta = pregunta.replace('"score":0-10}', '"style_ok":true or false,"score":0-10}') + estilo_q
         else:
-            cmd = [_ffmpeg(), "-y", "-loglevel", "error", "-ss", "1.5", "-i", clip, "-frames:v", "1", "-vf", "scale=-2:512", "-q:v", "3", dst]
+            cmd = [_ffmpeg(), "-y", "-loglevel", "error", "-sseof", "-1", "-i", clip, "-frames:v", "1", "-vf", "scale=-2:512", "-q:v", "3", dst]
             pregunta = ("This is one frame of a video shot. Shot description: %s\nJudge it strictly. Answer with JSON only: "
                         '{"matches":0-10,"defects":"none, or a short list: extra limbs, melted face, wrong hands, garbled text, two heads...","score":0-10}\n'
                         "score is the overall quality for a professional music video; below 5 means the shot must be redone." % s["image"][:400])
@@ -2004,6 +2027,8 @@ def _supervisa(pid, est, inp, name, c):
                 pass
             if fuera:
                 s["estilo_fuerte"] = True       # al repetirlo, el estilo va delante de todo en la descripción
+                if _clase_estilo(c.get("look"), look_en) != "foto":
+                    s["ancla"] = True           # y el final del clip se guía con su primera imagen: el dibujo no se escapa a foto
             if (nota < 5 or (sale and r.get("same_person") is False) or fuera) and not s.get("retoma") and len(malos) < (len(est["shots"]) if fuera else tope):
                 malos.append(i)
         except Exception:
@@ -2308,6 +2333,8 @@ def op_director(inp, avisa=lambda d: None):
                         elif k in ("seed", "noise_seed") and isinstance(v, (int, float)) and not isinstance(v, bool):
                             node["inputs"][k] = (s["seed"] + mas) % (2 ** 40)
                 _estiliza(wf, c["look"], look_en, inp.get("ckpt_estilo"))
+                if s.get("ancla"):
+                    _ancla_estilo(wf)
                 return wf, copias
 
             def lanza(tpl, cortes, refs=(), elegir=False):
@@ -3123,7 +3150,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 47, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 48, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
