@@ -163,7 +163,7 @@ Output only the script, no comments.`, 1500);
       p.guion.trim() ? `Follow this script scene by scene:\n${p.guion.trim().slice(0, 2600)}` : ''].filter(Boolean).join('\n');
     const pid = rodar({ nombre: `${H.titulo || t.nombre} · ${H.tipo === 'short' ? 'short' : `${t.parte.toLowerCase()} ${i + 1}`}`, idea: `${p.sinopsis}${p.giro ? ` Giro: ${p.giro}` : ''}`.trim(), director: notas,
       kind: H.genero === 'telenovela' && H.tipo !== 'short' ? 'drama' : t.kind, look: LOOKS.includes(H.look) ? H.look : 'Cine', ratio: t.ratio, span: 'custom', custom: H.dur,
-      chars: H.personajes.filter((c) => c.name.trim() && c.look.trim()).map((c) => ({ name: c.name.trim(), look: c.look.trim() })), historia: { id: H.id, parte: i } });
+      chars: H.personajes.filter((c) => c.name.trim() && c.look.trim()).map((c) => ({ name: c.name.trim(), look: c.look.trim(), ...(c.pj ? { pj: c.pj } : {}), ...(c.upload ? { upload: true } : {}) })), historia: { id: H.id, parte: i } });
     if (pid) { p.pid = pid; guarda(); }
   }
   function bajaGuiones() {

@@ -4,7 +4,7 @@
 import { $, h, toast, store, gallery, makeThumb, toJpeg, fitImage, saveFiles, loadBitmap, plegar } from './core.js';
 import { sizeFor } from './data.js';
 import { caps, short, runJob, rp, uploadRef, explain, loadCaps } from './runpod.js';
-import { llmGraph, parseJson } from './comic.js';
+import { llmGraph, parseJson, COMIC_STYLES } from './comic.js';
 import { initHistorias, TIPOS } from './historias.js';
 
 const FPS = 16;
@@ -600,6 +600,9 @@ Answer with JSON only:
 with exactly ${count} shots.`;
 }
 
+// Los estilos de cómic valen también como estilo de vídeo, con el mismo nombre: un cómic y su versión en vídeo se ven iguales.
+for (const s of COMIC_STYLES) { if (!LOOKS.includes(s.name)) LOOKS.push(s.name); LOOK_EN[s.name] = s.tags.replace('{prompt}, ', ''); }
+
 export function initVideo(ctx) {
   const blank = () => ({
     id: 'v' + Date.now().toString(36), ver: 0, segs: null, idea: '', lyrics: '', director: '', kind: 'historia', look: 'Cine', ratio: '16:9',
@@ -667,6 +670,8 @@ export function initVideo(ctx) {
   function rodarHistoria(data, voz = true) {
     if (busy || running > 0 || piloting || D.job) { toast('Hay un rodaje en marcha: espera a que termine antes de empezar otro.', 6000); return null; }
     D = Object.assign(blank(), data, { auto: { kind: false, look: false }, asked: true, ...(voz ? { lips: 'no', dance: 'no', habla: true, sonidoLtx: 'si' } : {}) });      // los personajes dicen las frases del guion y el montaje conserva esa voz audio = null; thumbs.clear(); owns.clear(); save();
+    for (const c of D.chars) if (c.pj && !c.ref) { c.ref = `ref-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}.jpg`; c.refUp = false; }      // los que vienen del reparto guardado traen su imagen de referencia
+    save(); refsDeGuardados();
     mode = 'clip'; store.set('videoMode', mode); show();
     toast(voz ? 'Rodaje preparado con su guion, su género y sus personajes. Repásalo y dale a hacerlo entero.' : 'Videoclip preparado con la historia y los personajes del cómic. Sube la canción y dale a crearlo.', 7000);
     return D.id;
@@ -674,9 +679,9 @@ export function initVideo(ctx) {
   const rodajeDe = (pid) => { const p = projs()[pid]; if (!p || !p.data) return null; const sh = p.data.shots || []; return { total: sh.length, hechos: sh.filter((x) => x.state === 'done').length, final: !!p.data.final }; };
   /** Un cómic ya escrito pasa a vídeo: serie (un capítulo por página), película (sus páginas en tres actos), short o videoclip, con los mismos personajes, la historia y los diálogos. */
   function deComic(tipo, sc, idea, estiloId) {
-    const look = ({ americano: 'Cómic', manga: 'Anime', anime: 'Anime', europeo: 'Cómic', noir: 'Blanco y negro', cartoon: 'Cómic', under: 'Cómic', novela: 'Cine', infantil: 'Acuarela' })[estiloId];
+    const look = estiloId && typeof estiloId === 'object' ? estiloId.name : (COMIC_STYLES.find((s) => s.id === estiloId) || {}).name;      // el mismo estilo del cómic, con su mismo nombre
     const estilo = LOOKS.includes(look) ? look : 'Cine';
-    const pj = sc.characters.filter((c) => c.name && c.look).map((c) => ({ name: c.name, rol: '', look: c.look }));
+    const pj = sc.characters.filter((c) => c.name && c.look).map((c) => ({ name: c.name, rol: '', look: c.look, ...(c.pj ? { pj: c.pj } : {}), ...(c.upload ? { upload: true } : {}) }));
     let n = 0;
     const guion = (pags) => pags.flatMap((p) => p.panels.map((x) => [`ESCENA ${++n}. ${x.scene}`, x.caption ? `NARRADOR: «${x.caption}»` : '', ...x.dialogue.map((d) => `${String(d.who || 'VOZ').toUpperCase()}: «${d.text}»`)].filter(Boolean).join('\n'))).join('\n\n');
     const cierre = (pags) => { const u = pags[pags.length - 1].panels; const x = u[u.length - 1]; return x ? (x.caption || (x.dialogue[0] && x.dialogue[0].text) || '') : ''; };
@@ -685,7 +690,7 @@ export function initVideo(ctx) {
     if (!pags.length) return toast('Ese cómic no tiene páginas escritas.');
     if (tipo === 'clip') {
       n = 0;
-      rodarHistoria({ nombre: sc.title, idea: pags.map((p) => p.summary).join(' '), director: `Tell this story in order, one shot per scene:\n${guion(pags).slice(0, 2600)}`, kind: 'historia', look: estilo, chars: pj.map((c) => ({ name: c.name, look: c.look })) }, false);
+      rodarHistoria({ nombre: sc.title, idea: pags.map((p) => p.summary).join(' '), director: `Tell this story in order, one shot per scene:\n${guion(pags).slice(0, 2600)}`, kind: 'historia', look: estilo, chars: pj.map((c) => ({ name: c.name, look: c.look, ...(c.pj ? { pj: c.pj } : {}), ...(c.upload ? { upload: true } : {}) })) }, false);
       return;
     }
     let partes;
@@ -2417,6 +2422,8 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     const stale = D.shots.length && D.shots.length !== n;
     const state = { new: 'Pendiente', running: 'Generando…', done: 'Hecho', error: 'Falló', blocked: 'No permitido' };
     body.replaceChildren(
+      D.shots.length && ctx.aComic && !working ? h('button.proy', { style: { margin: '4px 0 8px', width: '100%' }, onclick: () => ctx.aComic({ title: D.nombre || 'Cómic', idea: D.idea, chars: D.chars.filter((c) => c.name && c.look).map((c) => ({ name: c.name, look: c.look, pj: c.pj, upload: c.upload })), shots: D.shots.map((s) => ({ image: s.image, say: s.say })), look: { name: D.look, en: LOOK_EN[D.look] || '' } }) },
+        h('b', '📖 Hacer un cómic de este vídeo'), h('small', `${D.shots.length} planos pasan a viñetas`), h('em', '›')) : null,
       D.historia ? h('div.vivo', { style: { marginTop: '4px' } }, h('div.vivo-h', h('span', { style: { flex: 1 } }, `Rodaje de «${D.nombre || 'tu historia'}»`), h('button.link', { onclick: () => { const t = historias.abrir(D.historia.id); if (t) { mode = t; store.set('videoMode', mode); show(); } else toast('Esa producción ya no está en este dispositivo.'); } }, 'Volver al guion')),
         h('p.note', 'Viene con su guion, su género y sus personajes ya puestos. No hace falta canción: dale a crearlo y el director rueda los planos siguiendo el guion. Si quieres que salga alguien de tu reparto guardado, tócalo más abajo.')) : null,
       songIn, charIn,

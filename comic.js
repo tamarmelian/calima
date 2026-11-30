@@ -245,7 +245,7 @@ export function comicScore(m, adult, isAdult) {
 // ------------------------------------------------------------------------ interfaz
 export function initComic(ctx) {
   const D = Object.assign({ idea: '', pages: 5, panels: 'auto', styleId: 'americano', chars: [], script: null, modelo: '', adulto: false, sexo: false, consist: 'alta' }, store.get('comic', {}));
-  if (!COMIC_STYLES.some((s) => s.id === D.styleId)) D.styleId = 'americano';
+  if (!COMIC_STYLES.some((s) => s.id === D.styleId) && !(D.styleId === 'video' && D.estiloLibre)) D.styleId = 'americano';
   const save = () => store.set('comic', D);
   const waiting = new Map();   // pid -> { res, rej } de trabajos de texto
   let run = null;              // dibujo en curso: { id, total, done, images: Map, pending: Map }
@@ -289,7 +289,8 @@ export function initComic(ctx) {
     refs.forEach((r, i) => { g[`q_in${i + 1}`] = { class_type: 'LoadImage', inputs: { image: r.name } }; });
     return g;
   }
-  const estilo = () => { const st = COMIC_STYLES.find((s) => s.id === D.styleId) || COMIC_STYLES[0]; return D.adulto ? st : { ...st, neg: st.neg + ', nsfw, nude, nudity, explicit, cleavage' }; };
+  const libre = () => (D.styleId === 'video' && D.estiloLibre ? { id: 'video', name: D.estiloLibre.name, kind: 'art', tags: `{prompt}, ${D.estiloLibre.en}`, nl: `{prompt}. ${D.estiloLibre.en}.`, neg: 'text, speech bubble, watermark, signature, extra fingers, deformed hands' } : null);
+  const estilo = () => { const st = libre() || COMIC_STYLES.find((s) => s.id === D.styleId) || COMIC_STYLES[0]; return D.adulto ? st : { ...st, neg: st.neg + ', nsfw, nude, nudity, explicit, cleavage' }; };
 
   async function ask(prompt, opts = {}) {
     const llm = llmName();
@@ -422,6 +423,12 @@ export function initComic(ctx) {
     const b64 = (blob) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = rej; r.readAsDataURL(blob); });
     run.refB64 = new Map();
     for (const [n, b] of run.refs) { try { run.refB64.set(n, await b64(await toJpeg(b))); } catch { /* sin esa referencia */ } }
+    // Los personajes dibujados para este cómic se guardan en tu reparto: así, al llevarlo a vídeo (o a otro cómic), salen con esta misma imagen.
+    if (ctx.pjNuevo && !run.redo) for (const c of sc.characters) {
+      if (c.pj || !run.refs.has(c.name)) continue;
+      try { c.pj = await ctx.pjNuevo(run.refs.get(c.name), c.name, c.look, !!c.upload); } catch { /* se queda sin guardar */ }
+    }
+    save();
     busy = 'Mandando las viñetas a la gráfica…'; paint();
     for (const [pi, page] of sc.pages.entries()) {
       for (const [qi, panel] of page.panels.entries()) {
@@ -525,7 +532,7 @@ export function initComic(ctx) {
   function aVideo() {
     const sc = D.script;
     ctx.sheet('Llevar el cómic a vídeo', (sh) => {
-      const op = (tipo, ico, titulo, texto) => h('button.row', { onclick: () => { sh.close(); ctx.aVideo(tipo, sc, D.idea, D.styleId); } }, h('span', `${ico}  ${titulo}`, h('small', texto)), h('em', 'Crear'));
+      const op = (tipo, ico, titulo, texto) => h('button.row', { onclick: () => { sh.close(); ctx.aVideo(tipo, sc, D.idea, D.styleId === 'video' && D.estiloLibre ? { name: D.estiloLibre.name } : D.styleId); } }, h('span', `${ico}  ${titulo}`, h('small', texto)), h('em', 'Crear'));
       sh.body.append(
         h('p.note', `«${sc.title}»: ${sc.pages.length} páginas, ${sc.characters.length} personajes. Se llevan la historia, los personajes con su aspecto y los diálogos; en vídeo los personajes los dicen con voz.`),
         op('serie', '📺', 'Serie', `Un capítulo por página: ${Math.min(12, sc.pages.length)} capítulos de unos 30 segundos.`),
@@ -554,7 +561,7 @@ export function initComic(ctx) {
     const y = body.scrollTop; const m = modelo();
     plegar(body, 'comic', ['Personajes', ...(D.script ? [D.script.title] : [])], {
       Páginas: String(D.pages), 'Viñetas por página': D.panels === 'auto' ? 'Variado' : String(D.panels),
-      Estilo: (COMIC_STYLES.find((x) => x.id === D.styleId) || COMIC_STYLES[0]).name, Contenido: D.adulto ? (D.sexo ? 'Adultos, temática sexual' : 'Adultos') : 'Para todos',
+      Estilo: (libre() || COMIC_STYLES.find((x) => x.id === D.styleId) || COMIC_STYLES[0]).name, Contenido: D.adulto ? (D.sexo ? 'Adultos, temática sexual' : 'Adultos') : 'Para todos',
       'Personajes iguales en todas las viñetas': alta() ? 'Alta' : 'Normal', 'Modelo de imagen': alta() ? 'Qwen Edit' : m ? short(m.name) : '', Personajes: D.chars.length ? String(D.chars.length) : 'Los inventa el guionista' });
     body.scrollTop = y;
   }
@@ -572,7 +579,7 @@ export function initComic(ctx) {
       h('h3', 'Páginas'), seg([3, 5, 8, 10], D.pages, (v) => { D.pages = v; }),
       h('h3', 'Viñetas por página'), seg(['auto', 3, 4, 5, 6], D.panels, (v) => { D.panels = v; }, (v) => (v === 'auto' ? 'Variado' : v)),
       h('h3', 'Estilo'),
-      h('div.chips', { style: { margin: '0', padding: '0 0 6px', flexWrap: 'wrap', overflow: 'visible' } }, COMIC_STYLES.map((s) => h('button', { class: s.id === D.styleId ? 'chip on' : 'chip', disabled: working, onclick: () => { D.styleId = s.id; save(); paint(); } }, s.name))),
+      h('div.chips', { style: { margin: '0', padding: '0 0 6px', flexWrap: 'wrap', overflow: 'visible' } }, [...COMIC_STYLES, ...(D.estiloLibre ? [{ id: 'video', name: D.estiloLibre.name }] : [])].map((s) => h('button', { class: s.id === D.styleId ? 'chip on' : 'chip', disabled: working, onclick: () => { D.styleId = s.id; save(); paint(); } }, s.name))),
       h('h3', 'Contenido'),
       h('div.seg', [[false, 'Para todos'], [true, 'Adultos (NSFW)']].map(([v, t]) => h('button', { class: v === D.adulto ? 'on' : '', disabled: working, onclick: () => { D.adulto = v; save(); paint(); } }, t))),
       h('p.note', D.adulto ? 'El guion puede llevar violencia, gore y desnudos si la historia lo pide, y se dibuja con un modelo sin censura. Los personajes sacados de una foto subida siguen sin desnudos.' : 'Sin desnudos ni contenido sexual: el guion se escribe para todos los públicos y el dibujo lo evita.'),
@@ -613,6 +620,29 @@ export function initComic(ctx) {
     );
   }
 
+  /** Un vídeo ya planificado (videoclip, capítulo, corto) pasa a cómic: cada plano es una viñeta, con los mismos personajes, sus frases y su estilo. */
+  function deVideo({ title, idea, chars, shots, look }) {
+    if (busy || run) return toast('Espera a que termine el cómic que hay en marcha.');
+    const nombres = chars.map((x) => x.name).filter(Boolean);
+    const igual = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+    const paneles = shots.map((s) => {
+      const dice = String(s.say || '').match(/^([^:]{1,30}):\s*(.+)$/);
+      const texto = String(s.image || '').toLowerCase();
+      const who = nombres.filter((n) => texto.includes(n.toLowerCase())).slice(0, 2);
+      const habla = dice ? nombres.find((n) => igual(n, dice[1])) : '';
+      if (habla && !who.includes(habla)) who.unshift(habla);
+      return { shot: 'medium shot', scene: String(s.image || '').slice(0, 400), who: who.slice(0, 2), caption: '', dialogue: dice ? [{ who: habla || dice[1].trim(), text: dice[2].replace(/^[«"]|[»"]$/g, '') }] : [] };
+    }).filter((p) => p.scene);
+    if (!paneles.length) return toast('Ese vídeo todavía no tiene planos escritos.');
+    const pages = []; for (let i = 0; i < paneles.length; i += 4) pages.push({ summary: idea || title, panels: paneles.slice(i, i + 4) });
+    const st = COMIC_STYLES.find((x) => x.name === look.name);
+    Object.assign(D, { idea: idea || '', pages: Math.min(10, pages.length), chars: chars.map((x) => ({ name: x.name, look: x.look, ...(x.pj ? { pj: x.pj } : {}), ...(x.upload ? { upload: true } : {}) })),
+      script: { title: title || 'Cómic', characters: chars.map((x) => ({ name: x.name, look: x.look, upload: !!x.upload, ...(x.pj ? { pj: x.pj } : {}) })), pages },
+      styleId: st ? st.id : 'video', ...(st ? {} : { estiloLibre: { name: look.name, en: look.en } }) });
+    save(); show();
+    toast(`Cómic preparado: ${pages.length} ${pages.length === 1 ? 'página' : 'páginas'} con los planos del vídeo como viñetas. Repásalo y dale a «Dibujar el cómic».`, 8000);
+  }
+
   function show() {
     ctx.setView('comic');
     ctx.app.replaceChildren(
@@ -623,6 +653,7 @@ export function initComic(ctx) {
   }
 
   return {
+    deVideo,
     show,
     onText(job, text) { const w = waiting.get(job.pid); if (w) { waiting.delete(job.pid); w.res(text); } },
     onFail(job, msg) {
