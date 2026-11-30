@@ -41,7 +41,7 @@ function ponHoja(m) {
 export async function cargaMuestras({ runJob, store, server, version }) {
   try {
     const g = store.get('muestras', null);
-    if (g && g.sheet && Date.now() - (g.t || 0) < 7 * 86400000) { if (!hoja) ponHoja(g); return; }      // se refresca una vez por semana, por si has añadido estilos
+    if (g && g.sheet && g.v === version && Date.now() - (g.t || 0) < 7 * 86400000) { if (!hoja) ponHoja(g); return; }      // se refresca una vez por semana y con cada versión nueva (estilos nuevos)
     if (g && g.sheet && !hoja) ponHoja(g);
     if ((server || 0) < 37 || cargaMuestras.pidiendo) return;
     cargaMuestras.pidiendo = true;
