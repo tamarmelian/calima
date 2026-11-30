@@ -755,6 +755,46 @@ export function initVideo(ctx) {
     a.src = url;
   }
 
+  // Ficha del personaje: la IA mira la imagen y saca un JSON en inglés con lo que no puede cambiar de un plano a otro. De ahí sale el aspecto que se pega en cada plano.
+  const FICHA_Q = 'Look at the main character in this picture and write its character sheet for an image generator. ENGLISH only, short concrete phrases, exact colors. Describe only what you see. Answer with JSON only:\n{"kind":"human, or what it is: cat, dog, robot, monster, cartoon animal...","gender":"man, woman, or empty if not human","age":"apparent age, always adult for humans","hair":"color, length and style (or fur color and pattern)","facial_hair":"","face":"shape, eyebrows, nose, lips","eyes":"color and shape","skin":"tone","build":"height and body type","distinctive":"marks, scars, tattoos, glasses, or empty","clothes":"each garment with its color, or empty if not visible","accessories":"hat, jewelry, bag, weapon, or empty","art_style":"photo, anime, comic, 3D, painting..."}';
+  const lookDeFicha = (f) => {
+    const humano = !f.kind || /human|person|man|woman/i.test(f.kind);
+    return [humano ? 'adult ' + (f.gender || 'person') : f.kind, humano ? f.age : '', f.hair, f.facial_hair, f.face, f.eyes && (/eye/i.test(f.eyes) ? f.eyes : f.eyes + ' eyes'), humano && f.skin && (/skin/i.test(f.skin) ? f.skin : f.skin + ' skin'), f.build, f.distinctive, f.clothes && 'wearing ' + String(f.clothes).replace(/^wearing\s+/i, ''), f.accessories]
+      .map((x) => String(x || '').trim()).filter((x) => x && !/^(none|empty|n\/a|not visible|no)$/i.test(x)).join(', ').replace(/\s+/g, ' ').slice(0, 420);
+  };
+  /** Mira una imagen (blob, o una ya subida) y devuelve la ficha en JSON y el aspecto en una frase. */
+  async function fichaDe(blob, subida) {
+    const up = subida || await uploadRef(await toJpeg(blob), `pj-${Date.now().toString(36)}.jpg`);
+    const raw = await ask(FICHA_Q, 500, up);
+    let ficha = null;
+    try { ficha = parseJson(raw); } catch { /* texto libre */ }
+    if (ficha && typeof ficha === 'object' && !Array.isArray(ficha)) {
+      for (const k of Object.keys(ficha)) ficha[k] = String(ficha[k] ?? '').trim().slice(0, 160);
+      return { ficha, look: lookDeFicha(ficha) };
+    }
+    return { ficha: null, look: raw.replace(/\s+/g, ' ').trim().slice(0, 420) };
+  }
+  // Los personajes guardados sacan su ficha solos, de uno en uno para no llenar la cola de la gráfica.
+  let colaFichas = Promise.resolve();
+  function pjFicha(id, pisar = true) {
+    colaFichas = colaFichas.then(async () => {
+      try {
+        if (!llmName()) return;
+        const p = (await gallery.all()).find((x) => x.id === id); const b = p && await gallery.blob(id);
+        if (!b) return;
+        const r = await fichaDe(b);
+        if (!r.ficha) return;
+        const q = (await gallery.all()).find((x) => x.id === id) || p;      // por si lo editaron mientras tanto
+        q.ficha = r.ficha;
+        if (r.look && (pisar || !String(q.look || '').trim())) { if (String(q.look || '').trim() && q.look !== r.look) q.lookAntes = q.look; q.look = r.look; }
+        await gallery.put(q, b); pjCarga();
+        for (const c of D.chars) if (c.pj === id) { c.ficha = q.ficha; c.look = q.look; }
+        save();
+      } catch { /* se queda con el aspecto escrito */ }
+    });
+    return colaFichas;
+  }
+
   async function describe(file) {
     busy = 'Mirando al personaje…'; paint();
     try {
@@ -763,13 +803,8 @@ export function initVideo(ctx) {
       const refName = `ref-${Date.now().toString(36)}.jpg`;
       refs.set(refName, { blob: jpg, url: URL.createObjectURL(jpg) });
       // Ficha del personaje en JSON y en inglés: es lo que se pega en cada plano junto con la imagen de referencia.
-      const raw = await ask('Look at this person and write a character sheet for an image generator. ENGLISH only, short phrases. Answer with JSON only:\n{"gender":"man or woman","age":"apparent age, always adult","hair":"","facial_hair":"","face":"shape, eyebrows, nose, lips","eyes":"","skin":"","build":"","distinctive":"marks, tattoos, glasses, or empty","clothes":"what is worn, or empty if not visible"}', 400, up);
-      let ficha = null;
-      try { ficha = parseJson(raw); } catch { /* texto libre */ }
-      const look = ficha && typeof ficha === 'object'
-        ? ['adult ' + (ficha.gender || 'person'), ficha.age, ficha.hair, ficha.facial_hair, ficha.face, ficha.eyes && ficha.eyes + ' eyes', ficha.skin && ficha.skin + ' skin', ficha.build, ficha.distinctive, ficha.clothes].filter((x) => x && String(x).trim()).join(', ').replace(/\s+/g, ' ')
-        : raw.replace(/\s+/g, ' ').trim();
-      D.chars.push({ name: `Personaje${D.chars.length + 1}`, look, upload: true, ref: refName, refUp: false, ...(ficha && typeof ficha === 'object' ? { ficha } : {}) });
+      const { ficha, look } = await fichaDe(null, up);
+      D.chars.push({ name: `Personaje${D.chars.length + 1}`, look, upload: true, ref: refName, refUp: false, ...(ficha ? { ficha } : {}) });
       save();
     } catch (e) { toast(e.message || explain(e), 6000); }
     busy = ''; paint();
@@ -835,13 +870,14 @@ export function initVideo(ctx) {
     try { t = await makeThumb(blob, 320); } catch { /* sin miniatura */ }
     await gallery.put({ id, kind: 'personaje', created: Date.now(), name: c.name.trim(), look: c.look || '', upload: !!c.upload, mime: 'image/jpeg', thumb: t.thumb, pw: t.w, ph: t.h }, blob);
     c.pj = id; save(); paint();
+    if (!c.ficha) pjFicha(id, !String(c.look || '').trim());
     toast('Guardado en tus personajes.');
   }
   async function pjUse(p) {
     const blob = await gallery.blob(p.id);
     const ref = `ref-${p.id}.jpg`;
     if (blob) refs.set(ref, { blob, url: URL.createObjectURL(blob) });
-    D.chars.push({ name: p.name, look: p.look || '', ...(p.upload ? { upload: true } : {}), ref, refUp: false, pj: p.id });
+    D.chars.push({ name: p.name, look: p.look || '', ...(p.upload ? { upload: true } : {}), ...(p.ficha ? { ficha: p.ficha } : {}), ref, refUp: false, pj: p.id });
     save(); paint();
   }
   /** Guarda como personaje cualquier imagen (de la galería, una foto, una subida). */
@@ -850,6 +886,7 @@ export function initVideo(ctx) {
     let t = { thumb: null, w: 0, h: 0 };
     try { t = await makeThumb(blob, 320); } catch { /* sin miniatura */ }
     await gallery.put({ id, kind: 'personaje', created: Date.now(), name: String(nombre || 'Personaje').trim().slice(0, 40), look: look || '', upload: !!upload, mime: 'image/jpeg', thumb: t.thumb, pw: t.w, ph: t.h }, await toJpeg(blob)); pjCarga();
+    pjFicha(id);       // la IA mira la imagen y le añade su ficha: lo que se ve manda sobre lo que se escribió
     return id;
   }
   /** Otro ángulo del mismo personaje (Qwen Edit con su LoRA de ángulos): para tenerlo de perfil, de cerca, de cuerpo entero o visto desde arriba sin que cambie de cara ni de ropa. */
@@ -914,9 +951,12 @@ export function initVideo(ctx) {
           h('div', { style: { padding: '8px 10px' } },
             h('input', { type: 'text', value: p.name, 'aria-label': 'Nombre', style: { width: '100%', maxWidth: 'none' }, onchange: (e) => { p.name = e.target.value.trim() || p.name; guarda(p); } }),
             h('textarea.inp', { value: p.look || '', placeholder: 'Aspecto: edad, pelo, cara, complexión, ropa y colores', 'aria-label': 'Aspecto', style: { minHeight: '64px', fontSize: '13px' }, onchange: (e) => { p.look = e.target.value; guarda(p); } }),
+            h('small', { style: { display: 'block', color: p.ficha ? 'var(--calima)' : 'var(--polvo)' } }, p.ficha ? 'Con ficha sacada de la imagen.' : 'Sin ficha todavía.'),
+            p.ficha ? h('details', h('summary', { style: { fontSize: '12px', cursor: 'pointer' } }, 'Ver la ficha (JSON)'), h('pre', { style: { fontSize: '11px', whiteSpace: 'pre-wrap', wordBreak: 'break-word', margin: '4px 0' } }, JSON.stringify(p.ficha, null, 1))) : null,
             p.upload ? h('small', { style: { display: 'block', color: 'var(--polvo)' } }, 'De foto o imagen subida: sin desnudos ni contenido sexual.') : null,
             h('div', { style: { display: 'flex', gap: '10px', flexWrap: 'wrap', paddingTop: '4px' } },
               h('button.link', { disabled: enUso(p), onclick: () => { if (!String(p.look || '').trim()) return toast('Escríbele antes el aspecto: sin eso el director no sabe describirlo.', 6000); sh.close(); pjUse(p); toast(`${p.name} entra en este vídeo.`); } }, enUso(p) ? 'En este vídeo' : 'Usar'),
+              llmName() ? h('button.link', { onclick: async (e) => { if (String(p.look || '').trim() && p.ficha && !confirm('Se vuelve a mirar la imagen y se cambia el aspecto escrito por lo que se ve. ¿Seguir?')) return; e.target.disabled = true; e.target.textContent = 'Mirando la imagen…'; await pjFicha(p.id); sh.close(); pjSheet(); } }, p.ficha ? 'Rehacer la ficha' : 'Sacar la ficha de la imagen') : null,
               h('button.link', { onclick: async () => { const b = await gallery.blob(p.id); if (b) { await pjNuevo(b, p.name + ' 2', p.look, p.upload); sh.close(); pjSheet(); } } }, 'Duplicar'),
               qwenFiles() ? h('select', { 'aria-label': 'Sacar otro ángulo', style: { maxWidth: '100%', fontSize: '13px' }, onchange: async (e) => { const a = ANGULOS.find((x) => x[0] === e.target.value); e.target.value = ''; if (a && await pjAngulo(p, a)) { sh.close(); pjSheet(); } } }, [['', 'Otro ángulo…'], ...ANGULOS].map(([v, t]) => h('option', { value: v }, t))) : null,
               h('button.link.warn', { onclick: async () => { if (!confirm(`¿Borrar a «${p.name}» de tus personajes?`)) return; await gallery.remove([p.id]); sh.close(); pjSheet(); } }, 'Borrar')))))));
@@ -927,6 +967,13 @@ export function initVideo(ctx) {
     let cambio = false;
     for (const c of D.chars) {
       if (c.ref && !refs.has(c.ref) && c.pj) { const b = await gallery.blob(c.pj); if (b) { refs.set(c.ref, { blob: b, url: URL.createObjectURL(b) }); cambio = true; } }
+    }
+    // la ficha sacada de la imagen manda: los personajes guardados traen siempre su aspecto de ficha, vengan del cómic, de una serie o del reparto
+    const conPj = D.chars.filter((c) => c.pj && !c.ficha);
+    if (conPj.length) {
+      const todos = await gallery.all();
+      for (const c of conPj) { const p = todos.find((x) => x.id === c.pj); if (p?.ficha) { c.ficha = p.ficha; if (String(p.look || '').trim()) c.look = p.look; cambio = true; } }
+      if (cambio) save();
     }
     if (cambio) paint();
   }
@@ -1403,7 +1450,7 @@ Use one to three characters. All characters are adults.`;
     return {
       op: 'director', motor_voz: labiosLtx() ? 'LTX-2.5 (canta)' : '', plano_ing: conLtx() && D.hojaRef !== false && lora(/ic-lora-ingredients/i) ? ltxIngGraph({ files: ltxFiles(), lora: lora(/ic-lora-ingredients/i), ratio: D.ratio }) : null, ckpt_estilo: { anime: pick(caps.ckpts, /noob/i) || pick(caps.ckpts, /illustrious/i) || undefined }, pid: D.id, ver: D.ver, audio: D.song ? audioName() : null, start: D.start, duration: duration(),
       idea: D.idea, notes: [D.director, gustosTexto()].filter(Boolean).join('\n'), kind: D.auto.kind ? '' : D.kind, look: D.auto.look ? '' : D.look, lyrics: D.lyrics, segs: D.segs || [],
-      chars: D.chars.filter((c) => c.look.trim()).map((c) => ({ name: c.name, look: c.look, ...(c.ref && c.refUp ? { ref: c.ref } : {}) })), has_ref: D.chars.some((c) => c.upload),
+      chars: D.chars.filter((c) => c.look.trim()).map((c) => ({ name: c.name, look: c.look, ...(c.ficha?.kind ? { ser: c.ficha.kind } : {}), ...(c.ref && c.refUp ? { ref: c.ref } : {}) })), has_ref: D.chars.some((c) => c.upload),
       plano_ref: conLtx() ? aLtx(plantillaRef(false)) : plantillaRef(false), plano_voz_ref: D.song && D.lips !== 'no' ? plantillaRef(true) : null,
       plano_baile: D.song && D.dance !== 'no' ? plantillaBaile(false) : null, plano_baile_ref: D.song && D.dance !== 'no' ? plantillaBaile(true) : null, fade: D.fade ? 0.6 : 0,
       kinds: KINDS, looks: looksFijos(), llm: llmGraph({ llm: llmName(), prompt: 'x', maxLength: 1200, seed: 1 }), plano: conLtx() ? aLtx(t.workflow) : t.workflow, motor: conLtx() ? 'LTX-2.5' : 'Wan 2.2',
