@@ -837,7 +837,10 @@ def op_montar(inp):
     pedidos = [x if isinstance(x, dict) else {"name": x} for x in inp.get("shots") or []]
     pedidos = [x for x in pedidos if x.get("name") and os.path.isfile(_pfile(inp["pid"], x["name"])) and os.path.getsize(_pfile(inp["pid"], x["name"])) > 0]
     clips = [_pfile(inp["pid"], x["name"]) for x in pedidos]
-    editado = any("ini" in x or "dur" in x for x in pedidos)
+    editado = any("ini" in x or "dur" in x or x.get("vel") or x.get("rev") or x.get("zoom") for x in pedidos)
+    vels = [max(0.25, min(4.0, float(x.get("vel") or 1))) for x in pedidos]      # el editor: velocidad, marcha atrás y zoom por plano
+    revs = [bool(x.get("rev")) for x in pedidos]
+    zooms = [str(x.get("zoom") or "") if str(x.get("zoom") or "") in ("in", "out") else "" for x in pedidos]
     if not clips:
         return {"error": "missing", "detail": {"message": "No hay planos que montar"}}
     out = _pfile(inp["pid"], inp.get("out") or "final.mp4")
@@ -882,7 +885,7 @@ def op_montar(inp):
             inp = dict(inp, trans="fundido", trans_dur=0.2)
     tramo = float(inp.get("shot", 5.0625))
     inis = [max(0.0, min(4.5, float(x.get("ini") or 0))) for x in pedidos]
-    durs = [max(0.4, min(tramo - a, float(x.get("dur") or tramo))) for x, a in zip(pedidos, inis)]
+    durs = [max(0.4, min((tramo - a) / v, float(x.get("dur") or tramo))) for x, a, v in zip(pedidos, inis, vels)]      # lo que dura en el montaje, ya con su velocidad
     if editado:
         inp = dict(inp, recorta=True)
     trans = _TRANS.get(str(inp.get("trans") or ""), None)
@@ -896,20 +899,32 @@ def op_montar(inp):
             ajuste, igualados = [""] * len(clips), 0
         if igualados and not trans:
             inp = dict(inp, recorta=True)
-    tam = set()
+    tam, tam_de = set(), {}
     for p in dict.fromkeys(clips):
         info = subprocess.run([_ffmpeg(), "-i", p], capture_output=True, text=True, timeout=30).stderr or ""
         m = re.search(r"Video:.*?\b(\d{3,4})x(\d{3,4})\b", info)
         if m:
             tam.add((int(m.group(1)), int(m.group(2))))
+            tam_de[p] = (int(m.group(1)), int(m.group(2)))
         f = re.search(r"Video:.*?([\d.]+) fps", info)
         if f and fps_out == 16 and 23 <= float(f.group(1)) <= 31:      # los planos de LTX van a 24: el montaje no los baja a 16
             fps_out = 24
-    igual = ""
+    igual, igual_wh = "", None
     if len(tam) > 1:                            # planos de motores distintos: todos al tamaño del mayor, recortando lo que sobre
         gw, gh = max(tam, key=lambda t: t[0] * t[1])
+        igual_wh = (gw, gh)
         igual = "scale=%d:%d:force_original_aspect_ratio=increase:flags=lanczos,crop=%d:%d," % (gw, gh, gw, gh)
         inp = dict(inp, recorta=True)
+    def mov(i, d):
+        """Marcha atrás, velocidad y zoom del plano i ya recortado (d: lo que dura en el montaje)."""
+        f = ",reverse" if revs[i] else ""
+        if vels[i] != 1:
+            f += ",setpts=PTS/%.4f,fps=%d,settb=AVTB" % (vels[i], fps_out)
+        wh = igual_wh or tam_de.get(clips[i])
+        if zooms[i] and wh:
+            fac = ("(1+0.15*t/%.3f)" % max(d, 0.1)) if zooms[i] == "in" else ("(1.15-0.15*t/%.3f)" % max(d, 0.1))
+            f += ",scale=w='trunc(%d*%s/2)*2':h='trunc(%d*%s/2)*2':eval=frame:flags=bicubic,crop=%d:%d,setsar=1" % (wh[0], fac, wh[1], fac, wh[0], wh[1])
+        return f
     lst = os.path.join(folder, "lista.txt")
     cmd = [_ffmpeg(), "-y", "-loglevel", "error"]
     grafo = []
@@ -917,7 +932,7 @@ def op_montar(inp):
         d = max(0.15, min(1.5, float(inp.get("trans_dur") or 0.45), min(durs) * 0.45))
         for i, p in enumerate(clips):
             cmd += ["-i", p]
-            grafo.append("[%d:v]%sfps=%d,setsar=1,format=yuv420p%s,settb=AVTB,tpad=stop_mode=clone:stop_duration=%.3f,trim=start=%.4f:duration=%.4f,setpts=PTS-STARTPTS[c%d]" % (i, igual, fps_out, ajuste[i], d + 1, inis[i], durs[i] + d, i))
+            grafo.append("[%d:v]%sfps=%d,setsar=1,format=yuv420p%s,settb=AVTB,tpad=stop_mode=clone:stop_duration=%.3f,trim=start=%.4f:duration=%.4f,setpts=PTS-STARTPTS%s[c%d]" % (i, igual, fps_out, ajuste[i], d + 1 + 4, inis[i], (durs[i] + d) * vels[i], mov(i, durs[i] + d), i))
         prev = "c0"
         for i in range(1, len(clips)):
             grafo.append("[%s][c%d]xfade=transition=%s:duration=%.3f:offset=%.4f[x%d]" % (prev, i, trans[(i - 1) % len(trans)], d, sum(durs[:i]), i))
@@ -926,7 +941,7 @@ def op_montar(inp):
     elif inp.get("recorta") and len(clips) <= 170:       # corte seco, pero cada plano recortado a su duración exacta (cortes al compás)
         for i, p in enumerate(clips):
             cmd += ["-i", p]
-            grafo.append("[%d:v]%sfps=%d,setsar=1,format=yuv420p%s,settb=AVTB,tpad=stop_mode=clone:stop_duration=1,trim=start=%.4f:duration=%.4f,setpts=PTS-STARTPTS[c%d]" % (i, igual, fps_out, ajuste[i], inis[i], durs[i], i))
+            grafo.append("[%d:v]%sfps=%d,setsar=1,format=yuv420p%s,settb=AVTB,tpad=stop_mode=clone:stop_duration=5,trim=start=%.4f:duration=%.4f,setpts=PTS-STARTPTS%s[c%d]" % (i, igual, fps_out, ajuste[i], inis[i], durs[i] * vels[i], mov(i, durs[i]), i))
         grafo.append("".join("[c%d]" % i for i in range(len(clips))) + "concat=n=%d:v=1:a=0[cc]" % len(clips))
         base, n_in = "[cc]", len(clips)
     else:
@@ -2884,7 +2899,7 @@ def op_bajar(inp):
             fallos.append({"name": nombre, "error": str(exc)[:160]})
     for it in (inp.get("files") or [])[:12]:
         url, carpeta = str(it.get("url") or ""), str(it.get("dir") or "")
-        if not (re.match(r"^https://huggingface\.co/(Comfy-Org|Kijai|Lightricks|lightx2v|Baberg|DigitalByte|SOLRICKS|CQdesign|LiconStudio|yuvraj108c|joyfox|elix3r|Cseti|stabilityai|Danrisi|rzgar|tori29umai|perpetual3x|AI-Porn|beycanai|ChrisColeTech|artificialguybr|neonforestmist|prithivMLmods|renderartist|flymy-ai|kabachuha|OmerHagage|damnthatai|svntax-dev|nerijs|strkyyy)/[\w.\-]+/resolve/main/[\w.\-/%]+\.safetensors$", url)
+        if not (re.match(r"^https://huggingface\.co/(Comfy-Org|Kijai|Lightricks|lightx2v|Baberg|DigitalByte|SOLRICKS|CQdesign|LiconStudio|yuvraj108c|joyfox|elix3r|Cseti|stabilityai|Danrisi|rzgar|tori29umai|perpetual3x|AI-Porn|beycanai|ChrisColeTech|artificialguybr|neonforestmist|prithivMLmods|renderartist|flymy-ai|kabachuha|OmerHagage|damnthatai|svntax-dev|nerijs|strkyyy|tianweiy)/[\w.\-]+/resolve/main/[\w.\-/%]+\.safetensors$", url)
                 or re.match(r"^https://huggingface\.co/buckets/tamarmelian/[\w.\-]+/resolve/[\w.\-/]+\.safetensors$", url)) or carpeta not in _CARPETAS:
             fallos.append({"name": url[-60:], "error": "origen o carpeta no permitidos"})
             continue
@@ -3156,7 +3171,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 50, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 51, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
