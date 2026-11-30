@@ -117,7 +117,7 @@ function prepare(text, st, m, o) {
 }
 
 const video = initVideo({
-  app, prepare, model, models: () => models().usable, icoBtn, sheet: (t, b) => sheet(t, b), aVideo: (tipo, sc, idea, estilo) => video.deComic(tipo, sc, idea, estilo),
+  app, prepare, model, models: () => models().usable, icoBtn, sheet: (t, b) => sheet(t, b),
   limits: (text, hasRef) => checkLimits({ positive: text, negative: '', hasRef }),
   memoria: () => memoriaEnvio(), votar: (id, v, t, motivos) => votarTexto(id, v, t, motivos), motivos: () => MOTIVOS,
   onGallery: () => { if (view === 'gallery') showGallery(); },
@@ -127,7 +127,7 @@ const video = initVideo({
 });
 
 const comic = initComic({
-  app, jobs, prepare, model, styles: () => styles, icoBtn, models: () => models().usable, adult: (m) => !!modelInfo(m.name)?.adult, sheet: (t, b) => sheet(t, b),
+  app, jobs, prepare, model, styles: () => styles, icoBtn, models: () => models().usable, adult: (m) => !!modelInfo(m.name)?.adult, sheet: (t, b) => sheet(t, b), aVideo: (tipo, sc, idea, estilo) => video.deComic(tipo, sc, idea, estilo),
   familyMode: () => (FAMILIES[model()?.family] || FAMILIES.sdxl).mode,
   view: () => view, setView: (v) => { view = v; },
   showCreate: () => showCreate(), showGallery: () => showGallery(),
