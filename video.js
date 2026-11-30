@@ -1528,7 +1528,7 @@ Use one to three characters. All characters are adults.`;
   const esCanvas = () => !D.auto.kind && D.kind === 'canvas';
   const ancla = () => [(PALETAS.find((x) => x[0] === (D.paleta || '')) || [])[2], (LUCES.find((x) => x[0] === (D.luz || '')) || [])[2]].filter(Boolean).join(', ');
   const looksFijos = () => { const a = ancla(); return a ? Object.fromEntries(Object.entries(LOOK_EN).map(([k, v]) => [k, v + ', ' + a])) : LOOK_EN; };
-  const montaje = () => ({ trans: esCanvas() ? 'fundido' : (D.trans === 'estilo' ? transDe(D.look) : (D.trans || '')), trans_dur: D.transVel || 0.45, color: D.color || '', iguala: D.iguala !== false, efecto: [D.fx, D.fx2].filter(Boolean).join('+'), calidad: D.q || 0, fluido: !!D.smooth, vertical: D.ratio === '9:16', shot: tramo(), recorta: !!D.beat,
+  const montaje = () => ({ trans: esCanvas() ? 'fundido' : (D.trans === 'estilo' ? transDe(D.look) : (D.trans || '')), trans_dur: D.transVel || 0.45, color: D.color || '', iguala: D.iguala !== false, efecto: [D.fx, D.fx2].filter(Boolean).join('+'), calidad: D.q || 0, fluido: !!D.smooth, vertical: D.ratio === '9:16', shot: tramo(), recorta: !!D.beat, sonido_vol: D.sonidoVol ?? 0.35,
     bucle: esCanvas() ? 8 : 0, letra_pos: esCanvas() ? '' : (D.lyr || ''), letra_modo: D.lyrStyle || '', norm: D.norm !== false, sonido_planos: D.sonidoLtx === 'si' || (D.sonidoLtx !== 'no' && (!D.song || !!foleyPass())), ia: esCanvas() ? null : [foleyPass(), efectoLtx(), mejoraIA()].filter(Boolean) });
 
   /** Lo que tarda y cuesta, a ojo: un plano son unos dos minutos de gráfica de 24 GB. */
@@ -2247,66 +2247,119 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     });
   }
 
+  // ---- editor profesional: línea de tiempo con los planos a escala, inspector del plano elegido y vista previa rápida
+  const trozoDe = (x) => ({ name: clipName(x.i, D.ver), ...(x.ini ? { ini: x.ini } : {}), ...(x.dur ? { dur: x.dur } : {}), ...(x.vel && x.vel !== 1 ? { vel: x.vel } : {}),
+    ...(x.rev ? { rev: true } : {}), ...(x.zoom ? { zoom: x.zoom } : {}), ...(x.tr ? { tr: x.tr } : {}) });
+  let busyPrev = '';
+  /** Vista previa en baja calidad del montaje tal cual está en el editor: segundos de gráfica, sin pasadas de IA. */
+  async function vistaPrevia(video, repinta) {
+    const its = (D.edit?.items || []).filter((x) => x.on && D.shots[x.i]?.state === 'done');
+    if (!its.length) return toast('No hay planos en la línea de tiempo.');
+    busyPrev = 'Montando la vista previa…'; repinta();
+    try {
+      if (D.song) await ensureSong();
+      const out = await runJob({ op: 'montar', pid: D.id, shots: its.map(trozoDe), audio: D.song ? audioName() : null, start: D.beat?.start ?? D.start, duration: its.reduce((a, x) => a + largoIt(x), 0),
+        fade: D.fade ? 0.6 : 0, out: 'vista-previa.mp4', ...montaje(), ia: null, fluido: false, calidad: 0, proxy: true, letra: D.segs || [], titulos: (D.edit.titulos || []).filter((x) => (x.t || '').trim()) }, 10 * 60000);
+      busyPrev = 'Bajando la vista previa…'; repinta();
+      const blob = await getFile(out.name, out.size);
+      if (video.src) URL.revokeObjectURL(video.src);
+      video.src = URL.createObjectURL(blob); video.style.display = 'block'; video.play().catch(() => {});
+    } catch (e) { toast(e.message || explain(e), 7000); }
+    busyPrev = ''; repinta();
+  }
   function editor() {
     const base = baseEdit;
     aseguraEdit();
     const E = D.edit;
     const largo = largoIt;
     anotaEdit();
+    let sel = 0;
+    const TR_CORTE = TRANS.filter(([v]) => v && v !== 'estilo');
     ctx.sheet('Editor', (sh) => {
+      const video = h('video', { controls: true, playsinline: true, style: { width: '100%', maxHeight: '42vh', borderRadius: '10px', background: '#000', display: 'none', margin: '6px 0' } });
       const pinta = () => {
         save(); anotaEdit();
-        let t = 0;
-        const total = E.items.filter((x) => x.on).reduce((a, x) => a + largo(x), 0);
-        const mueve = (k, d) => { const j = k + d; if (j < 0 || j >= E.items.length) return; [E.items[k], E.items[j]] = [E.items[j], E.items[k]]; pinta(); };
+        if (sel >= E.items.length) sel = Math.max(0, E.items.length - 1);
+        const vivos = E.items.filter((x) => x.on);
+        const total = vivos.reduce((a, x) => a + largo(x), 0);
+        const it = E.items[sel];
+        const sx = it ? D.shots[it.i] || {} : {};
+        const inicio = (k) => E.items.slice(0, k).filter((x) => x.on).reduce((a, x) => a + largo(x), 0);
+        const mueve = (k, d) => { const j = k + d; if (j < 0 || j >= E.items.length) return; [E.items[k], E.items[j]] = [E.items[j], E.items[k]]; sel = j; pinta(); };
+        const partir = (k) => {      // corta el plano en dos trozos que se pueden mover por separado
+          const x = E.items[k]; const L = largo(x);
+          if (L < 1) { toast('Es demasiado corto para partirlo.'); return; }
+          const a = Math.round((L / 2) * 10) / 10;
+          E.items.splice(k + 1, 0, { ...x, ini: Math.round(((x.ini || 0) + a * (x.vel || 1)) * 10) / 10, dur: Math.round((L - a) * 10) / 10 });
+          x.dur = a; sel = k + 1; pinta();
+        };
+        const chips = (opts, val, fn) => h('div.chips', { style: { margin: '2px 0 8px', padding: 0, flexWrap: 'wrap', overflow: 'visible' } },
+          opts.map(([v, n]) => h('button', { class: v === val ? 'chip on' : 'chip', onclick: () => { fn(v); pinta(); } }, n)));
+        const maxDur = it ? (tramo() - (it.ini || 0)) / (it.vel || 1) : 5;
+        const beat = D.beat?.bpm ? 60 / D.beat.bpm : 0;
+        const alRitmo = (n) => { E.items.forEach((x) => { const disp = (tramo() - (x.ini || 0)) / (x.vel || 1); x.dur = Math.round(Math.max(0.4, Math.min(disp, Math.max(1, Math.floor(disp / (n * beat))) * n * beat)) * 100) / 100; }); pinta(); };
         sh.body.replaceChildren(
-          h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
-            h('button.btn.ghost', { style: { flex: 1, margin: 0 }, disabled: !histo.pasado.length, onclick: () => { if (deshaceEdit(true)) pinta(); } }, '↶ Deshacer'),
-            h('button.btn.ghost', { style: { flex: 1, margin: 0 }, disabled: !histo.futuro.length, onclick: () => { if (deshaceEdit(false)) pinta(); } }, '↷ Rehacer'),
+          h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
+            h('button.btn.ghost', { style: { flex: 1, margin: 0 }, disabled: !histo.pasado.length, 'aria-label': 'Deshacer', onclick: () => { if (deshaceEdit(true)) pinta(); } }, '↶'),
+            h('button.btn.ghost', { style: { flex: 1, margin: 0 }, disabled: !histo.futuro.length, 'aria-label': 'Rehacer', onclick: () => { if (deshaceEdit(false)) pinta(); } }, '↷'),
+            h('button.btn', { style: { flex: 4, margin: 0 }, disabled: !!busyPrev, onclick: () => vistaPrevia(video, pinta) }, busyPrev || '▶ Vista previa rápida'),
             h('button.btn', { style: { flex: '1 1 100%', margin: 0, background: 'var(--calima)' }, onclick: () => ojoMontador(pinta) }, '✦ Que la IA revise el montaje')),
-          h('div.cinta', E.items.filter((x) => x.on).map((it) => h('div', { style: { flex: `${largo(it)} 1 0`, backgroundImage: thumbs.get(it.i) ? `url(${thumbs.get(it.i)})` : '' } }, h('b', String(it.i + 1))))),
-          h('p.note', `Línea de tiempo: ${fmtTime(total)} con ${E.items.filter((x) => x.on).length} planos. Aquí no se gasta gráfica en generar: mueves, recortas y montas. Ojo: un plano que canta, si lo cambias de sitio, deja de ir con la voz.`),
-          E.items.map((it, k) => {
-            const sx = D.shots[it.i] || {};
-            const ini = t; if (it.on) t += largo(it);
-            return h('div', { style: { borderTop: '1px solid var(--linea)', padding: '8px 0', opacity: it.on ? 1 : 0.45 } },
-              h('div.row', thumbs.get(it.i) ? h('img', { src: thumbs.get(it.i), alt: '', style: { width: '64px', height: '40px', objectFit: 'cover', borderRadius: '6px', flex: 'none', marginRight: '8px' } }) : null, h('span', `${it.on ? fmtTime(ini) : 'fuera'} · plano ${it.i + 1}${sx.act === 'sing' ? ' · canta' : ''}`, h('small', (sx.image || '').slice(0, 80))),
-                h('div', { style: { display: 'flex', gap: '6px' } },
-                  h('button.link', { 'aria-label': 'Subir', onclick: () => mueve(k, -1) }, '▲'), h('button.link', { 'aria-label': 'Bajar', onclick: () => mueve(k, 1) }, '▼'))),
-              h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' } },
-                h('select', { 'aria-label': 'Empieza en', onchange: (e) => { it.ini = Number(e.target.value); pinta(); } }, [0, 0.5, 1, 1.5, 2, 3].map((v) => h('option', { value: v, selected: v === it.ini }, v ? `desde ${v} s` : 'desde el principio'))),
-                h('select', { 'aria-label': 'Dura', onchange: (e) => { it.dur = Number(e.target.value); pinta(); } }, [0, 4, 3, 2.5, 2, 1.5, 1, 0.5].map((v) => h('option', { value: v, selected: v === it.dur }, v ? `dura ${v} s` : 'hasta el final'))),
-                h('select', { 'aria-label': 'Velocidad', onchange: (e) => { it.vel = Number(e.target.value); pinta(); } }, [[1, 'velocidad normal'], [0.5, 'cámara lenta ×0,5'], [0.75, 'lenta ×0,75'], [1.5, 'rápida ×1,5'], [2, 'rápida ×2']].map(([v, n]) => h('option', { value: v, selected: v === (it.vel || 1) }, n))),
-                h('select', { 'aria-label': 'Zoom', onchange: (e) => { it.zoom = e.target.value; pinta(); } }, [['', 'sin zoom'], ['in', 'acercar despacio'], ['out', 'alejar despacio']].map(([v, n]) => h('option', { value: v, selected: v === (it.zoom || '') }, n))),
-                h('button.link', { onclick: () => { it.rev = !it.rev; pinta(); } }, it.rev ? '⏪ marcha atrás ✓' : '⏪ marcha atrás'),
-                h('button.link', { onclick: () => { E.items.splice(k + 1, 0, { ...it }); pinta(); } }, 'Repetir'),
-                h('button.link.warn', { onclick: () => { it.on = !it.on; pinta(); } }, it.on ? 'Quitar' : 'Poner')));
-          }),
+          video,
+          h('div', { style: { display: 'flex', gap: '3px', overflowX: 'auto', padding: '8px 0 4px' } }, E.items.map((x, k) => h('button', {
+            'aria-label': `Plano ${x.i + 1}`, onclick: () => { sel = k; pinta(); },
+            style: { flex: 'none', width: `${Math.max(46, Math.round(largo(x) * 34))}px`, height: '60px', padding: 0, borderRadius: '8px', position: 'relative', overflow: 'hidden', opacity: x.on ? 1 : 0.35,
+              border: k === sel ? '2px solid var(--calima)' : '1px solid var(--linea)', background: thumbs.get(x.i) ? `center / cover no-repeat url(${thumbs.get(x.i)})` : 'var(--picon)' } },
+            h('b', { style: { position: 'absolute', left: '4px', top: '3px', fontSize: '11px', background: 'rgba(0,0,0,.65)', color: '#fff', borderRadius: '6px', padding: '0 5px' } }, String(x.i + 1)),
+            h('small', { style: { position: 'absolute', left: '4px', bottom: '3px', fontSize: '10px', background: 'rgba(0,0,0,.65)', color: '#fff', borderRadius: '6px', padding: '0 4px', whiteSpace: 'nowrap' } },
+              [largo(x).toFixed(1) + 's', x.vel && x.vel !== 1 ? '×' + x.vel : '', x.rev ? '⏪' : '', x.zoom ? '🔍' : '', x.tr ? '◆' : ''].filter(Boolean).join(' '))))),
+          h('p.note', `${fmtTime(total)} con ${vivos.length} planos${beat ? ` · ${D.beat.bpm} BPM` : ''}. Toca un plano para editarlo. Aquí no se genera nada: solo se vuelve a montar.`),
+          it ? h('div', { style: { border: '1px solid var(--linea)', borderRadius: '12px', padding: '10px 12px', margin: '4px 0 10px' } },
+            h('div.row', h('span', `Plano ${it.i + 1}${sx.act === 'sing' ? ' · canta' : sx.act === 'dance' ? ' · baila' : ''}`, h('small', it.on ? `entra en ${fmtTime(inicio(sel))} · dura ${largo(it).toFixed(1)} s` : 'fuera del montaje')),
+              h('div', { style: { display: 'flex', gap: '4px' } }, h('button.chip', { 'aria-label': 'Mover a la izquierda', onclick: () => mueve(sel, -1) }, '◀'), h('button.chip', { 'aria-label': 'Mover a la derecha', onclick: () => mueve(sel, 1) }, '▶'))),
+            sx.image ? h('p.note', { style: { margin: '0 0 6px' } }, String(sx.image).slice(0, 150)) : null,
+            h('div.range', 'Empieza', h('input', { type: 'range', min: 0, max: Math.max(0, Math.min(4.5, tramo() - 0.5)).toFixed(1), step: 0.1, value: it.ini || 0, onchange: (e) => { it.ini = Number(e.target.value); pinta(); } }), h('output', `${(it.ini || 0).toFixed(1)} s`)),
+            h('div.range', 'Dura', h('input', { type: 'range', min: 0.4, max: maxDur.toFixed(1), step: 0.1, value: largo(it).toFixed(1), onchange: (e) => { const v = Number(e.target.value); it.dur = v >= maxDur - 0.05 ? 0 : v; pinta(); } }), h('output', `${largo(it).toFixed(1)} s`)),
+            h('small', 'Velocidad'), chips([[0.5, '×0,5'], [0.75, '×0,75'], [1, 'normal'], [1.5, '×1,5'], [2, '×2']], it.vel || 1, (v) => { it.vel = v; }),
+            h('small', 'Cámara'), chips([['', 'fija'], ['in', 'acercar despacio'], ['out', 'alejar despacio']], it.zoom || '', (v) => { it.zoom = v; }),
+            sel < E.items.length - 1 ? [h('small', 'Transición al siguiente'), chips([['', 'la del montaje'], ['corte', 'corte seco'], ...TR_CORTE], it.tr || '', (v) => { it.tr = v; })] : null,
+            h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
+              h('button', { class: it.rev ? 'chip on' : 'chip', onclick: () => { it.rev = !it.rev; pinta(); } }, '⏪ Marcha atrás'),
+              h('button.chip', { onclick: () => partir(sel) }, '✂ Partir en dos'),
+              h('button.chip', { onclick: () => { E.items.splice(sel + 1, 0, { ...it }); sel += 1; pinta(); } }, 'Duplicar'),
+              h('button.chip', { onclick: () => { it.on = !it.on; pinta(); } }, it.on ? 'Quitar' : 'Volver a poner'))) : null,
           h('h3', 'Rótulos'),
-          E.titulos.map((x, k) => h('div', { style: { padding: '6px 0' } },
+          (E.titulos || []).map((x, k) => h('div', { style: { padding: '6px 0', borderTop: '1px solid var(--linea)' } },
             h('input.inp', { type: 'text', value: x.t, placeholder: 'Texto en pantalla', 'aria-label': 'Texto', oninput: (e) => { x.t = e.target.value; save(); } }),
             h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
-              h('span', 'del'), h('input', { type: 'number', min: 0, step: 0.5, value: x.a, style: { width: '70px' }, 'aria-label': 'Entra en el segundo', oninput: (e) => { x.a = Number(e.target.value) || 0; save(); } }),
-              h('span', 'al'), h('input', { type: 'number', min: 0, step: 0.5, value: x.b, style: { width: '70px' }, 'aria-label': 'Sale en el segundo', oninput: (e) => { x.b = Number(e.target.value) || 0; save(); } }),
+              h('span', 'del'), h('input', { type: 'number', min: 0, step: 0.5, value: x.a, style: { width: '64px' }, 'aria-label': 'Entra en el segundo', oninput: (e) => { x.a = Number(e.target.value) || 0; save(); } }),
+              h('span', 'al'), h('input', { type: 'number', min: 0, step: 0.5, value: x.b, style: { width: '64px' }, 'aria-label': 'Sale en el segundo', oninput: (e) => { x.b = Number(e.target.value) || 0; save(); } }),
               h('select', { 'aria-label': 'Posición', onchange: (e) => { x.pos = e.target.value; save(); } }, [['abajo', 'Abajo'], ['centro', 'Centro'], ['arriba', 'Arriba']].map(([v, n]) => h('option', { value: v, selected: v === x.pos }, n))),
+              h('select', { 'aria-label': 'Tamaño', onchange: (e) => { x.tam = e.target.value; save(); } }, [['s', 'Pequeño'], ['', 'Mediano'], ['l', 'Grande']].map(([v, n]) => h('option', { value: v, selected: v === (x.tam || '') }, n))),
+              h('select', { 'aria-label': 'Estilo', onchange: (e) => { x.estilo = e.target.value; save(); } }, [['', 'Blanco con borde'], ['caja', 'Caja oscura'], ['amarillo', 'Amarillo']].map(([v, n]) => h('option', { value: v, selected: v === (x.estilo || '') }, n))),
+              h('select', { 'aria-label': 'Animación', onchange: (e) => { x.anim = e.target.value; save(); } }, [['', 'Aparece'], ['fundido', 'Fundido']].map(([v, n]) => h('option', { value: v, selected: v === (x.anim || '') }, n))),
               h('button.link.warn', { onclick: () => { E.titulos.splice(k, 1); pinta(); } }, 'Quitar')))),
-          h('button.btn.ghost', { onclick: () => { E.titulos.push({ t: '', a: 0, b: 3, pos: 'abajo' }); pinta(); } }, 'Añadir rótulo'),
+          h('button.btn.ghost', { onclick: () => { E.titulos.push({ t: '', a: Math.round(inicio(sel)), b: Math.round(inicio(sel)) + 3, pos: 'abajo', anim: 'fundido' }); pinta(); } }, 'Añadir rótulo aquí'),
+          h('h3', 'Sonido'),
+          h('div.range', 'Sonido de los planos', h('input', { type: 'range', min: 0, max: 1, step: 0.05, value: D.sonidoVol ?? 0.35, onchange: (e) => { D.sonidoVol = Number(e.target.value); pinta(); } }), h('output', `${Math.round((D.sonidoVol ?? 0.35) * 100)} %`)),
+          h('p.note', 'El ambiente, los pasos y las voces que graba LTX en cada plano, por debajo de la canción.'),
           fxsLtx().length ? [h('h3', 'Efectos con IA'),
             h('p.note', 'Retoca los planos ya rodados con LTX, sin volver a generarlos. Unos 2 minutos de gráfica por plano la primera vez; después queda guardado y montar otra vez no cuesta.'),
             h('div.chips', { style: { margin: '0', padding: '0 0 6px' } }, [{ id: '', name: 'Ninguno' }, ...fxsLtx()].map((f) => h('button', { class: (D.fxIA || '') === f.id ? 'chip on' : 'chip', onclick: () => { D.fxIA = f.id; pinta(); } }, f.name))),
             D.fxIA ? h('p.note', (fxsLtx().find((f) => f.id === D.fxIA) || {}).hint || '') : null] : null,
           h('h3', 'Atajos'),
           h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+            beat ? h('button.link', { onclick: () => alRitmo(4) }, 'Cortes al ritmo (cada compás)') : null,
+            beat ? h('button.link', { onclick: () => alRitmo(2) }, 'Cortes al ritmo (cada 2 tiempos)') : null,
             h('button.link', { onclick: () => { E.items.reverse(); pinta(); } }, 'Invertir el orden'),
             h('button.link', { onclick: () => { E.items.forEach((x) => { x.dur = 2; }); pinta(); } }, 'Cortes rápidos (2 s)'),
             h('button.link', { onclick: () => { E.items.forEach((x) => { x.ini = 0; x.dur = 0; }); pinta(); } }, 'Planos enteros'),
-            h('button.link', { onclick: () => { E.items.forEach((x) => { x.on = true; }); pinta(); } }, 'Recuperar los quitados'),
             h('button.link', { onclick: () => { E.items.forEach((x, k) => { x.vel = k % 2 ? 1.5 : 0.75; }); pinta(); } }, 'Ritmo loco (lento y rápido)'),
             h('button.link', { onclick: () => { E.items.forEach((x, k) => { x.zoom = k % 2 ? 'out' : 'in'; }); pinta(); } }, 'Zoom suave en todos'),
-            h('button.link', { onclick: () => { const r = E.items.filter((x) => x.on); r[r.length - 1] && (r[r.length - 1].vel = 0.5); pinta(); } }, 'Final a cámara lenta'),
-            h('button.link', { onclick: () => { E.items.forEach((x) => { x.vel = 1; x.zoom = ''; x.rev = false; }); pinta(); } }, 'Quitar velocidades y zooms')),
-          h('button.btn', { style: { background: 'var(--calima)' }, onclick: () => { sh.close(); assemble(true); } }, 'Montar con esta edición'),
-          h('button.btn.ghost', { onclick: () => { if (confirm('¿Volver al orden original y quitar recortes y rótulos?')) { D.edit = { ver: D.ver, items: base(), titulos: [] }; Object.assign(E, D.edit); pinta(); } } }, 'Deshacer toda la edición'));
+            h('button.link', { onclick: () => { const r = E.items.filter((x) => x.on); if (r.length) r[r.length - 1].vel = 0.5; pinta(); } }, 'Final a cámara lenta'),
+            h('button.link', { onclick: () => { E.items.forEach((x) => { x.vel = 1; x.zoom = ''; x.rev = false; x.tr = ''; }); pinta(); } }, 'Quitar velocidades, zooms y transiciones'),
+            h('button.link', { onclick: () => { E.items.forEach((x) => { x.on = true; }); pinta(); } }, 'Recuperar los quitados')),
+          h('button.btn', { style: { background: 'var(--calima)' }, onclick: () => { sh.close(); assemble(true); } }, 'Montar en alta con esta edición'),
+          h('button.btn.ghost', { onclick: () => { if (confirm('¿Volver al orden original y quitar recortes, velocidades y rótulos?')) { D.edit = { ver: D.ver, items: base(), titulos: [] }; Object.assign(E, D.edit); sel = 0; pinta(); } } }, 'Deshacer toda la edición'));
       };
       pinta();
     });
@@ -2336,8 +2389,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     let durEd = 0; let titulos = [];
     if (editado === true && D.edit?.items?.length) {
       const its = D.edit.items.filter((x) => x.on && D.shots[x.i]?.state === 'done');
-      shots = its.map((x) => ({ name: clipName(x.i, D.ver), ...(x.ini ? { ini: x.ini } : {}), ...(x.dur ? { dur: x.dur } : {}),
-        ...(x.vel && x.vel !== 1 ? { vel: x.vel } : {}), ...(x.rev ? { rev: true } : {}), ...(x.zoom ? { zoom: x.zoom } : {}) }));
+      shots = its.map(trozoDe);
       durEd = its.reduce((a, x) => a + largoIt(x), 0);
       titulos = (D.edit.titulos || []).filter((x) => (x.t || '').trim());
     }
