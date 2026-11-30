@@ -292,3 +292,19 @@ details.sec[open] > summary small { visibility: hidden; }
 .modos button { padding: 8px 11px; }
 /* Pantalla grande: más aire, sin estirar las líneas de texto */
 @media (min-width: 900px) { #app { max-width: 680px; } .sheet { max-width: 680px; } }
+
+/* Más visual: muestra de color en cada estilo, icono en géneros y apartados */
+.chip { display: inline-flex; align-items: center; gap: 7px; }
+.vi-sw { flex: none; width: 18px; height: 18px; border-radius: 6px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .22); }
+.vi-em { flex: none; font-style: normal; font-size: 15px; line-height: 1; }
+.modos button { position: relative; padding: 10px 11px 10px 46px; min-height: 52px; justify-content: center; }
+.modos .vi-ic { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); width: 30px; height: 30px; border-radius: 10px; display: grid; place-items: center; font-style: normal; font-size: 16px; background: rgba(255, 255, 255, .06); }
+.modos button.on .vi-ic { background: color-mix(in srgb, var(--calima) 22%, transparent); }
+.hgen .chip, .hgen + .chips .chip { padding-left: 10px; }
+.hcab { position: relative; padding: 18px 16px 14px 74px; margin: 6px 0 12px; border-radius: 18px; border: 1px solid var(--linea); overflow: hidden; }
+.hcab h2 { margin: 0 0 4px; }
+.hcab p { margin: 0; }
+.hcab i { position: absolute; left: 14px; top: 16px; width: 46px; height: 46px; border-radius: 14px; display: grid; place-items: center; font-style: normal; font-size: 24px; background: rgba(255, 255, 255, .1); }
+.hcab.h-serie { background: linear-gradient(135deg, rgba(76, 201, 240, .22), rgba(123, 47, 247, .14) 60%, transparent); }
+.hcab.h-peli { background: linear-gradient(135deg, rgba(227, 100, 20, .26), rgba(15, 76, 92, .2) 60%, transparent); }
+.hcab.h-short { background: linear-gradient(135deg, rgba(255, 43, 214, .22), rgba(0, 229, 255, .14) 60%, transparent); }

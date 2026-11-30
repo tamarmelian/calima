@@ -184,7 +184,7 @@ Output only the script, no comments.`, 1500);
     const t = TIPOS[tipo];
     const mias = Object.values(todas()).filter((x) => x.tipo === tipo).sort((a, b) => b.t - a.t);
     el.replaceChildren(
-      h('div.hcab', h('h2', t.nombre), h('p', t.lema)),
+      h('div.hcab', { class: 'hcab h-' + tipo }, h('i', { serie: '📺', peli: '🎬', short: '📱' }[tipo]), h('h2', t.nombre), h('p', t.lema)),
       h('ol.hflujo', t.pasos.map((p) => h('li', p))),
       h('button.btn', { style: { width: '100%', background: 'var(--calima)', margin: '6px 0 4px' }, onclick: () => { H = nueva(tipo); guarda(); repinta(); } }, t.nueva),
       mias.length ? h('h3', `Tus ${tipo === 'serie' ? 'series' : tipo === 'peli' ? 'películas' : 'shorts'}`) : h('p.note', 'Aún no tienes ninguna. Todo lo que escribas aquí se guarda solo en este dispositivo.'),
@@ -210,8 +210,8 @@ Output only the script, no comments.`, 1500);
       h('button.btn.ghost', { disabled: w || !H.idea.trim(), style: { width: '100%', margin: '0 0 4px' }, onclick: rellenar }, 'Que la IA rellene la ficha con esto'),
 
       paso(2, 'Género, giros e inspiración', true),
-      h('p.note', 'Género principal'), chips(GENEROS, H.genero, (v) => { H.genero = v; if (H.genero2 === v) H.genero2 = ''; }),
-      h('p.note', 'Mezclado con (opcional)'), chips([['', 'Nada'], ...GENEROS.filter((g) => g[0] !== H.genero)], H.genero2, (v) => { H.genero2 = v; }),
+      h('p.note', 'Género principal'), h('div.hgen', chips(GENEROS, H.genero, (v) => { H.genero = v; if (H.genero2 === v) H.genero2 = ''; })),
+      h('p.note', 'Mezclado con (opcional)'), h('div.hgen', chips([['', 'Nada'], ...GENEROS.filter((g) => g[0] !== H.genero)], H.genero2, (v) => { H.genero2 = v; })),
       h('p.note', 'Tono'), chips(TONOS.map((x) => [x, x]), H.tono, (v) => { H.tono = v; }),
       h('label.row', h('span', 'Giros de guion', h('small', H.giros ? 'Cada giro se prepara antes para que no salga de la nada.' : 'Historia recta, sin sorpresas.')), h('div.seg', { style: { margin: 0, gridTemplateColumns: 'repeat(6, 38px)' } }, [0, 1, 2, 3, 4, 5].map((n) => h('button', { class: n === H.giros ? 'on' : '', disabled: w, style: { padding: '8px 0' }, onclick: () => { H.giros = n; guarda(); repinta(); } }, String(n))))),
       h('input.inp', { type: 'text', placeholder: 'Inspiración: series, pelis o autores cuyo aire quieres (se coge el espíritu, no se copia)', value: H.inspira, maxLength: 200, oninput: (e) => { H.inspira = e.target.value; guarda(); } }),

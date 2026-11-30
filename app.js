@@ -1,4 +1,5 @@
 // Calima: interfaz.
+import { initVisual } from './visual.js';
 import {
   VERSION, FAMILIES, FAMILY_ORDER, DEFAULT_STYLES, RATIOS, guessFamily, modelDefaults, ignoresNegative,
   sizeFor, sizeForImage, ratioOf, composePrompt, checkLimits, modelInfo,
@@ -937,3 +938,4 @@ async function refrescar(e) {
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 navigator.storage?.persist?.().catch(() => {});
 boot();
+initVisual();
