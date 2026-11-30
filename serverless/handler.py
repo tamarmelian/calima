@@ -1399,6 +1399,61 @@ _ANIMADO = r"anime|chibi|manga|plastilina|animaci|c[oó]mic|acuarela|rotoscopia|
 _RX_ESTILO = re.compile(r"\b(?:photo-?realistic|hyper-?realistic|ultra-?realistic|realistic photo(?:graph)?|anime(?: style)?|cartoon(?: style)?|3d render(?:ed|ing)?|pixar[- ]style|oil painting|watercolou?r(?: painting)?|pixel art|comic[- ]book(?: style)?|digital illustration|illustration style|cinematic film still|claymation|in the style of [^,.]+)\b,?\s*", re.I)
 
 
+_DIBUJADO_EN = r"illustrat|anime|cartoon|painting|watercolou?r|hand[- ]drawn|2d animation|cel[- ]shad|comic book|sketch|ink wash|claymation|pixel art"
+
+
+def _refs_al_estilo(pid, c, inp, look_en, paso):
+    """Estilos dibujados con foto de referencia: la foto se redibuja UNA vez en el estilo y ese dibujo pasa a ser la referencia de todos los planos.
+    Qwen Edit copia el acabado de la referencia: con una foto devuelve foto; con un dibujo, dibujo, y además el personaje sale igual en todos."""
+    if not look_en or not (re.search(_ANIMADO, c.get("look") or "", re.I) or re.search(_DIBUJADO_EN, look_en, re.I)):
+        return
+    tpl = inp.get("plano_ref")
+    if not isinstance(tpl, dict) or "q_dec" not in tpl or "q_in1" not in tpl:
+        return
+    vivos, cola = set(), ["q_dec"]
+    while cola:                                     # solo la parte del grafo que pinta la imagen (Qwen Edit), sin la animación
+        nid = cola.pop()
+        if nid in vivos or nid not in tpl:
+            continue
+        vivos.add(nid)
+        cola += [v[0] for v in tpl[nid].get("inputs", {}).values() if isinstance(v, list) and len(v) == 2 and isinstance(v[0], str)]
+    slug = re.sub(r"[^a-z0-9]+", "-", (c.get("look") or "estilo").lower()).strip("-")[:24] or "estilo"
+    for x in c.get("chars") or []:
+        fuente = x.get("ref_foto") or x.get("ref")
+        if not fuente or not os.path.isfile(_pfile(pid, fuente)):
+            continue
+        dst = "%s-%s.png" % (os.path.splitext(fuente)[0], slug)
+        if not os.path.isfile(_pfile(pid, dst)):
+            paso("planos", "Pasando a %s al estilo %s" % (x.get("name") or "el personaje", c.get("look") or ""))
+            tag = "est-%s-%d" % (pid, int(time.time()))
+            wf = json.loads(json.dumps({k: tpl[k] for k in vivos}))
+            wf.pop("q_in2", None)
+            for node in wf.values():
+                node.get("inputs", {}).pop("image2", None)
+            wf["q_in1"]["inputs"]["image"] = tag + "-ref1.jpg"
+            orden = ("Redraw the person in the reference image as a character in this art style: %s. Keep their identity exactly: face shape, eyes, nose, mouth, hairstyle and hair color, "
+                     "skin tone, body type, clothes and their colors. Full body, standing, relaxed neutral pose, facing the viewer, plain light background. "
+                     "Everything is drawn in this art style, nothing looks like a photo.") % look_en.rstrip(".")
+            for nid, node in wf.items():
+                ins = node.get("inputs", {})
+                if node.get("class_type") == "TextEncodeQwenImageEditPlus" and isinstance(ins.get("prompt"), str) and ins["prompt"].strip():
+                    ins["prompt"] = orden
+                if node.get("class_type") == "EmptySD3LatentImage":
+                    ins["width"], ins["height"] = 832, 1216      # de cuerpo entero, en vertical: la cara queda grande y se copia mejor
+                for k, v in list(ins.items()):
+                    if k in ("seed", "noise_seed") and isinstance(v, (int, float)) and not isinstance(v, bool):
+                        ins[k] = 4242
+            wf["est_save"] = {"class_type": "SaveImage", "inputs": {"images": ["q_dec", 0], "filename_prefix": "calima/" + tag}}
+            r = run_prompt({"workflow": wf, "timeout": 600, "copias": [{"pid": pid, "name": fuente, "as": tag + "-ref1.jpg"}]})
+            img = next((y for y in r.get("images") or [] if str(y.get("mime", "")).startswith("image/")), None)
+            if not img:
+                raise RuntimeError("no salió la referencia en estilo: " + json.dumps(r.get("detail") or "", ensure_ascii=False)[:160])
+            with open(_pfile(pid, dst), "wb") as fh:
+                fh.write(base64.b64decode(img["data"]))
+        x["ref_foto"] = fuente
+        x["ref"] = dst
+
+
 def _sin_estilo(texto):
     """El guionista a veces cuela palabras de estilo en un plano («photorealistic», «anime»…) y ese plano sale distinto a los demás: se quitan, que el estilo lo pone el proyecto."""
     return re.sub(r"\s{2,}", " ", _RX_ESTILO.sub("", texto or "")).strip(" ,") or (texto or "")
@@ -1808,7 +1863,7 @@ def _supervisa(pid, est, inp, name, c):
             s["rev"] = {"nota": round(nota, 1), "igual": r.get("same_person") if sale else None, "estilo": None if r.get("style_ok") is None else bool(r.get("style_ok")), "defectos": (", ".join(map(str, r["defects"])) if isinstance(r.get("defects"), list) else str(r.get("defects") or ""))[:120]}
             if fuera:
                 s["estilo_fuerte"] = True       # al repetirlo, el estilo va delante de todo en la descripción
-            if (nota < 5 or (sale and r.get("same_person") is False) or fuera) and not s.get("retoma") and len(malos) < (max(2, len(est["shots"]) // 2) if fuera else tope):
+            if (nota < 5 or (sale and r.get("same_person") is False) or fuera) and not s.get("retoma") and len(malos) < (len(est["shots"]) if fuera else tope):
                 malos.append(i)
         except Exception:
             pass
@@ -2027,6 +2082,10 @@ def op_director(inp, avisa=lambda d: None):
             semilla_ref = mejor
             orden.remove(mejor)
             orden.insert(0, mejor)
+    try:
+        _refs_al_estilo(pid, c, inp, look_en, paso)
+    except Exception as exc:
+        est["sin_estilo_ref"] = str(exc)[:200]
     for pasada in range(3):
         for i in orden:
             s = est["shots"][i]
@@ -2905,7 +2964,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 44, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 45, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
