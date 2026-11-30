@@ -2123,9 +2123,9 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     const look = looksFijos()[D.look] || '';
     const prefix = `calima/${D.id}-${pad(i + 1)}-${Date.now().toString(36)}`;
     const motion = [s.motion, vocab(CAMARAS)[s.cam] || '', s.cam2 && vocab(CAMARAS)[s.cam2] ? 'then ' + vocab(CAMARAS)[s.cam2] : '', look].filter(Boolean).join('. ');
-    const encuadre = (vocab(PLANOS)[s.plano] ? vocab(PLANOS)[s.plano] + '. ' : '') + (s.luz ? fotoDe(LUCES, s.luz).replace(/ in every shot$/, '') + '. ' : '');
+    const encuadre = (s.luz ? fotoDe(LUCES, s.luz).replace(/ in every shot$/, '') + '. ' : '') + (vocab(PLANOS)[s.plano] ? vocab(PLANOS)[s.plano] + '. ' : '');
     const sitio = (D.places || []).find((x) => x.id && x.id === s.place)?.look;
-    const cola = [sitio ? 'Setting: ' + sitio : '', D.palette || ''].filter(Boolean).join('. ');
+    const cola = [sitio ? 'Setting: ' + sitio : '', s.luz ? '' : (D.palette || '')].filter(Boolean).join('. ');
     const input = { op: 'prompt', timeout: 1500, save: { pid: D.id, name: clipName(i, D.ver) } };
     if (s.own && owns.has(i)) {
       const stop = ctx.limits(motion, true);
