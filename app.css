@@ -340,3 +340,14 @@ details.sec[open] > summary small { visibility: hidden; }
 .chat p.yo { align-self: flex-end; background: var(--calima); color: var(--picon); border-bottom-right-radius: 5px; }
 .chatops { display: flex; flex-wrap: wrap; gap: 8px; }
 .chatops .chip { white-space: normal; text-align: left; border-radius: 14px; }
+
+/* Barra de descarga: se ve desde cualquier pantalla */
+.descarga { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(120px + env(safe-area-inset-bottom, 0px)); z-index: 29; width: min(88vw, 440px); padding: 10px 14px; border-radius: 16px; background: var(--ceniza); border: 1px solid var(--linea); box-shadow: 0 6px 20px rgba(0, 0, 0, .45); display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; align-items: center; font-size: 13px; }
+.descarga[hidden] { display: none; }
+.descarga span { grid-column: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.descarga progress { grid-column: 1; width: 100%; height: 6px; border-radius: 99px; overflow: hidden; appearance: none; -webkit-appearance: none; background: var(--ceniza-2); border: 0; }
+.descarga progress::-webkit-progress-bar { background: var(--ceniza-2); }
+.descarga progress::-webkit-progress-value { background: var(--calima); }
+.descarga progress::-moz-progress-bar { background: var(--calima); }
+.descarga button { grid-column: 2; grid-row: 1 / span 2; padding: 8px 14px; border-radius: 99px; background: var(--calima); color: var(--picon); font-weight: 600; }
+.descarga button[hidden] { display: none; }

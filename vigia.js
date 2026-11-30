@@ -3,7 +3,7 @@
 import { h, toast } from './core.js';
 import { vistos, health, rp, explain } from './runpod.js';
 
-const NOMBRES = { prompt: 'Imagen o texto', director: 'Rodaje', montar: 'Montaje', caps: 'Lista de modelos', muestras: 'Miniaturas', mejora: 'Mejora de vídeo', podcast: 'Podcast', voz: 'Voz', letra: 'Letra', unir: 'Unir vídeos', bajar: 'Descarga de modelo', estado: 'Consulta', ls: 'Consulta' };
+const NOMBRES = { prompt: 'Imagen o texto', director: 'Rodaje', montar: 'Montaje', caps: 'Lista de modelos', muestras: 'Miniaturas', mejora: 'Mejora de vídeo', podcast: 'Podcast', voz: 'Voz', letra: 'Letra', unir: 'Unir vídeos', bajar: 'Descarga de modelo', get: 'Bajada de vídeo', put: 'Subida', estado: 'Consulta', ls: 'Consulta' };
 // Minutos sin ninguna novedad a partir de los cuales un trabajo en marcha se da por parado.
 const TOPE = { prompt: 8, director: 14, montar: 12, mejora: 20, podcast: 14, bajar: 30, muestras: 15 };
 const mmss = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };

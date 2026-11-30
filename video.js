@@ -1,7 +1,7 @@
 // Calima: apartado Vídeo. Un videoclip se hace por planos de unos 5 segundos: cada plano es un trabajo
 // (imagen fija + animación con Wan 2.2) que deja su clip en una carpeta del volumen. Al final la gráfica
 // une los planos con la canción y el resultado baja a trozos a este dispositivo.
-import { $, h, toast, store, gallery, makeThumb, toJpeg, fitImage, saveFiles, loadBitmap, plegar } from './core.js';
+import { $, h, toast, store, gallery, trozos, makeThumb, toJpeg, fitImage, saveFiles, loadBitmap, plegar } from './core.js';
 import { sizeFor } from './data.js';
 import { caps, short, runJob, rp, uploadRef, explain, loadCaps } from './runpod.js';
 import { llmGraph, parseJson, COMIC_STYLES } from './comic.js';
@@ -1419,7 +1419,7 @@ Use one to three characters. All characters are adults.`;
   }
 
   async function fetchFinal(fin, pid, meta) {
-    const blob = await getFile(fin.name, fin.size, pid);
+    const blob = await getFile(fin.name, fin.size, pid, { fin: { name: fin.name, size: fin.size, clips: fin.clips }, propio: !pid, meta: meta || null });
     const slug = (meta?.name || D.song?.name || D.idea || 'videoclip').toLowerCase().normalize('NFD').replace(/\.\w{2,4}$/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'videoclip';
     let t = { thumb: null, w: 0, h: 0 };
     if (fin.poster) { try { t = await makeThumb(b64Blob(fin.poster, 'image/jpeg'), 480); } catch { /* sin miniatura */ } }
@@ -1947,17 +1947,86 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     }
   }
 
-  async function getFile(name, size, pid) {
-    const parts = [];
-    for (let off = 0; off < size;) {
-      busy = `Bajando el vídeo: ${Math.round((off / size) * 100)} %`; paint();
-      const out = await runJob({ op: 'get', pid: pid || D.id, name, offset: off, length: CHUNK });
-      const part = b64Blob(out.data, 'video/mp4');
-      parts.push(part); off += part.size;
-      if (out.eof || !part.size) break;
-    }
-    return new Blob(parts, { type: 'video/mp4' });
+  // Descargas: cada trozo que llega se guarda en el dispositivo, así un vídeo largo no se pierde si se corta la conexión, se cierra la app o se bloquea el móvil: sigue por donde iba.
+  const barra = h('div.descarga', { hidden: true }, h('span'), h('progress', { max: 100, value: 0 }), h('button', { type: 'button', hidden: true }));
+  document.body.append(barra);
+  const pintaBarra = (texto, pct, boton, accion) => { barra.hidden = !texto; barra.children[0].textContent = texto || ''; barra.children[1].value = pct || 0; const b = barra.children[2]; b.hidden = !boton; b.textContent = boton || ''; b.onclick = accion || null; };
+  const mb = (n) => (n / 1048576).toFixed(n > 104857600 ? 0 : 1);
+  let bajando = false; let candado = null; let pausar = false;
+  // con la descarga en marcha la pantalla no se apaga sola (si el sistema lo permite)
+  const despierta = async () => { try { if (bajando && !candado && navigator.wakeLock && !document.hidden) { candado = await navigator.wakeLock.request('screen'); candado.addEventListener('release', () => { candado = null; }); } } catch { /* el sistema no deja: se sigue igual */ } };
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) despierta(); });
+  const visible = () => new Promise((ok) => { if (!document.hidden) { ok(); return; } const f = () => { if (!document.hidden) { document.removeEventListener('visibilitychange', f); ok(); } }; document.addEventListener('visibilitychange', f); });
+  const colaDesc = () => store.get('descargas', []);
+  const apunta = (d) => store.set('descargas', [...colaDesc().filter((x) => x.clave !== d.clave), d]);
+  const tacha = (clave) => store.set('descargas', colaDesc().filter((x) => x.clave !== clave));
+  async function borraTrozos(clave) {
+    const ks = [];
+    for (let n = 0; n < 5000; n += 1) { const b = await trozos.get(`${clave}|${n}`).catch(() => null); if (!b) break; ks.push(`${clave}|${n}`); }
+    if (ks.length) await trozos.del(ks).catch(() => {});
   }
+  async function getFile(name, size, pid, reanuda) {
+    const proyecto = pid || D.id;
+    let clave = `dl|${proyecto}|${name}|${size}`;
+    const k = (n) => `${clave}|${n}`;
+    let parts = []; let off = 0;
+    for (let n = 0; off < size; n += 1) { const b = await trozos.get(k(n)).catch(() => null); if (!b || !b.size) break; parts.push(b); off += b.size; }      // lo que ya estaba bajado de antes
+    const anota = () => { if (reanuda) apunta({ clave, ...reanuda, fin: { ...(reanuda.fin || {}), size }, pid: proyecto, name, size, at: Date.now() }); };
+    anota();
+    bajando = true; pausar = false; despierta();
+    const pctDe = () => Math.floor((off / size) * 100);
+    try {
+      let fallos = 0;
+      while (off < size) {
+        if (pausar) { const err = new Error('Descarga en pausa. Toca «Seguir» cuando quieras y continúa por donde iba.'); err.pausa = true; throw err; }
+        const pct = pctDe();
+        busy = `Bajando el vídeo: ${pct} % (${mb(off)} de ${mb(size)} MB)`; paint();
+        pintaBarra(`Bajando el vídeo · ${pct} % · ${mb(off)} de ${mb(size)} MB`, pct, reanuda ? 'Pausar' : '', () => { pausar = true; pintaBarra(`Pausando al acabar este trozo · ${pct} %`, pct); });
+        let out;
+        try { out = await runJob({ op: 'get', pid: proyecto, name, offset: off, length: CHUNK }); fallos = 0; } catch (e) {
+          if (/ya no está en el proyecto/.test(e.message || '')) { tacha(clave); await borraTrozos(clave); throw e; }
+          if (e && e.message === 'auth') throw e;
+          if (document.hidden) {      // pantalla bloqueada o app de fondo: el sistema la ha parado; no cuenta como fallo y sigue sola al volver
+            pintaBarra(`En pausa con la pantalla bloqueada · ${pct} %`, pct);
+            await visible(); despierta(); continue;
+          }
+          fallos += 1;
+          if (fallos >= 8) { const err = new Error(`La descarga se ha quedado en pausa al ${pct} % por la conexión. No se pierde nada: toca «Seguir» y continúa por donde iba.`); err.pausa = true; throw err; }
+          pintaBarra(`Sin conexión · reintento ${fallos} de 8 · ${pct} %`, pct);
+          await new Promise((r) => setTimeout(r, Math.min(20000, 2000 * fallos)));
+          continue;
+        }
+        if (out.size && out.size !== size) {      // el vídeo del servidor no es el que se empezó a bajar (se volvió a montar, o no se sabía su tamaño)
+          if (off > 0) { await borraTrozos(clave); tacha(clave); parts = []; off = 0; size = out.size; clave = `dl|${proyecto}|${name}|${size}`; anota(); continue; }
+          tacha(clave); size = out.size; clave = `dl|${proyecto}|${name}|${size}`; anota();
+        }
+        const part = b64Blob(out.data, 'video/mp4');
+        if (!part.size) break;
+        await trozos.put(k(parts.length), part).catch(() => {});
+        parts.push(part); off += part.size;
+        if (out.eof) break;
+      }
+      const blob = new Blob(parts, { type: 'video/mp4' });
+      trozos.del(parts.map((_, n) => k(n))).catch(() => {});
+      tacha(clave); pintaBarra('');
+      return blob;
+    } catch (e) {
+      if (e.pausa && reanuda) pintaBarra(`Descarga en pausa · ${pctDe()} % · ${mb(off)} de ${mb(size)} MB`, pctDe(), 'Seguir', () => seguirDescargas());
+      else pintaBarra('');
+      throw e;
+    } finally { bajando = false; try { candado?.release(); } catch { /* ya suelto */ } candado = null; }
+  }
+  /** Retoma las descargas que quedaron a medias (al tocar «Seguir» o al volver a abrir la app). */
+  async function seguirDescargas() {
+    if (bajando) return;
+    for (const d of colaDesc()) {
+      if (Date.now() - (d.at || 0) > 14 * 86400e3) { tacha(d.clave); borraTrozos(d.clave); continue; }      // muy viejas: el vídeo sigue en el servidor, se trae desde Mis proyectos
+      const mio = d.propio && d.pid === D.id;
+      try { await fetchFinal(d.fin, mio ? undefined : d.pid, mio ? undefined : (d.meta || { name: d.pid, prompt: 'Videoclip' })); } catch (e) { busy = ''; paint(); toast(e.message || explain(e), 8000); return; }
+    }
+    busy = ''; paint();
+  }
+  function avisaDescargas() { const d = colaDesc()[0]; if (d && !bajando) pintaBarra(`Descarga a medias: ${String(d.meta?.name || d.pid || 'vídeo').slice(0, 40)}${d.size ? ` · ${mb(d.size)} MB` : ''}`, 0, 'Seguir', () => seguirDescargas()); }
 
   // ------------------------------------------------------------------ editor: línea de tiempo con los planos ya hechos
   /** Reordenar, recortar, repetir o quitar planos y poner rótulos. No se genera nada: solo se vuelve a montar. */
@@ -2851,7 +2920,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     D.shots.forEach((s, i) => { if (s.state === 'running' && !running) s.state = 'new'; if (s.own && !owns.has(i)) delete s.own; });
     if (D.job) follow();
     if (P.job) podFollow();
-    refsDeGuardados(); pjCarga(); minisCarga();
+    refsDeGuardados(); pjCarga(); minisCarga(); avisaDescargas();
     const tab = (id, label, sub) => h('button', { class: mode === id ? 'on' : '', 'aria-pressed': mode === id ? 'true' : 'false', onclick: () => { mode = id; store.set('videoMode', id); show(); } }, h('b', label), h('small', sub));
     ctx.app.replaceChildren(
       h('header.bar', ctx.icoBtn('back', 'Volver', ctx.showCreate), h('h1', 'Vídeo')),
@@ -2931,5 +3000,6 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         save(); paint();
       } };
   }
+  setTimeout(avisaDescargas, 2500);      // al abrir la app, aunque se empiece por otra pantalla
   return { show, stored, servidor, servidorCache, traer, editar, personajes: pjSheet, pjNuevo, animar, retocar, editarImagen, deComic, ia, opciones };
 }

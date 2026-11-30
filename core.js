@@ -109,6 +109,13 @@ const req = (r) => new Promise((res, rej) => {
   r.onerror = () => rej(r.error);
 });
 
+/** Trozos de una descarga a medias: se guardan en el dispositivo según llegan, para seguir por donde iba si se corta. */
+export const trozos = {
+  async put(key, blob) { const db = await open(); const tx = db.transaction('blobs', 'readwrite'); tx.objectStore('blobs').put(blob, key); await done(tx); },
+  async get(key) { const db = await open(); return req(db.transaction('blobs').objectStore('blobs').get(key)); },
+  async del(keys) { const db = await open(); const tx = db.transaction('blobs', 'readwrite'); for (const k of keys) tx.objectStore('blobs').delete(k); await done(tx); },
+};
+
 export const gallery = {
   async put(item, blob) {
     const db = await open();
