@@ -539,6 +539,7 @@ export function initComic(ctx) {
     if (!body || ctx.view() !== 'comic') return;
     const y = body.scrollTop; const m = modelo();
     plegar(body, 'comic', ['Personajes', ...(D.script ? [D.script.title] : [])], {
+      Páginas: String(D.pages), 'Viñetas por página': D.panels === 'auto' ? 'Variado' : String(D.panels),
       Estilo: (COMIC_STYLES.find((x) => x.id === D.styleId) || COMIC_STYLES[0]).name, Contenido: D.adulto ? (D.sexo ? 'Adultos, temática sexual' : 'Adultos') : 'Para todos',
       'Personajes iguales en todas las viñetas': alta() ? 'Alta' : 'Normal', 'Modelo de imagen': alta() ? 'Qwen Edit' : m ? short(m.name) : '', Personajes: D.chars.length ? String(D.chars.length) : 'Los inventa el guionista' });
     body.scrollTop = y;
