@@ -235,12 +235,31 @@ def _safe(name):
     return os.path.basename(str(name).replace("\\", "/")) or "ref.jpg"
 
 
-def _to_jpeg(raw):
+def _to_jpeg(raw, q=95, esc=1.0):
     from PIL import Image
     im = Image.open(io.BytesIO(raw)).convert("RGB")
+    if esc < 1:
+        im = im.resize((max(1, round(im.width * esc)), max(1, round(im.height * esc))), Image.LANCZOS)
     out = io.BytesIO()
-    im.save(out, "JPEG", quality=95)
+    im.save(out, "JPEG", quality=q)
     return out.getvalue()
+
+
+TOPE_RESP = 7_000_000   # RunPod corta las respuestas de /run hacia los 10 MB (en base64 un tercio más)
+
+
+def _encaja(images):
+    """Que la respuesta quepa siempre: PNG→JPEG y, si una imagen enorme (ampliada ×4) aún no entra, menos calidad y luego menos tamaño."""
+    total = sum(len(r) for _, r in images)
+    pngs = [i for i, (n, _) in enumerate(images) if n.lower().endswith(".png")]
+    if total <= MAX_RAW or not pngs:
+        return images
+    resto = total - sum(len(images[i][1]) for i in pngs)
+    for q, esc in ((95, 1), (90, 1), (85, 1), (85, .8), (82, .64), (80, .5), (75, .35)):
+        conv = {i: _to_jpeg(images[i][1], q, esc) for i in pngs}
+        if resto + sum(len(r) for r in conv.values()) <= TOPE_RESP:
+            break
+    return [[os.path.splitext(n)[0] + ".jpg", conv[i]] if i in conv else [n, r] for i, (n, r) in enumerate(images)]
 
 
 def _ram_usada():
@@ -400,10 +419,8 @@ def run_prompt(inp):
                     images = [x for x in images if x is not vid and x[0] != vid[0]]
                     total -= len(vid[1])
         result = []
-        for name, raw in images:
+        for name, raw in _encaja(images):
             ext = os.path.splitext(name)[1].lower()
-            if total > MAX_RAW and ext == ".png":
-                raw, name, ext = _to_jpeg(raw), os.path.splitext(name)[0] + ".jpg", ".jpg"
             result.append({"filename": name, "mime": MIME.get(ext, "application/octet-stream"), "data": base64.b64encode(raw).decode("ascii")})
         for path in paths:
             try:
