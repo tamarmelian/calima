@@ -3,6 +3,7 @@
 // Todo se guarda solo en este dispositivo según se escribe.
 import { h, toast, store } from './core.js';
 import { parseJson } from './comic.js';
+import { gustosTexto } from './asistente.js';
 
 export const GENEROS = [
   ['accion', 'Acción', 'action: physical stakes, chases and fights, short tense scenes, clear geography, a ticking clock'],
@@ -69,7 +70,7 @@ export function initHistorias({ ctx, ask, llmOk, LOOKS, LOOK_EN, rodar, rodaje, 
       `Genre: ${g[2]}${g2 ? `. Mixed with ${g2[2]}` : ''}`, `Tone: ${H.tono}`,
       `Plot twists: exactly ${H.giros} in the whole story${H.giros ? ', each one planted earlier so it feels earned, never random' : ' (a straight story, no twists)'}`,
       H.inspira.trim() ? `Inspiration (take the spirit, rhythm and kind of story, never copy plots, names or scenes): ${H.inspira.trim()}` : '',
-      H.personajes.length ? `Characters already decided (keep them): ${H.personajes.map((p) => `${p.name} (${p.rol || 'role free'})`).join('; ')}` : ''].filter(Boolean).join('\n');
+      H.personajes.length ? `Characters already decided (keep them): ${H.personajes.map((p) => `${p.name} (${p.rol || 'role free'})`).join('; ')}` : '', gustosTexto()].filter(Boolean).join('\n');
   };
   async function trabaja(texto, fn) {
     if (busy) return toast('Espera a que termine lo que está escribiendo.');
@@ -265,5 +266,28 @@ Output only the script, no comments.`, 1500);
   }
   /** Crea una producción ya rellena (por ejemplo, a partir de un cómic) y la deja abierta. */
   const importa = (d) => { H = Object.assign(nueva(d.tipo), d, { n: Math.max(TIPOS[d.tipo].nMin, Math.min(TIPOS[d.tipo].nMax, d.partes.length)) }); guarda(); return H.id; };
-  return { paint, importa, abrir: (id) => { const x = todas()[id]; if (x) H = x; return x?.tipo; } };
+  /** Lo que el asistente ve y puede cambiar en la producción abierta. */
+  function ia() {
+    if (!H) return null;
+    const t = T();
+    const campos = { titulo: { valor: H.titulo }, idea: { valor: H.idea }, genero: { valor: H.genero, opciones: GENEROS.map((g) => g[0]) }, genero2: { valor: H.genero2, opciones: ['', ...GENEROS.map((g) => g[0])] },
+      tono: { valor: H.tono, opciones: TONOS }, giros: { valor: H.giros, tipo: 'number 0-5' }, inspira: { valor: H.inspira }, estilo: { valor: H.look, opciones: LOOKS }, duracion: { valor: H.dur, opciones: t.durs.map((d) => String(d[0])) } };
+    H.partes.slice(0, 8).forEach((p, i) => { campos[`parte${i + 1}`] = { valor: p.sinopsis, tipo: `synopsis of ${t.parte.toLowerCase()} ${i + 1}, in Spanish` }; campos[`giro${i + 1}`] = { valor: p.giro, tipo: 'its twist, in Spanish, or empty' }; });
+    return { nombre: `${t.nombre} «${H.titulo || 'sin título'}»`, resumen: [H.logline, H.mundo, ...H.partes.map((p, i) => `${t.parte} ${i + 1} "${p.titulo}": ${p.sinopsis}${p.giro ? ' Twist: ' + p.giro : ''}`)].filter(Boolean).join('\n') || 'Only the sheet is filled in.', campos,
+      aplica(k) {
+        if (busy) return toast('Espera a que termine lo que está escribiendo.');
+        if (k.titulo != null) H.titulo = String(k.titulo).slice(0, 60);
+        if (k.idea != null) H.idea = String(k.idea).slice(0, 1500);
+        if (k.genero != null && gen(k.genero)) H.genero = k.genero;
+        if (k.genero2 != null && (k.genero2 === '' || gen(k.genero2)) && k.genero2 !== H.genero) H.genero2 = k.genero2;
+        if (k.tono != null && TONOS.includes(k.tono)) H.tono = k.tono;
+        if (k.giros != null && Number.isFinite(+k.giros)) H.giros = Math.max(0, Math.min(5, Math.round(+k.giros)));
+        if (k.inspira != null) H.inspira = String(k.inspira).slice(0, 200);
+        if (k.estilo != null && LOOKS.includes(k.estilo)) H.look = k.estilo;
+        if (k.duracion != null && t.durs.some((d) => d[0] === +k.duracion)) H.dur = +k.duracion;
+        H.partes.forEach((p, i) => { if (k[`parte${i + 1}`] != null) p.sinopsis = String(k[`parte${i + 1}`]); if (k[`giro${i + 1}`] != null) p.giro = String(k[`giro${i + 1}`]); });
+        guarda(); repinta();
+      } };
+  }
+  return { paint, ia, importa, abrir: (id) => { const x = todas()[id]; if (x) H = x; return x?.tipo; } };
 }

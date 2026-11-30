@@ -1,6 +1,7 @@
 // Calima: modo cómic. Un modelo de texto del pod escribe el guion (páginas, viñetas, diálogos),
 // el modelo de imagen dibuja cada viñeta y la app monta las páginas con sus bocadillos.
 import { sizeFor, ratioOf, FAMILIES, composePrompt, checkLimits } from './data.js';
+import { gustosTexto } from './asistente.js';
 import { $, h, toast, store, gallery, loadBitmap, makeThumb, toJpeg, fitImage, saveFiles, plegar } from './core.js';
 import { caps, uploadRef, short, explain } from './runpod.js';
 
@@ -325,7 +326,7 @@ export function initComic(ctx) {
     if (!D.idea.trim()) return toast('Cuenta de qué va el cómic.');
     busy = 'Escribiendo la historia… Si la gráfica estaba apagada tarda de 2 a 5 minutos en arrancar y cargar el modelo de texto; luego cada página sale en medio minuto.'; paint();
     try {
-      const outline = await askJson(outlinePrompt({ idea: D.idea, pages: D.pages, chars: D.chars, mode: alta() ? 'nl' : mode(), adult: D.adulto, sexo: D.adulto && D.sexo }), 2400);
+      const outline = await askJson(outlinePrompt({ idea: D.idea, pages: D.pages, chars: D.chars, mode: alta() ? 'nl' : mode(), adult: D.adulto, sexo: D.adulto && D.sexo }) + (gustosTexto() ? '\n' + gustosTexto() : ''), 2400);
       if (!Array.isArray(outline.pages) || !outline.pages.length) throw new Error('El guion salió vacío. Prueba otra vez.');
       const uploads = new Set(D.chars.filter((c) => c.upload).map((c) => c.name.trim().toLowerCase()));
       const script = {
@@ -652,7 +653,26 @@ export function initComic(ctx) {
     if (!llmName() && caps.ready) toast('Falta el modelo de texto en el volumen para escribir guiones.', 5000);
   }
 
+  /** Lo que el asistente ve y puede cambiar en esta pantalla. */
+  function ia() {
+    const sc = D.script;
+    return { nombre: 'Cómic' + (sc ? ` «${sc.title}»` : ''),
+      resumen: sc ? `Script already written. Characters: ${sc.characters.map((x) => x.name).join(', ')}.\n${sc.pages.map((p, i) => `Page ${i + 1}: ${p.summary}`).join('\n')}` : 'No script yet.',
+      campos: { idea: { valor: D.idea }, paginas: { valor: D.pages, opciones: ['3', '5', '8', '10'] }, estilo: { valor: (COMIC_STYLES.find((x) => x.id === D.styleId) || COMIC_STYLES[0]).name, opciones: COMIC_STYLES.map((x) => x.name) },
+        adultos: { valor: D.adulto ? 'si' : 'no', opciones: ['si', 'no'] }, consistencia: { valor: D.consist, opciones: ['alta', 'normal'] } },
+      aplica(k) {
+        if (busy || run) return toast('Espera a que termine lo que hay en marcha.');
+        if (k.idea != null) D.idea = String(k.idea).slice(0, 1500);
+        if (k.paginas != null && [3, 5, 8, 10].includes(Number(k.paginas))) D.pages = Number(k.paginas);
+        if (k.estilo != null) { const st = COMIC_STYLES.find((x) => x.name.toLowerCase() === String(k.estilo).toLowerCase()); if (st) D.styleId = st.id; }
+        if (k.adultos != null) D.adulto = /^s/i.test(String(k.adultos));
+        if (k.consistencia != null && ['alta', 'normal'].includes(String(k.consistencia))) D.consist = String(k.consistencia);
+        save(); paint();
+      } };
+  }
+
   return {
+    ia,
     deVideo,
     show,
     onText(job, text) { const w = waiting.get(job.pid); if (w) { waiting.delete(job.pid); w.res(text); } },

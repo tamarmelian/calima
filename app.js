@@ -1,5 +1,6 @@
 // Calima: interfaz.
 import { initVisual, cargaMuestras } from './visual.js';
+import { initAsistente } from './asistente.js';
 import {
   VERSION, FAMILIES, FAMILY_ORDER, DEFAULT_STYLES, RATIOS, guessFamily, modelDefaults, ignoresNegative,
   sizeFor, sizeForImage, ratioOf, composePrompt, checkLimits, modelInfo,
@@ -941,3 +942,4 @@ boot();
 initVisual();
 function muestras() { cargaMuestras({ runJob, store, server: caps.server, version: VERSION }); }
 muestras();
+initAsistente({ sheet: (t, b) => sheet(t, b), pantalla: () => (view === 'video' ? video.ia() : view === 'comic' ? comic.ia() : null) });

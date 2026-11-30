@@ -310,3 +310,8 @@ details.sec[open] > summary small { visibility: hidden; }
 .hcab.h-short { background: linear-gradient(135deg, rgba(255, 43, 214, .22), rgba(0, 229, 255, .14) 60%, transparent); }
 
 .vi-sw.real { width: 34px; height: 34px; border-radius: 9px; margin: -3px 0 -3px -6px; background-repeat: no-repeat; }
+
+/* Asistente: botón siempre a mano */
+.asis { position: fixed; right: max(14px, calc(50vw - 280px + 14px)); bottom: calc(74px + env(safe-area-inset-bottom, 0px)); z-index: 30; width: 46px; height: 46px; border-radius: 50%; background: linear-gradient(135deg, var(--calima), #ff5d8f); color: #1a1210; font-size: 20px; font-weight: 700; display: grid; place-items: center; box-shadow: 0 6px 18px rgba(0, 0, 0, .45); }
+.asis:active { transform: scale(.94); }
+@media (min-width: 900px) { .asis { right: calc(50vw - 340px + 14px); } }

@@ -6,6 +6,7 @@ import { sizeFor } from './data.js';
 import { caps, short, runJob, rp, uploadRef, explain, loadCaps } from './runpod.js';
 import { llmGraph, parseJson, COMIC_STYLES } from './comic.js';
 import { initHistorias, TIPOS } from './historias.js';
+import { gustosTexto } from './asistente.js';
 
 const FPS = 16;
 const FRAMES = 81;                 // 5 s largos por plano
@@ -1373,7 +1374,7 @@ Use one to three characters. All characters are adults.`;
     if (t.stop) throw new Error(t.stop);
     return {
       op: 'director', motor_voz: labiosLtx() ? 'LTX-2.5 (canta)' : '', plano_ing: conLtx() && D.hojaRef !== false && lora(/ic-lora-ingredients/i) ? ltxIngGraph({ files: ltxFiles(), lora: lora(/ic-lora-ingredients/i), ratio: D.ratio }) : null, ckpt_estilo: { anime: pick(caps.ckpts, /noob/i) || pick(caps.ckpts, /illustrious/i) || undefined }, pid: D.id, ver: D.ver, audio: D.song ? audioName() : null, start: D.start, duration: duration(),
-      idea: D.idea, notes: D.director, kind: D.auto.kind ? '' : D.kind, look: D.auto.look ? '' : D.look, lyrics: D.lyrics, segs: D.segs || [],
+      idea: D.idea, notes: [D.director, gustosTexto()].filter(Boolean).join('\n'), kind: D.auto.kind ? '' : D.kind, look: D.auto.look ? '' : D.look, lyrics: D.lyrics, segs: D.segs || [],
       chars: D.chars.filter((c) => c.look.trim()).map((c) => ({ name: c.name, look: c.look, ...(c.ref && c.refUp ? { ref: c.ref } : {}) })), has_ref: D.chars.some((c) => c.upload),
       plano_ref: conLtx() ? aLtx(plantillaRef(false)) : plantillaRef(false), plano_voz_ref: D.song && D.lips !== 'no' ? plantillaRef(true) : null,
       plano_baile: D.song && D.dance !== 'no' ? plantillaBaile(false) : null, plano_baile_ref: D.song && D.dance !== 'no' ? plantillaBaile(true) : null, fade: D.fade ? 0.6 : 0,
@@ -1489,7 +1490,7 @@ User: ${texto.trim()}`;
     try {
       const prompt = `You are the creative director of Calima, a private video studio. Before shooting you interview the artist. Ask the 5 questions whose answers will most improve THIS video: who appears and what they look like, the place and mood, the story or hook, lip sync and dancing, camera style, where it will be published (which decides format and length). Skip what is already decided.
 
-Already known: ${JSON.stringify({ idea: D.idea, notes: D.director, kind: D.auto.kind ? 'undecided' : D.kind, look: D.auto.look ? 'undecided' : D.look, format: D.ratio, characters: D.chars.map((c) => c.look), song: D.song ? D.song.name : 'none', lyrics: (D.lyrics || '').slice(0, 600) })}
+Already known: ${JSON.stringify({ idea: D.idea, notes: [D.director, gustosTexto()].filter(Boolean).join('\n'), kind: D.auto.kind ? 'undecided' : D.kind, look: D.auto.look ? 'undecided' : D.look, format: D.ratio, characters: D.chars.map((c) => c.look), song: D.song ? D.song.name : 'none', lyrics: (D.lyrics || '').slice(0, 600) })}
 
 Write the questions in informal Spanish from the Canary Islands (ustedes, never vosotros), short and concrete, each with one example answer in brackets.
 Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
@@ -2642,5 +2643,24 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     show();
     if (D.shots.some((x) => x.state === 'done')) editor();
   }
-  return { show, stored, servidor, servidorCache, traer, editar, personajes: pjSheet, pjNuevo, animar, retocar, editarImagen, deComic };
+  /** Lo que el asistente ve y puede cambiar en la pantalla de vídeo abierta. */
+  function ia() {
+    if (TIPOS[mode]) return historias.ia();
+    if (mode !== 'clip') return null;
+    return { nombre: `Videoclip «${D.nombre || 'sin nombre'}»`,
+      resumen: D.shots.length ? D.shots.slice(0, 14).map((s, i) => `Shot ${i + 1}: ${String(s.image || '').slice(0, 140)}${s.say ? ` — says: ${s.say}` : ''}`).join('\n') : 'No shots yet.',
+      campos: { nombre: { valor: D.nombre || '' }, idea: { valor: D.idea }, notas: { valor: D.director || '', tipo: 'director notes: shots, camera, rhythm, what must happen; free text' }, estilo: { valor: D.look, opciones: LOOKS },
+        formato: { valor: D.ratio, opciones: ['16:9', '9:16', '1:1'] }, tipo: { valor: D.kind, opciones: KINDS.map((k) => k.id) } },
+      aplica(k) {
+        if (busy || running > 0 || piloting) return toast('Hay un rodaje en marcha: espera a que termine.');
+        if (k.nombre != null) D.nombre = String(k.nombre).slice(0, 60);
+        if (k.idea != null) D.idea = String(k.idea).slice(0, 1500);
+        if (k.notas != null) D.director = String(k.notas).slice(0, 3000);
+        if (k.estilo != null && LOOKS.includes(k.estilo)) { D.look = k.estilo; D.auto = { ...(D.auto || {}), look: false }; }
+        if (k.formato != null && ['16:9', '9:16', '1:1'].includes(k.formato)) D.ratio = k.formato;
+        if (k.tipo != null && KINDS.some((x) => x.id === k.tipo)) { D.kind = k.tipo; D.auto = { ...(D.auto || {}), kind: false }; }
+        save(); paint();
+      } };
+  }
+  return { show, stored, servidor, servidorCache, traer, editar, personajes: pjSheet, pjNuevo, animar, retocar, editarImagen, deComic, ia };
 }
