@@ -1406,7 +1406,7 @@ def _sin_estilo(texto):
 
 def _estiliza(wf, look, look_en, ckpts):
     """Ajusta la plantilla del plano al estilo: el vídeo de LTX recibe el estilo en su texto, los estilos dibujados no llevan «cartoon» de negativo y el anime usa su modelo de imagen."""
-    animado = bool(re.search(_ANIMADO, look or "", re.I))
+    animado = bool(re.search(_ANIMADO, look or "", re.I) or re.search(r"illustrat|anime|cartoon|painting|watercolou?r|hand[- ]drawn|2d animation|cel[- ]shad|comic book|sketch|ink wash|claymation|pixel art", look_en or "", re.I))
     nuevo = (ckpts or {}).get("anime") if re.search(r"anime|chibi|manga", look or "", re.I) else None
     viejo = None
     for node in wf.values():
@@ -1429,6 +1429,21 @@ def _estiliza(wf, look, look_en, ckpts):
                 if contra.split(",")[0] not in v and not (not animado and re.search(r"plastilina|fieltro|papel|low poly|3d", look or "", re.I)):
                     v = v + ", " + contra
             ins[k] = v
+    if animado and look_en:
+        # el estilo dibujado tiene que mandar sobre la foto de referencia y sobre la tendencia del vídeo a volverse real
+        lema = "Animated in this exact art style: %s. The drawn look stays identical in every frame and never turns photographic. " % look_en
+        for nid in ("l_pos", "w_pos", "a_pos", "s_pos"):
+            node = wf.get(nid) or {}
+            t = node.get("inputs", {}).get("text")
+            if isinstance(t, str) and t and "never turns photographic" not in t:
+                node["inputs"]["text"] = lema + t
+        for node in wf.values():
+            if node.get("class_type") == "TextEncodeQwenImageEditPlus":
+                t = node["inputs"].get("prompt")
+                if isinstance(t, str) and t.strip() and "Art style:" not in t:
+                    t = t.replace("Create a new picture of the same person shown in the reference image, with exactly the same face, hair, body and clothes.",
+                                  "Create a new illustrated picture of the same character shown in the reference image: keep their identity (face shape, hairstyle and hair color, body type, clothes and their colors) but draw them completely in the art style described here, never as a photo.")
+                    node["inputs"]["prompt"] = "Art style: %s. Everything in the picture is drawn in this style. %s" % (look_en, t)
         if viejo and node.get("class_type") == "KSampler" and ins.get("sampler_name") == "dpmpp_2m_sde":
             ins.update(sampler_name="euler_ancestral", scheduler="normal", cfg=5.5, steps=28)
 
@@ -1761,6 +1776,8 @@ def _supervisa(pid, est, inp, name, c):
     ref = _pfile(pid, prota["ref"]) if prota and prota.get("ref") and os.path.isfile(_pfile(pid, prota["ref"])) else None
     nom = re.sub(r"^(?:the|el|la)\s+", "", ((prota or {}).get("name") or "").strip(), flags=re.I)
     malos, tope = [], max(1, len(est["shots"]) // 4)
+    look_en = (inp.get("looks") or {}).get(c.get("look") or "", "")
+    estilo_q = ("\nWanted visual style: %s. style_ok is false if the frame is clearly not in that style (a photo when a drawing or animation was wanted, a drawing when a photo was wanted, or a different art style)." % look_en[:300]) if look_en else ""
     for i, s in enumerate(est["shots"]):
         clip = _pfile(pid, name(i))
         if s.get("state") != "done" or s.get("rev") or s.get("own") or not os.path.isfile(clip):
@@ -1775,18 +1792,23 @@ def _supervisa(pid, est, inp, name, c):
                         "Shot description: %s\nJudge the RIGHT half strictly. Answer with JSON only: "
                         '{"same_person":true or false,"matches":0-10,"defects":"none, or a short list: extra limbs, melted face, wrong hands, garbled text, two heads...","score":0-10}\n'
                         "score is the overall quality for a professional music video; below 5 means the shot must be redone." % s["image"][:400])
+            pregunta = pregunta.replace('"score":0-10}', '"style_ok":true or false,"score":0-10}') + estilo_q
         else:
             cmd = [_ffmpeg(), "-y", "-loglevel", "error", "-ss", "1.5", "-i", clip, "-frames:v", "1", "-vf", "scale=-2:512", "-q:v", "3", dst]
             pregunta = ("This is one frame of a video shot. Shot description: %s\nJudge it strictly. Answer with JSON only: "
                         '{"matches":0-10,"defects":"none, or a short list: extra limbs, melted face, wrong hands, garbled text, two heads...","score":0-10}\n'
                         "score is the overall quality for a professional music video; below 5 means the shot must be redone." % s["image"][:400])
+            pregunta = pregunta.replace('"score":0-10}', '"style_ok":true or false,"score":0-10}') + estilo_q
         try:
             if subprocess.run(cmd, capture_output=True, timeout=60).returncode != 0:
                 continue
             r = _llm_json(inp["llm"], pregunta, 200, tag)
             nota = float(r.get("score", 10))
-            s["rev"] = {"nota": round(nota, 1), "igual": r.get("same_person") if sale else None, "defectos": str(r.get("defects") or "")[:120]}
-            if (nota < 5 or (sale and r.get("same_person") is False)) and not s.get("retoma") and len(malos) < tope:
+            fuera = r.get("style_ok") is False
+            s["rev"] = {"nota": round(nota, 1), "igual": r.get("same_person") if sale else None, "estilo": None if r.get("style_ok") is None else bool(r.get("style_ok")), "defectos": (", ".join(map(str, r["defects"])) if isinstance(r.get("defects"), list) else str(r.get("defects") or ""))[:120]}
+            if fuera:
+                s["estilo_fuerte"] = True       # al repetirlo, el estilo va delante de todo en la descripción
+            if (nota < 5 or (sale and r.get("same_person") is False) or fuera) and not s.get("retoma") and len(malos) < (max(2, len(est["shots"]) // 2) if fuera else tope):
                 malos.append(i)
         except Exception:
             pass
@@ -2039,6 +2061,8 @@ def op_director(inp, avisa=lambda d: None):
             sitio = next((x["look"] for x in c.get("places") or [] if x["id"] == s.get("place")), "")
             base = ". ".join(t.strip().rstrip(".") for t in (base, "Setting: " + sitio if sitio else "", c.get("palette") or "") if t and t.strip())
             image = _con_aspecto(base, c["chars"]) + (", adult" if sexual else "")
+            if s.get("estilo_fuerte") and look_en:
+                image = "%s. %s" % (look_en.rstrip("."), image)
             solo_adultos = "child, loli, shota, underage, toddler, kid" if sexual else ""
             act = s.get("act") or "none"
             extra = {"sing": "the person sings the song to the camera with clear, accurate lip movements and an expressive face",
@@ -2121,7 +2145,7 @@ def op_director(inp, avisa=lambda d: None):
                                 if subprocess.run(cmd, capture_output=True, timeout=60).returncode == 0:
                                     tomas.append(junta)
                                     r = _llm_json(inp["llm"], ("This picture shows %d candidate first frames for the same film shot, side by side, numbered 1 to %d from left to right. "
-                                                               "Shot description: %s\nVisual style wanted: %s\nPick the candidate that best matches the description and the style, with correct anatomy, "
+                                                               "Shot description: %s\nVisual style wanted: %s\nPick the candidate that best matches the description and the style, never one that is not in the wanted visual style (a photo when a drawing is wanted, or the opposite), with correct anatomy, "
                                                                "natural faces and hands, and no defects. Answer with JSON only: {\"best\": number, \"why\": \"five words\"}")
                                                   % (len(tomas) - 1, len(tomas) - 1, s["image"][:400], (look_en or c["look"])[:200]), 80, junta)
                                     mejor = max(1, min(len(tomas) - 1, int(float(r.get("best") or 1)))) - 1
@@ -2881,7 +2905,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 43, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 44, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
