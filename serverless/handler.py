@@ -1613,12 +1613,14 @@ def _con_aspecto(text, chars):
             continue
         rx = re.compile(r"(?:\b(?:the|el|la)\s+)?\b" + re.escape(nombre) + r"\b(?:'s)?", re.I)
         hecho = [False]
+        ser = re.sub(r"[^a-z ]", "", str(c.get("ser") or "").lower()).strip()[:30]       # lo que es según su ficha: un gato no es «a person»
+        ser = "person" if not ser or re.search(r"human|person|man|woman", ser) else ser
 
         def cambia(m):
             if hecho[0]:
-                return "the same person" if not m.group(0).endswith("'s") else "their"
+                return ("the same " + ser) if not m.group(0).endswith("'s") else "their"
             hecho[0] = True
-            return "a person (" + c["look"].strip().rstrip(".") + ")" + ("'s" if m.group(0).endswith("'s") else "")
+            return ("a %s (" % ser) + c["look"].strip().rstrip(".") + ")" + ("'s" if m.group(0).endswith("'s") else "")
         text = rx.sub(cambia, text)
     return text
 
@@ -2782,7 +2784,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 40, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 41, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
