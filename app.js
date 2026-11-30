@@ -861,6 +861,8 @@ async function showSettings() {
       try { await loadCaps(true); muestras(); toast(`${models().usable.length} modelos disponibles`); again(); } catch (e) { toast(explain(e), 6000); }
     } }, h('span', 'Actualizar la lista de modelos', h('small', caps.ready ? `${models().usable.length} modelos` : 'Aún sin cargar'))) : null,
     h('p.note', 'La gráfica se enciende sola al generar y se suelta al terminar. Solo pagas los segundos que trabaja.'),
+    h('h3', 'Producción'),
+    h('button.row', { onclick: () => video.opciones(again) }, h('span', 'Opciones de producción', h('small', 'Perfil, formato, estilo, paleta, transiciones, color y calidad con los que empieza cada proyecto de vídeo')), h('em', 'Abrir')),
     h('h3', 'Dónde acaban las imágenes'),
     isIOS ? h('p.note', 'En iPhone, pulsa Guardar en cada imagen para mandarla a Fotos. Aquí en la galería se quedan siempre.')
       : row('Descargar al terminar', toggle(S.autosave, (v) => { S.autosave = v; persist(); }), 'Cada imagen baja sola a Descargas de este dispositivo'),

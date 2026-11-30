@@ -359,6 +359,47 @@ export function addLtx(g, src, { files, positive, w, hh, seed, prefix }) {
   return g;
 }
 
+/** Plano con referencias directas (LoRA Multi Subject Reference de LTX): las imágenes de los personajes entran en el propio modelo de vídeo, sin pasar por una imagen intermedia. Dos pasadas, y las referencias se vuelven a poner en la segunda para que la cara no se pierda al subir de tamaño. */
+export function ltxMsrGraph({ files, lora, ratio, seed = 1 }) {
+  const [w, hh] = ratio === '9:16' ? [576, 1024] : ratio === '1:1' ? [768, 768] : [1024, 576];
+  const N = 121; const F = 24;
+  const n = (c, i) => ({ class_type: c, inputs: i });
+  const guia = (pos, neg, lat) => n('ComfyUILTX25MSRMultiReferenceGuide', { positive: pos, negative: neg, vae: ['l_vv', 0], latent: lat, pic1: ['q_in1', 0], pic2: ['q_in2', 0], strength: 1, reference_frames: '33', use_tiled_encode: false, tile_size: 256, tile_overlap: 64, msr_parameters: ['m_lo', 1] });
+  return {
+    q_in1: n('LoadImage', { image: 'CALIMA_REF1' }), q_in2: n('LoadImage', { image: 'CALIMA_REF2' }),
+    l_te: n('CLIPLoader', { clip_name: files.te, type: 'ltxv', device: 'default' }),
+    l_pos: n('CLIPTextEncode', { clip: ['l_te', 0], text: 'CALIMA_REFDESC CALIMA_IMG. CALIMA_MOV' }),
+    l_neg: n('CLIPTextEncode', { clip: ['l_te', 0], text: 'pc game, console game, video game, cartoon, childish, ugly, ' + NEG }),
+    l_cond: n('LTXVConditioning', { positive: ['l_pos', 0], negative: ['l_neg', 0], frame_rate: F }),
+    l_un: n('UNETLoader', { unet_name: files.unet, weight_dtype: 'default' }),
+    m_lo: n('ComfyUILTX25MSRICLoRALoader', { model: ['l_un', 0], lora_name: lora, strength_model: 1 }),
+    l_vv: n('VAELoader', { vae_name: files.vv }), l_va: n('VAELoader', { vae_name: files.va }),
+    l_lat: n('EmptyLTXVLatentVideo', { width: w / 2, height: hh / 2, length: N, batch_size: 1 }),
+    m_g1: guia(['l_cond', 0], ['l_cond', 1], ['l_lat', 0]),
+    l_la: n('LTXVEmptyLatentAudio', { audio_vae: ['l_va', 0], frames_number: N, frame_rate: F, batch_size: 1 }),
+    l_c1: n('LTXVConcatAVLatent', { video_latent: ['m_g1', 2], audio_latent: ['l_la', 0] }),
+    l_n1: n('RandomNoise', { noise_seed: seed }), l_ks: n('KSamplerSelect', { sampler_name: 'euler_ancestral' }),
+    l_s1: n('ManualSigmas', { sigmas: '1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0' }),
+    l_g: n('LTXVDualCFGGuider', { model: ['m_lo', 0], positive: ['m_g1', 0], negative: ['m_g1', 1], video_cfg: 1, audio_cfg: 1 }),
+    l_k1: n('SamplerCustomAdvanced', { noise: ['l_n1', 0], guider: ['l_g', 0], sampler: ['l_ks', 0], sigmas: ['l_s1', 0], latent_image: ['l_c1', 0] }),
+    l_sp1: n('LTXVSeparateAVLatent', { av_latent: ['l_k1', 0] }),
+    m_x1: n('LTXVCropGuides', { positive: ['m_g1', 0], negative: ['m_g1', 1], latent: ['l_sp1', 0] }),
+    l_um: n('LatentUpscaleModelLoader', { model_name: 'ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors' }),
+    l_up: n('LTXVLatentUpsampler', { samples: ['m_x1', 2], upscale_model: ['l_um', 0], vae: ['l_vv', 0] }),
+    m_g2: guia(['m_x1', 0], ['m_x1', 1], ['l_up', 0]),
+    l_c2: n('LTXVConcatAVLatent', { video_latent: ['m_g2', 2], audio_latent: ['l_sp1', 1] }),
+    l_n2: n('RandomNoise', { noise_seed: 42 }), l_s2: n('ManualSigmas', { sigmas: '0.85, 0.7250, 0.4219, 0.0' }),
+    l_g2: n('LTXVDualCFGGuider', { model: ['m_lo', 0], positive: ['m_g2', 0], negative: ['m_g2', 1], video_cfg: 1, audio_cfg: 1 }),
+    l_k2: n('SamplerCustomAdvanced', { noise: ['l_n2', 0], guider: ['l_g2', 0], sampler: ['l_ks', 0], sigmas: ['l_s2', 0], latent_image: ['l_c2', 0] }),
+    l_sp2: n('LTXVSeparateAVLatent', { av_latent: ['l_k2', 0] }),
+    m_x2: n('LTXVCropGuides', { positive: ['m_g2', 0], negative: ['m_g2', 1], latent: ['l_sp2', 0] }),
+    l_dec: n('VAEDecodeTiled', { samples: ['m_x2', 2], vae: ['l_vv', 0], tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 16 }),
+    l_ad: n('LTXVAudioVAEDecode', { samples: ['l_sp2', 1], audio_vae: ['l_va', 0] }),
+    l_vid: n('CreateVideo', { images: ['l_dec', 0], audio: ['l_ad', 0], fps: F }),
+    l_save: n('SaveVideo', { video: ['l_vid', 0], filename_prefix: 'calima/CALIMA_TAG', format: 'mp4', codec: 'h264' }),
+  };
+}
+
 /** Primer y último fotograma: sobre un grafo de addLtx, obliga a que el clip termine en la imagen `fin`. LTX inventa el camino entre las dos. */
 export function ltxUltimo(g, fin) {
   const n = (c, i) => ({ class_type: c, inputs: i });
@@ -644,7 +685,53 @@ with exactly ${count} shots.`;
 for (const s of COMIC_STYLES) { if (!LOOKS.includes(s.name)) LOOKS.push(s.name); LOOK_EN[s.name] = s.tags.replace('{prompt}, ', ''); }
 
 export function initVideo(ctx) {
-  const blank = () => ({
+  // Opciones de producción: lo que eliges aquí vale para todo lo que se ruede a partir de ahora (videoclips, series, películas, shorts y lo que venga de un cómic).
+  const PERFILES = [['', 'A mi manera', null], ['borrador', 'Borrador rápido', { cont: false, cand: false, sup: false, q: 0, smooth: false }], ['equilibrado', 'Equilibrado', { cont: true, cand: false, sup: true, q: 720, smooth: false }], ['maxima', 'Máxima calidad', { cont: true, cand: true, sup: true, q: 1080, smooth: false }]];
+  const PERFIL_NOTA = { '': 'Tú decides cada opción.', borrador: 'Para probar ideas: sin repasos ni tomas extra. Lo más rápido y barato.', equilibrado: 'Planos encadenados y supervisor, en HD. El punto medio para el día a día.', maxima: 'Planos encadenados, dos tomas por plano, supervisor y Full HD. Tarda más del doble: para la versión final.' };
+  const CLAVES_PROD = ['perfil', 'ratio', 'look', 'paleta', 'luz', 'trans', 'transVel', 'color', 'fx', 'fx2', 'iguala', 'cont', 'cand', 'sup', 'rev', 'q', 'smooth', 'fade', 'sonidoLtx'];
+  const prod = () => store.get('produccion', {});
+  const notasFijas = () => String(prod().notas || '').trim();
+  const ponPerfil = (o, id) => { o.perfil = id || ''; const p = (PERFILES.find((x) => x[0] === id) || [])[2]; if (p) Object.assign(o, p); return o; };
+  const deProd = () => { const o = {}; const g = prod(); for (const k of CLAVES_PROD) if (g[k] !== undefined && g[k] !== null) o[k] = g[k]; if (o.look && !LOOKS.includes(o.look)) delete o.look; return o; };
+  function opciones(volver) {
+    ctx.sheet('Opciones de producción', (sh) => {
+      const G = prod();
+      const guarda = () => store.set('produccion', G);
+      const sel2 = (opts, value, set) => h('select', { 'aria-label': 'Elegir', onchange: (e) => { set(e.target.value); guarda(); sh.redraw(); } }, opts.map(([v, t]) => h('option', { value: v, selected: String(v) === String(value ?? '') }, t)));
+      const sino = (k, titulo, nota, defecto) => h('button.row', { onclick: () => { G[k] = !(G[k] ?? defecto); G.perfil = ''; guarda(); sh.redraw(); } }, h('span', titulo, h('small', nota)), h('em', (G[k] ?? defecto) ? 'Sí' : 'No'));
+      sh.body.replaceChildren(
+        h('p.note', 'Lo que pongas aquí es el punto de partida de cada proyecto nuevo: videoclips, series, películas, shorts y lo que pases de un cómic a vídeo. Dentro de cada proyecto se puede cambiar.'),
+        h('h3', 'Perfil'),
+        h('div.chips', { style: { margin: 0, padding: '0 0 4px', flexWrap: 'wrap' } }, PERFILES.map(([id, nombre]) => h('button', { class: (G.perfil || '') === id ? 'chip on' : 'chip', onclick: () => { ponPerfil(G, id); guarda(); sh.redraw(); } }, nombre))),
+        h('p.note', PERFIL_NOTA[G.perfil || '']),
+        h('h3', 'Imagen'),
+        h('div.row', h('span', 'Formato'), sel2([['', 'El de cada tipo de vídeo'], ['16:9', 'Horizontal 16:9'], ['9:16', 'Vertical 9:16'], ['1:1', 'Cuadrado 1:1']], G.ratio, (v) => { G.ratio = v || undefined; })),
+        h('div.row', h('span', 'Estilo', h('small', 'Si eliges uno, la IA ya no lo decide por ti.')), sel2([['', 'Que lo decida la IA'], ...LOOKS.map((l) => [l, l])], G.look, (v) => { G.look = v || undefined; })),
+        h('div.row', h('span', 'Paleta fija'), sel2(PALETAS.map((x) => [x[0], x[1]]), G.paleta, (v) => { G.paleta = v; })),
+        h('div.row', h('span', 'Luz fija'), sel2(LUCES.map((x) => [x[0], x[1]]), G.luz, (v) => { G.luz = v; })),
+        h('h3', 'Rodaje'),
+        sino('cont', 'Encadenar los planos', 'Cada plano del mismo sitio nace del último fotograma del anterior. Suma en torno a un minuto por plano.', false),
+        sino('cand', 'Dos tomas por plano', 'La IA saca dos imágenes y elige la buena antes de animar. Suma en torno a un minuto por plano.', false),
+        sino('sup', 'Supervisor de calidad', 'Al acabar, la IA repasa cada plano y repite los que fallan.', true),
+        sino('rev', 'Parar para revisar antes de montar', 'Te enseña una hoja con todos los planos y montas tú.', false),
+        h('h3', 'Montaje'),
+        h('div.row', h('span', 'Transición'), sel2(TRANS, G.trans ?? 'fundido', (v) => { G.trans = v; })),
+        h('div.row', h('span', 'Velocidad de la transición'), sel2(TRANS_VEL, G.transVel ?? 0.45, (v) => { G.transVel = Number(v); })),
+        h('div.row', h('span', 'Color de cine'), sel2(COLORES, G.color, (v) => { G.color = v; })),
+        h('div.row', h('span', 'Efecto'), sel2(FX, G.fx, (v) => { G.fx = v; })),
+        sino('iguala', 'Igualar el color entre planos', 'Acerca luz, tinte, saturación y contraste de un plano a otro.', true),
+        sino('fade', 'Abrir y cerrar con fundido', 'El vídeo entra desde negro y se va a negro.', true),
+        h('div.row', h('span', 'Calidad'), sel2(QUAL, G.q ?? 0, (v) => { G.q = Number(v); G.perfil = ''; })),
+        ltxFiles() ? h('div.row', h('span', 'Sonido propio de los planos'), sel2([['', 'Automático'], ['si', 'Mantenerlo'], ['no', 'Quitarlo']], G.sonidoLtx, (v) => { G.sonidoLtx = v || undefined; })) : null,
+        h('h3', 'Notas fijas para el director'),
+        h('textarea.inp', { placeholder: 'Lo que debe respetar en todos tus rodajes: «nada de texto en pantalla», «planos largos», «siempre acaba en un plano general»…', value: G.notas || '', maxLength: 600, onchange: (e) => { G.notas = e.target.value.trim(); guarda(); } }),
+        h('button.btn', { style: { background: 'var(--calima)' }, onclick: () => { if (busy || running > 0 || piloting) return toast('Hay un rodaje en marcha: espera a que termine.'); Object.assign(D, deProd()); if (G.look) D.auto = { ...(D.auto || {}), look: false }; save(); paint(); sh.close(); toast('Opciones puestas en el proyecto abierto.'); volver?.(); } }, 'Ponerlas también en el proyecto abierto'),
+        h('button.btn.ghost', { onclick: () => { if (!confirm('¿Volver a las opciones de fábrica?')) return; store.set('produccion', {}); sh.close(); opciones(volver); } }, 'Volver a las de fábrica'));
+    });
+  }
+
+  const blank = () => { const o = blank0(); const g = deProd(); Object.assign(o, g); if (g.look) o.auto = { ...o.auto, look: false }; return o; };
+  const blank0 = () => ({
     id: 'v' + Date.now().toString(36), ver: 0, segs: null, idea: '', lyrics: '', director: '', kind: 'historia', look: 'Cine', ratio: '16:9',
     span: 'full', custom: 60, start: 0, fade: true, auto: { kind: true, look: true }, job: null, song: null, chars: [], shots: [], final: null,
     lips: 'auto', dance: 'auto', asked: false, trans: 'fundido', fx: '', q: 0, smooth: false, places: [], props: [], palette: '', motor: 'ltx',
@@ -1507,7 +1594,7 @@ Use one to three characters. All characters are adults.`;
     if (t.stop) throw new Error(t.stop);
     return {
       op: 'director', motor_voz: labiosLtx() ? 'LTX-2.5 (canta)' : '', plano_ing: conLtx() && D.hojaRef !== false && lora(/ic-lora-ingredients/i) ? ltxIngGraph({ files: ltxFiles(), lora: lora(/ic-lora-ingredients/i), ratio: D.ratio }) : null, ckpt_estilo: { anime: pick(caps.ckpts, /noob/i) || pick(caps.ckpts, /illustrious/i) || undefined }, pid: D.id, ver: D.ver, audio: D.song ? audioName() : null, start: D.start, duration: duration(),
-      idea: D.idea, notes: [D.director, gustosTexto()].filter(Boolean).join('\n'), kind: D.auto.kind ? '' : D.kind, look: D.auto.look ? '' : D.look, lyrics: D.lyrics, segs: D.segs || [],
+      idea: D.idea, notes: [D.director, notasFijas(), gustosTexto()].filter(Boolean).join('\n'), kind: D.auto.kind ? '' : D.kind, look: D.auto.look ? '' : D.look, lyrics: D.lyrics, segs: D.segs || [],
       chars: D.chars.filter((c) => c.look.trim()).map((c) => ({ name: c.name, look: c.look, ...(c.ficha?.kind ? { ser: c.ficha.kind } : {}), ...(c.ref && c.refUp ? { ref: c.ref } : {}) })), has_ref: D.chars.some((c) => c.upload),
       plano_cont: D.cont && !esCanvas() ? (conLtx() ? aLtx(plantillaRef(false, true)) : plantillaRef(false, true)) : null, continuidad: !!D.cont, candidatos: D.cand ? 2 : 0,
       plano_ref: conLtx() ? aLtx(plantillaRef(false)) : plantillaRef(false), plano_voz_ref: D.song && D.lips !== 'no' ? plantillaRef(true) : null,
@@ -1628,7 +1715,7 @@ User: ${texto.trim()}`;
     try {
       const prompt = `You are the creative director of Calima, a private video studio. Before shooting you interview the artist. Ask the 5 questions whose answers will most improve THIS video: who appears and what they look like, the place and mood, the story or hook, lip sync and dancing, camera style, where it will be published (which decides format and length). Skip what is already decided.
 
-Already known: ${JSON.stringify({ idea: D.idea, notes: [D.director, gustosTexto()].filter(Boolean).join('\n'), kind: D.auto.kind ? 'undecided' : D.kind, look: D.auto.look ? 'undecided' : D.look, format: D.ratio, characters: D.chars.map((c) => c.look), song: D.song ? D.song.name : 'none', lyrics: (D.lyrics || '').slice(0, 600) })}
+Already known: ${JSON.stringify({ idea: D.idea, notes: [D.director, notasFijas(), gustosTexto()].filter(Boolean).join('\n'), kind: D.auto.kind ? 'undecided' : D.kind, look: D.auto.look ? 'undecided' : D.look, format: D.ratio, characters: D.chars.map((c) => c.look), song: D.song ? D.song.name : 'none', lyrics: (D.lyrics || '').slice(0, 600) })}
 
 Write the questions in informal Spanish from the Canary Islands (ustedes, never vosotros), short and concrete, each with one example answer in brackets.
 Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
@@ -2656,6 +2743,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         D.dance !== 'no' ? h('div.row', h('span', 'Estilo de baile'), sel(BAILES, D.dstyle || '街舞', (v) => { D.dstyle = v; })) : null,
         D.dance !== 'no' ? h('div.row', h('span', 'Intensidad del baile'), sel(FUERZA, D.damp || '高', (v) => { D.damp = v; })) : null] : null,
       h('h3', 'Montaje'),
+      h('div.row', h('span', 'Perfil de producción', h('small', PERFIL_NOTA[D.perfil || ''])), sel(PERFILES.map((x) => [x[0], x[1]]), D.perfil || '', (v) => { ponPerfil(D, v); })),
       h('div.row', h('span', 'Transición entre planos'), sel(TRANS, D.trans, (v) => { D.trans = v; })),
       D.trans ? h('div.row', h('span', 'Velocidad de la transición'), sel(TRANS_VEL, D.transVel || 0.45, (v) => { D.transVel = Number(v); })) : null,
       h('p.tit', 'Color de cine', h('small', 'El etalonaje: un mismo color para todo el vídeo, puesto al montar.')),
@@ -2667,8 +2755,8 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       }, (v) => ({ text: FX_ICO[v] || '🎬' })),
       h('button.row', { disabled: working, onclick: () => { D.iguala = D.iguala === false; save(); paint(); } }, h('span', 'Igualar el color entre planos', h('small', 'Al montar mide la luz, el tinte y la saturación de cada plano y los acerca entre sí, para que el vídeo no salte de color de un plano a otro.')), h('em', D.iguala !== false ? 'Sí' : 'No')),
       D.song ? h('button.row', { disabled: working, onclick: () => { D.beatOn = !D.beatOn; save(); paint(); } }, h('span', 'Cortes al compás', h('small', D.beat ? `${D.beat.bpm} BPM: cada plano dura ${D.beat.golpes} golpes (${D.beat.shot.toFixed(2)} s) y cambia justo en el golpe.` : 'Detecta el tempo de la canción y hace que cada cambio de plano caiga en un golpe. Los planos salen algo más cortos.')), h('em', D.beatOn ? 'Sí' : 'No')) : null,
-      qwenFiles() ? h('button.row', { disabled: working, onclick: () => { D.cont = !D.cont; save(); paint(); } }, h('span', 'Encadenar los planos', h('small', 'Cuando dos planos seguidos pasan en el mismo sitio, el segundo nace del último fotograma del primero: misma luz, mismo color y misma gente. Es lo que más cose el vídeo. Suma unos segundos por plano.')), h('em', D.cont ? 'Sí' : 'No')) : null,
-      h('button.row', { disabled: working, onclick: () => { D.cand = !D.cand; save(); paint(); } }, h('span', 'Dos tomas por plano', h('small', 'De cada plano se sacan dos imágenes y la IA, que también ve, elige la buena antes de animarla. Menos planos raros; suma alrededor de un minuto por plano.')), h('em', D.cand ? 'Sí' : 'No')),
+      qwenFiles() ? h('button.row', { disabled: working, onclick: () => { D.cont = !D.cont; save(); paint(); } }, h('span', 'Encadenar los planos', h('small', 'Cuando dos planos seguidos pasan en el mismo sitio, el segundo nace del último fotograma del primero: misma luz, mismo color y misma gente. Es lo que más cose el vídeo. Suma en torno a un minuto por plano.')), h('em', D.cont ? 'Sí' : 'No')) : null,
+      h('button.row', { disabled: working, onclick: () => { D.cand = !D.cand; save(); paint(); } }, h('span', 'Dos tomas por plano', h('small', 'De cada plano se sacan dos imágenes y la IA, que también ve, elige la buena antes de animarla. Menos planos raros. Suma en torno a un minuto por plano.')), h('em', D.cand ? 'Sí' : 'No')),
       h('button.row', { disabled: working, onclick: () => { D.sup = D.sup === false; save(); paint(); } }, h('span', 'Supervisor de calidad', h('small', 'Al acabar los planos, la IA mira un fotograma de cada uno junto a tu referencia: si no eres tú, no se parece a lo pedido o sale deforme, lo repite una vez. Añade unos minutos.')), h('em', D.sup !== false ? 'Sí' : 'No')),
       h('button.row', { disabled: working, onclick: () => { D.rev = !D.rev; save(); paint(); } }, h('span', 'Revisar los planos antes de montar', h('small', 'Se para con todos los planos hechos y te enseña una hoja con un fotograma de cada uno: repites los que fallen y montas tú.')), h('em', D.rev ? 'Sí' : 'No')),
       h('div.row', h('span', 'Letra en pantalla', h('small', 'Lyric video: cada frase aparece cuando se canta')), sel([['', 'No'], ['abajo', 'Abajo'], ['centro', 'En el centro'], ['arriba', 'Arriba']], D.lyr || '', (v) => { D.lyr = v; })),
@@ -2684,6 +2772,9 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       D.ia && D.iaEng === 'refine' ? h('p.note', 'Refine Details rehace el detalle fino con el propio LTX y deja el plano en Full HD a 24 fps. Es el más lento de los tres.') : null,
       D.ia ? null : h('div.row', h('span', 'Calidad', h('small', 'Escalado nítido al montar')), sel(QUAL, D.q, (v) => { D.q = Number(v); })),
       D.ia ? null : h('button.row', { disabled: working, onclick: () => { D.smooth = !D.smooth; save(); paint(); } }, h('span', 'Movimiento fluido (32 fps)', h('small', 'Calcula fotogramas intermedios. El montaje tarda bastante más.')), h('em', D.smooth ? 'Sí' : 'No')),
+      h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+        h('button.btn.ghost', { style: { flex: 1, margin: 0 }, disabled: working, onclick: () => { const g = prod(); for (const k of CLAVES_PROD) if (k !== 'look' || !D.auto.look) g[k] = D[k]; if (D.auto.look) delete g.look; store.set('produccion', g); toast('Guardado: los proyectos nuevos empiezan con estas opciones.', 5000); } }, 'Guardar como mis opciones'),
+        h('button.btn.ghost', { style: { flex: 1, margin: 0 }, disabled: working, onclick: () => opciones() }, 'Opciones de producción')),
       D.shots.length && done ? h('p.note', 'Para cambiar transición, efecto o calidad de un videoclip ya rodado no hace falta generar nada: toca «Montar otra vez» abajo.') : null,
       h('textarea.inp', { placeholder: 'Notas para el director (opcional): referencias de películas, sitios, qué no quieres ver…', value: D.director, oninput: (e) => { D.director = e.target.value; save(); } }),
       h('h3', 'Protagonistas'),
@@ -2840,5 +2931,5 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         save(); paint();
       } };
   }
-  return { show, stored, servidor, servidorCache, traer, editar, personajes: pjSheet, pjNuevo, animar, retocar, editarImagen, deComic, ia };
+  return { show, stored, servidor, servidorCache, traer, editar, personajes: pjSheet, pjNuevo, animar, retocar, editarImagen, deComic, ia, opciones };
 }
