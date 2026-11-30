@@ -1883,6 +1883,25 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     });
   }
 
+  // Probar montajes: el mismo vídeo montado de cuatro maneras, para elegir viendo. No genera nada: cada uno tarda segundos.
+  const VARIANTES = [['Cine', { trans: 'cine', color: 'teal', efecto: 'scope' }], ['Cine negro', { trans: 'negro', color: 'noir', efecto: 'grano' }], ['Videoclip', { trans: 'videoclip', color: 'vibrante', efecto: 'glitch+halo' }], ['Película antigua', { trans: 'gris', color: 'kodak', efecto: 'super8' }]];
+  async function variantes() {
+    const shots = D.shots.map((s, i) => (s.state === 'done' ? clipName(i, D.ver) : null)).filter(Boolean);
+    if (!shots.length) return toast('Todavía no hay ningún plano hecho.');
+    let hechas = 0;
+    try {
+      if (D.song) await ensureSong();
+      for (const [nombre, v] of VARIANTES) {
+        busy = `Montaje de prueba «${nombre}» (${hechas + 1} de ${VARIANTES.length})…`; paint();
+        const out = await runJob({ op: 'montar', pid: D.id, shots, audio: D.song ? audioName() : null, start: D.beat?.start ?? D.start, duration: Math.min(duration(), shots.length * tramo()), fade: D.fade ? 0.6 : 0, ...montaje(), ia: null, letra: D.segs || [], ...v, trans_dur: 0.45, out: `variante-${hechas + 1}.mp4` }, 30 * 60000);
+        await fetchFinal({ name: out.name || `variante-${hechas + 1}.mp4`, size: out.size, clips: out.clips, poster: out.poster }, D.id, { name: `${D.nombre || 'video'} ${nombre}`, prompt: `Montaje de prueba «${nombre}»: transición ${v.trans}, color ${v.color}, efecto ${v.efecto}` });
+        hechas += 1;
+      }
+      toast('Los cuatro montajes están en la galería. El que te guste se pone igual en Montaje y «Montar otra vez».', 9000);
+    } catch (e) { toast((hechas ? `Salieron ${hechas} de ${VARIANTES.length}. ` : '') + (e.message || explain(e)), 8000); }
+    busy = ''; paint();
+  }
+
   async function assemble(editado) {
     let shots = D.shots.map((s, i) => (s.state === 'done' ? clipName(i, D.ver) : null)).filter(Boolean);
     let durEd = 0; let titulos = [];
@@ -2668,6 +2687,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         running ? h('button.btn.ghost', { onclick: () => { stopAll = true; toast('Paro cuando acaben los planos en marcha.'); } }, 'Parar') : null,
         h('p.note', `Hechos ${done} de ${D.shots.length}. Cada plano tarda unos minutos de gráfica; deja la app abierta mientras genera.`),
         h('button.btn', { disabled: working || !done, onclick: () => assemble() }, D.final ? 'Montar otra vez' : 'Montar el videoclip'),
+        done > 1 ? h('button.btn.ghost', { disabled: working, onclick: variantes }, 'Probar 4 montajes distintos') : null,
         h('button.btn', { disabled: working || !done, onclick: editor }, 'Editor: reordenar, recortar y rótulos'),
         D.final ? h('p.note', `Montado con ${D.final.clips} planos. Está en la galería.`) : null,
         h('h3', 'Planos'),
