@@ -3001,6 +3001,13 @@ def op_muestras(inp):
                 faltan += 1
                 continue
             wf = json.loads(tpl.replace("CALIMA_IMG", json.dumps(str(it["prompt"]))[1:-1]).replace('"CALIMA_SEED"', str(int(inp.get("seed", 7)))))
+            if it.get("lora"):                      # el LoRA de ese estilo, encima del modelo (entre el último LoRA y quien lo usaba)
+                base = next((k for k, n in wf.items() if n.get("class_type") == "LoraLoaderModelOnly"), None) or next((k for k, n in wf.items() if n.get("class_type") == "UNETLoader"), None)
+                for n in wf.values():
+                    for k2, v in list(n.get("inputs", {}).items()):
+                        if isinstance(v, list) and len(v) == 2 and v[0] == base and v[1] == 0:
+                            n["inputs"][k2] = ["es", 0]
+                wf["es"] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": [base, 0], "lora_name": str(it["lora"]), "strength_model": float(it.get("fuerza") or 0.85)}}
             out = run_prompt({"workflow": wf, "timeout": 300})
             img = next((x for x in (out.get("images") or []) if str(x.get("mime", "")).startswith("image/")), None)
             if not img:
@@ -3116,7 +3123,7 @@ def _handler(job):
                 loras = lora_list()
             except Exception:
                 loras = {}
-            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 46, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
+            return {"info": info, "stats": rq("/system_stats"), "loras": loras, "v": 47, "voces": os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylibs", "demucs"))}
         if op == "prompt":
             if not isinstance(inp.get("workflow"), dict):
                 return {"error": "invalid", "detail": {"message": "Falta el workflow"}}
