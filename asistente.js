@@ -54,7 +54,11 @@ export function initAsistente({ sheet, pantalla }) {
       const salida = h('div');
       const estado = h('p.note');
       const pon = (t) => { estado.textContent = t; };
-      const aplica = (cambios) => { const q = pantalla(); if (!q || !cambios) return 0; const ok = {}; for (const [k, v] of Object.entries(cambios)) if (q.campos[k]) ok[k] = v; if (Object.keys(ok).length) q.aplica(ok); return Object.keys(ok).length; };
+      const llano = (t) => String(t ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+      // El modelo a veces escribe un valor parecido al permitido («Noir» por «Cine negro»): se busca el más cercano y, si no hay, ese cambio se descarta.
+      const encaja = (c, v) => { if (!c.opciones) return v; const ops = c.opciones.map(String); const x = llano(v); if (!x) return undefined;
+        return ops.find((o) => o === String(v)) ?? ops.find((o) => llano(o) === x) ?? ops.find((o) => llano(o).length > 2 && (llano(o).includes(x) || x.includes(llano(o)))); };
+      const aplica = (cambios) => { const q = pantalla(); if (!q || !cambios || typeof cambios !== 'object') return 0; const ok = {}; for (const [k, v] of Object.entries(cambios)) { if (!q.campos[k]) continue; const w = encaja(q.campos[k], v); if (w !== undefined && String(w) !== String(q.campos[k].valor)) ok[k] = w; } if (Object.keys(ok).length) q.aplica(ok); return Object.keys(ok).length; };
       const trabaja = async (texto, fn) => {
         if (ocupado) return; ocupado = true; pon(texto + ' (medio minuto; más si la gráfica arranca en frío)');
         try { await fn(); pon(''); } catch (e) { pon(e instanceof SyntaxError || /JSON/.test(e.message || '') ? 'El asistente contestó mal formado. Dale otra vez.' : (e.message || explain(e))); }
@@ -67,7 +71,7 @@ export function initAsistente({ sheet, pantalla }) {
           ...prop.map((x) => h('div.hparte', null, h('b', { style: { display: 'block', marginBottom: '4px' } }, String(x.titulo)), h('p.note', { style: { margin: '0 0 8px' } }, String(x.por_que || '')),
             x.cambios && Object.keys(x.cambios).length ? h('button.btn.ghost', { style: { margin: 0 }, onclick: (e) => { const n = aplica(x.cambios); e.currentTarget.disabled = true; e.currentTarget.textContent = n ? 'Aplicado' : 'No se pudo aplicar'; } }, 'Aplicar') : null)));
       };
-      const formato = 'Answer ONLY with JSON: {"respuesta":"what you did or think, two or three sentences","cambios":{"field key":"new value"},"gustos":["a standing preference the author stated, if any"],"propuestas":[{"titulo":"short","por_que":"one sentence","cambios":{"field key":"new value"}}]}\nUse only field keys from the list. Leave "cambios" empty when you only give advice. "gustos" only when the author states a lasting taste (\\"siempre\\", \\"nunca\\", \\"me gusta\\", \\"odio\\").';
+      const formato = 'Answer ONLY with JSON: {"respuesta":"what you did or think, two or three sentences","cambios":{"field key":"new value"},"gustos":["a standing preference the author stated, if any"],"propuestas":[{"titulo":"short","por_que":"one sentence","cambios":{"field key":"new value"}}]}\nUse only field keys from the list. When a field lists allowed values, copy one of them EXACTLY as written, never a synonym. In \"respuesta\" mention only changes you really put in \"cambios\". Leave "cambios" empty when you only give advice. "gustos" only when the author states a lasting taste (\\"siempre\\", \\"nunca\\", \\"me gusta\\", \\"odio\\").';
       const pedir = () => { const t = caja.value.trim(); const q = pantalla(); if (!q) return toast('Aquí no hay nada que cambiar.'); if (!t) return toast('Escribe qué quieres.');
         trabaja('Pensando…', async () => {
           const res = parseJson(await pregunta(`${base(q)}\nThe author asks: """${t}"""\nDo what he asks by changing the fields (in "cambios"), and add up to two extra "propuestas" only if they clearly improve the piece.\n${formato}`));

@@ -315,3 +315,15 @@ details.sec[open] > summary small { visibility: hidden; }
 .asis { position: fixed; right: max(14px, calc(50vw - 280px + 14px)); bottom: calc(74px + env(safe-area-inset-bottom, 0px)); z-index: 30; width: 46px; height: 46px; border-radius: 50%; background: linear-gradient(135deg, var(--calima), #ff5d8f); color: #1a1210; font-size: 20px; font-weight: 700; display: grid; place-items: center; box-shadow: 0 6px 18px rgba(0, 0, 0, .45); }
 .asis:active { transform: scale(.94); }
 @media (min-width: 900px) { .asis { right: calc(50vw - 340px + 14px); } }
+
+/* Tiras de muestras: color de cine, efectos y paletas se eligen viendo, no leyendo */
+.tit { margin: 14px 0 2px; font-size: 15px; font-weight: 600; display: flex; flex-direction: column; gap: 2px; }
+.tit small { font-size: 12.5px; font-weight: 400; color: var(--polvo); }
+.tira { display: flex; gap: 10px; overflow-x: auto; scrollbar-width: none; margin: 0 calc(var(--pad) * -1); padding: 8px var(--pad) 12px; scroll-snap-type: x proximity; -webkit-overflow-scrolling: touch; }
+.tira::-webkit-scrollbar { display: none; }
+.tira button { flex: none; width: 78px; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 0; background: none; scroll-snap-align: start; }
+.tira button i { width: 78px; height: 54px; border-radius: 12px; border: 2px solid var(--linea); display: grid; place-items: center; font-style: normal; font-size: 24px; background: var(--picon); transition: transform .12s ease, border-color .12s ease; }
+.tira button span { font-size: 11.5px; line-height: 1.2; color: var(--polvo); text-align: center; max-width: 78px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.tira button.on i { border-color: var(--calima); transform: scale(1.05); box-shadow: 0 0 0 3px color-mix(in srgb, var(--calima) 25%, transparent); }
+.tira button.on span { color: var(--calima); font-weight: 600; }
+.tira button:active i { transform: scale(.96); }

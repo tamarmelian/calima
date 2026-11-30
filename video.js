@@ -102,6 +102,19 @@ const transDe = (look) => (/anime|chibi|manga|c[oó]mic|pixel|low poly|papel|car
 const COLORES = [['', 'Sin tocar'], ['teal', 'Azul y naranja (superproducción)'], ['dorado', 'Dorado'], ['kodak', 'Película Kodak'], ['fuji', 'Película Fuji'], ['noir', 'Cine negro'], ['bleach', 'Lavado (bleach bypass)'], ['technicolor', 'Technicolor'], ['pastel', 'Pastel'], ['desvaido', 'Desvaído'], ['noche', 'Noche americana'], ['matrix', 'Verde digital'], ['sepia', 'Sepia'], ['calido', 'Cálido'], ['frio', 'Frío'], ['vibrante', 'Colores vivos'], ['bn', 'Blanco y negro']];
 /** Paleta fija: la misma frase de color y luz va en todos los planos, para que el estilo no baile. */
 const PALETAS = [['', 'Libre', ''], ['calida', 'Cálida dorada', 'consistent warm golden color palette, amber highlights, soft brown shadows'], ['fria', 'Fría azulada', 'consistent cold blue color palette, steel blue shadows, pale highlights'], ['teal', 'Azul y naranja', 'consistent teal and orange color palette, teal shadows, warm orange skin tones'], ['pastel', 'Pastel', 'consistent soft pastel color palette, low contrast, airy light'], ['neon', 'Neón', 'consistent magenta and cyan neon color palette, deep dark shadows'], ['tierra', 'Tierra apagada', 'consistent muted earth tone palette, desaturated ochre, olive and brown'], ['mono', 'Un solo color', 'consistent monochromatic color palette, a single dominant hue'], ['contraste', 'Alto contraste', 'consistent high contrast look, deep blacks, bright highlights, bold saturated primaries']];
+// Muestras para elegir de un vistazo: el color de cine se enseña sobre una escena en miniatura, los efectos con su icono y las paletas con sus colores.
+const ESCENA = 'radial-gradient(circle at 68% 30%, #ffe9a8 0 9%, transparent 10%), linear-gradient(180deg, #4f9be0 0 46%, #e9b48a 46% 62%, #2f7d46 62%)';
+const COLOR_CSS = { '': '', teal: 'contrast(1.12) saturate(1.15) hue-rotate(-10deg)', dorado: 'sepia(.4) saturate(1.35)', kodak: 'sepia(.2) saturate(1.15) contrast(1.05)', fuji: 'hue-rotate(10deg) saturate(1.05)', noir: 'grayscale(1) contrast(1.45)', bleach: 'saturate(.45) contrast(1.35)', technicolor: 'saturate(1.8) contrast(1.12)', pastel: 'saturate(.7) contrast(.88) brightness(1.1)', desvaido: 'saturate(.75) contrast(.8) brightness(1.06)', noche: 'hue-rotate(-18deg) brightness(.62) saturate(.7)', matrix: 'sepia(.5) hue-rotate(70deg) saturate(.9) contrast(1.1)', sepia: 'sepia(1)', calido: 'sepia(.28) saturate(1.15)', frio: 'hue-rotate(-14deg) saturate(.88)', vibrante: 'saturate(1.5) contrast(1.08)', bn: 'grayscale(1)' };
+const FX_ICO = { '': '🚫', cine: '🎞️', grano: '🌫️', vhs: '📼', retro: '📻', bn: '◐', vibrante: '🌈', calido: '🔥', frio: '❄️', sueno: '✨', halo: '💡', neon: '🔮', super8: '🎥', antiguo: '🎩', glitch: '⚡', estela: '💨', espejo: '🪞', scope: '▬', vineta: '⭕', nitido: '🔍' };
+const PALETA_CSS = { '': 'conic-gradient(#ff5d5d, #ffd166, #06d6a0, #4cc9f0, #b388ff, #ff5d5d)', calida: 'linear-gradient(135deg, #ffb703, #7f4f24)', fria: 'linear-gradient(135deg, #8ecae6, #023047)', teal: 'linear-gradient(135deg, #0f4c5c, #e36414)', pastel: 'linear-gradient(135deg, #ffc8dd, #bde0fe)', neon: 'linear-gradient(135deg, #ff2bd6, #00e5ff)', tierra: 'linear-gradient(135deg, #a68a64, #582f0e)', mono: 'linear-gradient(135deg, #03045e, #90e0ef)', contraste: 'linear-gradient(135deg, #000 0 40%, #ffd60a 40% 70%, #d00000 70%)' };
+/** Tira de muestras que se desliza con el dedo. Tocar una no repinta la pantalla: solo cambia la marca, así la tira no salta al principio. */
+function tira(opts, activas, toca, pinta) {
+  const caja = h('div.tira');
+  const marca = () => { const on = activas(); [...caja.children].forEach((b) => b.classList.toggle('on', on.includes(b.dataset.v))); };
+  caja.append(...opts.map(([v, t]) => { const p = pinta(v); return h('button', { type: 'button', 'data-v': v, title: t, onclick: () => { toca(v); marca(); } }, h('i', p.style ? { style: p.style } : null, p.text || ''), h('span', t)); }));
+  marca();
+  return caja;
+}
 const LUCES = [['', 'Libre', ''], ['suave', 'Suave', 'soft diffused lighting in every shot'], ['dura', 'Dura con sombras', 'hard directional lighting with strong shadows in every shot'], ['contraluz', 'Contraluz', 'backlit with rim light in every shot'], ['noche', 'Nocturna', 'night time, low-key lighting in every shot'], ['estudio', 'De estudio', 'clean studio lighting in every shot']];
 const FX = [['', 'Ninguno'], ['cine', 'Cine con bandas'], ['grano', 'Grano de película'], ['vhs', 'VHS'], ['retro', 'Retro'], ['bn', 'Blanco y negro'], ['vibrante', 'Colores vivos'], ['calido', 'Cálido'], ['frio', 'Frío'], ['sueno', 'Resplandor'], ['halo', 'Halo en las luces'], ['neon', 'Brillo neón'], ['super8', 'Super 8'], ['antiguo', 'Cine mudo'], ['glitch', 'Glitch'], ['estela', 'Estela de movimiento'], ['espejo', 'Espejo'], ['scope', 'Bandas panorámicas'], ['vineta', 'Viñeta'], ['nitido', 'Más nítido']];
 const FX2 = [['', 'Ninguno'], ...FX.slice(1)];
@@ -769,7 +782,9 @@ export function initVideo(ctx) {
     let ficha = null;
     try { ficha = parseJson(raw); } catch { /* texto libre */ }
     if (ficha && typeof ficha === 'object' && !Array.isArray(ficha)) {
-      for (const k of Object.keys(ficha)) ficha[k] = String(ficha[k] ?? '').trim().slice(0, 160);
+      // el modelo a veces devuelve listas u objetos («clothes»: [{item, color}]): se aplanan a una frase, con el color delante
+      const plano = (v) => (Array.isArray(v) ? v.map(plano).filter(Boolean).join(', ') : v && typeof v === 'object' ? [v.color, ...Object.entries(v).filter(([k]) => k !== 'color').map(([, x]) => plano(x))].filter(Boolean).join(' ') : String(v ?? '').trim());
+      for (const k of Object.keys(ficha)) ficha[k] = plano(ficha[k]).slice(0, 200);
       return { ficha, look: lookDeFicha(ficha) };
     }
     return { ficha: null, look: raw.replace(/\s+/g, ' ').trim().slice(0, 420) };
@@ -2548,7 +2563,8 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       h('button.row', { disabled: working, onclick: () => { D.auto.look = !D.auto.look; save(); paint(); } }, h('span', 'Que lo decida la IA'), h('em', D.auto.look ? 'Sí' : 'No')),
       !D.auto.look && /Anime|Chibi|Manga/.test(D.look) && m && !/noob|illustrious|anim|pony(?!.*realis)/i.test(m.name) ? h('p.note', 'Para los estilos de anime sale mucho mejor con NoobAI o Illustrious: cámbialo en la pantalla de Imagen.') : null,
       D.auto.look ? null : h('div.chips', { style: { margin: '0', padding: '0 0 6px' } }, LOOKS.map((l) => h('button', { class: l === D.look ? 'chip on' : 'chip', disabled: working, onclick: () => { D.look = l; save(); paint(); } }, l))),
-      h('div.row', h('span', 'Paleta fija', h('small', 'La misma frase de color en todos los planos: es lo que más ata el estilo.')), sel(PALETAS.map((x) => [x[0], x[1]]), D.paleta || '', (v) => { D.paleta = v; })),
+      h('p.tit', 'Paleta fija', h('small', 'La misma frase de color en todos los planos: es lo que más ata el estilo.')),
+      tira(PALETAS.map((x) => [x[0], x[1]]), () => [D.paleta || ''], (v) => { D.paleta = v; save(); }, (v) => ({ style: { background: PALETA_CSS[v] || '' } })),
       h('div.row', h('span', 'Luz fija', h('small', 'La misma luz en todos los planos.')), sel(LUCES.map((x) => [x[0], x[1]]), D.luz || '', (v) => { D.luz = v; })),
       ltxFiles() ? [h('h3', 'Motor de vídeo'),
         h('div.row', h('span', 'Planos que no cantan', h('small', D.motor === 'ltx' ? 'LTX-2.5: sale a 720p y con movimiento más rico. Los planos que cantan siguen con el modelo de labios.' : 'Wan 2.2: el de siempre, 480p.')), sel([['ltx', 'LTX-2.5 (recomendado)'], ['', 'Wan 2.2']], D.motor || '', (v) => { D.motor = v; })),
@@ -2578,9 +2594,13 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       h('h3', 'Montaje'),
       h('div.row', h('span', 'Transición entre planos'), sel(TRANS, D.trans, (v) => { D.trans = v; })),
       D.trans ? h('div.row', h('span', 'Velocidad de la transición'), sel(TRANS_VEL, D.transVel || 0.45, (v) => { D.transVel = Number(v); })) : null,
-      h('div.row', h('span', 'Color de cine', h('small', 'El etalonaje: un mismo color para todo el vídeo, puesto al montar.')), sel(COLORES, D.color || '', (v) => { D.color = v; })),
-      h('div.row', h('span', 'Efecto'), sel(FX, D.fx, (v) => { D.fx = v; })),
-      D.fx ? h('div.row', h('span', 'Segundo efecto', h('small', 'Se suma al primero.')), sel(FX2.filter((x) => x[0] !== D.fx), D.fx2 || '', (v) => { D.fx2 = v; })) : null,
+      h('p.tit', 'Color de cine', h('small', 'El etalonaje: un mismo color para todo el vídeo, puesto al montar.')),
+      tira(COLORES, () => [D.color || ''], (v) => { D.color = v; save(); }, (v) => ({ style: { background: ESCENA, filter: COLOR_CSS[v] || '' } })),
+      h('p.tit', 'Efectos', h('small', 'Toca uno o dos: se suman.')),
+      tira(FX, () => (D.fx ? [D.fx, D.fx2].filter(Boolean) : ['']), (v) => {
+        if (!v) { D.fx = ''; D.fx2 = ''; } else if (D.fx === v) { D.fx = D.fx2 || ''; D.fx2 = ''; } else if (D.fx2 === v) D.fx2 = ''; else if (!D.fx) D.fx = v; else D.fx2 = v;
+        save();
+      }, (v) => ({ text: FX_ICO[v] || '🎬' })),
       h('button.row', { disabled: working, onclick: () => { D.iguala = D.iguala === false; save(); paint(); } }, h('span', 'Igualar el color entre planos', h('small', 'Al montar mide la luz, el tinte y la saturación de cada plano y los acerca entre sí, para que el vídeo no salte de color de un plano a otro.')), h('em', D.iguala !== false ? 'Sí' : 'No')),
       D.song ? h('button.row', { disabled: working, onclick: () => { D.beatOn = !D.beatOn; save(); paint(); } }, h('span', 'Cortes al compás', h('small', D.beat ? `${D.beat.bpm} BPM: cada plano dura ${D.beat.golpes} golpes (${D.beat.shot.toFixed(2)} s) y cambia justo en el golpe.` : 'Detecta el tempo de la canción y hace que cada cambio de plano caiga en un golpe. Los planos salen algo más cortos.')), h('em', D.beatOn ? 'Sí' : 'No')) : null,
       h('button.row', { disabled: working, onclick: () => { D.sup = D.sup === false; save(); paint(); } }, h('span', 'Supervisor de calidad', h('small', 'Al acabar los planos, la IA mira un fotograma de cada uno junto a tu referencia: si no eres tú, no se parece a lo pedido o sale deforme, lo repite una vez. Añade unos minutos.')), h('em', D.sup !== false ? 'Sí' : 'No')),
