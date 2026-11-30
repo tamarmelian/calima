@@ -788,7 +788,7 @@ export function initVideo(ctx) {
     if (!llm) throw new Error('Falta el modelo de texto en el volumen (qwen3.5 en models/text_encoders).');
     const input = { op: 'prompt', workflow: llmGraph({ llm, prompt, image: image?.image, maxLength: max, seed: Math.floor(Math.random() * 2 ** 31) }) };
     if (image) input.images = [image.file];
-    const out = await runJob(input, 10 * 60000);
+    const out = await runJobRapido(input, 10 * 60000);      // una sola petición que espera la respuesta: sin la pausa fija entre preguntas
     return (out.text || []).join('\n');
   }
 
@@ -2031,24 +2031,116 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
 
   // ------------------------------------------------------------------ editor: línea de tiempo con los planos ya hechos
   /** Reordenar, recortar, repetir o quitar planos y poner rótulos. No se genera nada: solo se vuelve a montar. */
+  // ---- Montaje: utilidades que comparten el editor, el ojo de montador y el asistente
+  const baseEdit = () => D.shots.map((x, i) => (x.state === 'done' ? { i, ini: 0, dur: 0, on: true } : null)).filter(Boolean);
+  const aseguraEdit = () => { if (!D.edit?.items?.length || D.edit.ver !== D.ver) D.edit = { ver: D.ver, items: baseEdit(), titulos: [] }; return D.edit; };
+  const largoIt = (it) => Math.max(0.4, Math.min(tramo() - it.ini, it.dur || tramo()));
+  const numeros = (v) => (Array.isArray(v) ? v : typeof v === 'string' ? (v.match(/\d+/g) || []) : []).map(Number).filter((n) => n >= 1);
+  // deshacer y rehacer: vale para lo que toques tú y para lo que cambie la IA
+  const histo = { id: '', pasado: [], futuro: [], ultimo: '' };
+  const fotoEdit = () => JSON.stringify({ items: D.edit.items, titulos: D.edit.titulos || [] });
+  function anotaEdit() {
+    if (!D.edit) return;
+    const id = D.id + '|' + D.ver;
+    if (histo.id !== id) { histo.id = id; histo.pasado = []; histo.futuro = []; histo.ultimo = fotoEdit(); return; }
+    const f = fotoEdit(); if (f === histo.ultimo) return;
+    histo.pasado.push(histo.ultimo); if (histo.pasado.length > 60) histo.pasado.shift();
+    histo.futuro = []; histo.ultimo = f;
+  }
+  function deshaceEdit(atras) {
+    const de = atras ? histo.pasado : histo.futuro; const a = atras ? histo.futuro : histo.pasado;
+    if (!de.length || histo.id !== D.id + '|' + D.ver) return false;
+    a.push(histo.ultimo); histo.ultimo = de.pop(); Object.assign(D.edit, JSON.parse(histo.ultimo)); save(); return true;
+  }
+  /** Pone un orden nuevo (números de plano, empezando en 1) y recortes; los planos que no salen quedan fuera, no se borran. */
+  function aplicaCorte(E, orden, recortes) {
+    const hechos = new Set(D.shots.map((x, i) => (x.state === 'done' ? i : -1)).filter((i) => i >= 0));
+    const usados = new Set(); const nuevos = [];
+    for (const n of numeros(orden).slice(0, 80)) {
+      const i = Math.round(n) - 1; if (!hechos.has(i)) continue;
+      const prev = E.items.find((x) => x.i === i && !usados.has(x));
+      if (prev) usados.add(prev);
+      nuevos.push(prev ? { ...prev, on: true } : { i, ini: 0, dur: 0, on: true });
+    }
+    if (!nuevos.length) return false;
+    for (const x of E.items) if (!usados.has(x) && !nuevos.some((y) => y.i === x.i)) nuevos.push({ ...x, on: false });
+    for (const [n, r] of Object.entries(recortes && typeof recortes === 'object' ? recortes : {})) {
+      const it = nuevos.find((x) => x.i === Math.round(Number(n)) - 1 && x.on); if (!it || !r || typeof r !== 'object') continue;
+      const a = Number(r.desde); const d = Number(r.dura);
+      if (a >= 0 && a <= 3) it.ini = Math.round(a * 2) / 2;
+      if (d === 0 || (d >= 0.5 && d <= 5)) it.dur = Math.round(d * 2) / 2;
+    }
+    E.items = nuevos; return true;
+  }
+  /** Hoja con un fotograma de cada plano y su número encima: así la IA, que también ve, juzga el montaje. */
+  async function hojaPlanos(items) {
+    const lista = items.filter((it) => thumbs.get(it.i)).slice(0, 16);
+    if (!lista.length) return null;
+    const cols = 4; const w = 224; const hh = D.ratio === '9:16' ? 398 : D.ratio === '1:1' ? 224 : 126;
+    const c = document.createElement('canvas'); c.width = cols * w; c.height = Math.ceil(lista.length / cols) * hh;
+    const g = c.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, c.width, c.height);
+    for (let k = 0; k < lista.length; k += 1) {
+      try {
+        const im = await new Promise((ok, ko) => { const x = new Image(); x.onload = () => ok(x); x.onerror = ko; x.src = thumbs.get(lista[k].i); });
+        const e = Math.max(w / im.width, hh / im.height); const dw = im.width * e; const dh = im.height * e; const x0 = (k % cols) * w; const y0 = Math.floor(k / cols) * hh;
+        g.save(); g.beginPath(); g.rect(x0, y0, w, hh); g.clip(); g.drawImage(im, x0 + (w - dw) / 2, y0 + (hh - dh) / 2, dw, dh); g.restore();
+        g.fillStyle = 'rgba(0,0,0,.75)'; g.fillRect(x0 + 4, y0 + 4, 34, 26); g.fillStyle = '#fff'; g.font = 'bold 20px sans-serif'; g.fillText(String(lista[k].i + 1), x0 + 9, y0 + 24);
+      } catch { /* plano sin imagen */ }
+    }
+    return new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.85));
+  }
+  /** Ojo de montador: la IA mira el montaje entero y propone orden, cortes y recortes. Se aplica con un toque y se puede deshacer. */
+  function ojoMontador(repinta) {
+    if (!llmName()) return toast('Falta el modelo de texto en el volumen.');
+    const E = aseguraEdit(); const on = E.items.filter((x) => x.on);
+    if (on.length < 2) return toast('Hacen falta al menos dos planos.');
+    ctx.sheet('Ojo de montador', async (sh) => {
+      const estado = h('p.note', 'Mirando el montaje… (medio minuto; más si la gráfica arranca en frío)');
+      sh.body.append(estado);
+      try {
+        const total = on.reduce((a, x) => a + largoIt(x), 0);
+        const hoja = await hojaPlanos(on);
+        const up = hoja ? await uploadRef(hoja, `montaje-${Date.now().toString(36)}.jpg`) : null;
+        const tipo = (KINDS.find((k) => k.id === D.kind) || {}).name || D.kind;
+        const res = parseJson(await ask(`You are a senior film editor cutting a ${tipo} in ${D.look} style.${up ? ' The picture shows one frame of each shot with its number in the corner.' : ''} Current cut, in order:\n${on.map((x) => `${x.i + 1}: ${largoIt(x).toFixed(1)} s, ${String(D.shots[x.i]?.image || '').slice(0, 110)}`).join('\n')}\n${D.song ? `It is cut to a song: keep the total close to ${Math.round(total)} s.` : `Total now ${Math.round(total)} s.`}\nImprove it like a professional: open with the strongest image, keep the story or the energy clear, drop weak, repeated or broken shots, vary shot sizes, end on a strong image. Only use these shot numbers.\nAnswer with JSON only: {"orden":[shot numbers in the new order],"recortes":{"shot number":{"desde":0-3,"dura":0 for the whole shot or 1-5}},"por_que":"two or three sentences in Spanish explaining the changes"}`, 700, up));
+        const prueba = { items: E.items.map((x) => ({ ...x })), titulos: E.titulos };
+        if (!aplicaCorte(prueba, res.orden, res.recortes)) throw new Error('La IA no propuso un orden válido. Dale otra vez.');
+        const nuevoOn = prueba.items.filter((x) => x.on);
+        const fuera = E.items.filter((x) => x.on && !nuevoOn.some((y) => y.i === x.i)).map((x) => x.i + 1);
+        sh.body.replaceChildren(
+          h('p', { style: { lineHeight: 1.5, margin: '6px 0 10px' } }, String(res.por_que || 'Propuesta de montaje.')),
+          h('div.cinta', nuevoOn.map((it) => h('div', { style: { flex: `${largoIt(it)} 1 0`, backgroundImage: thumbs.get(it.i) ? `url(${thumbs.get(it.i)})` : '' } }, h('b', String(it.i + 1))))),
+          h('p.note', `Nuevo orden: ${nuevoOn.map((x) => x.i + 1).join(' · ')} (${fmtTime(nuevoOn.reduce((a, x) => a + largoIt(x), 0))}).${fuera.length ? ` Fuera: ${fuera.join(', ')}.` : ''} Se puede deshacer.`),
+          h('button.btn', { style: { background: 'var(--calima)' }, onclick: () => { anotaEdit(); aplicaCorte(E, res.orden, res.recortes); anotaEdit(); save(); sh.close(); repinta?.(); toast('Montaje aplicado. «Deshacer» lo devuelve como estaba.', 5000); } }, 'Aplicar'),
+          h('button.btn.ghost', { onclick: () => sh.close() }, 'Dejarlo como estaba'));
+      } catch (e) { estado.textContent = e.message || explain(e); }
+    });
+  }
+
   function editor() {
-    const base = () => D.shots.map((x, i) => (x.state === 'done' ? { i, ini: 0, dur: 0, on: true } : null)).filter(Boolean);
-    if (!D.edit?.items?.length || D.edit.ver !== D.ver) D.edit = { ver: D.ver, items: base(), titulos: [] };
+    const base = baseEdit;
+    aseguraEdit();
     const E = D.edit;
-    const largo = (it) => Math.max(0.4, Math.min(tramo() - it.ini, it.dur || tramo()));
+    const largo = largoIt;
+    anotaEdit();
     ctx.sheet('Editor', (sh) => {
       const pinta = () => {
-        save();
+        save(); anotaEdit();
         let t = 0;
         const total = E.items.filter((x) => x.on).reduce((a, x) => a + largo(x), 0);
         const mueve = (k, d) => { const j = k + d; if (j < 0 || j >= E.items.length) return; [E.items[k], E.items[j]] = [E.items[j], E.items[k]]; pinta(); };
         sh.body.replaceChildren(
+          h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
+            h('button.btn.ghost', { style: { flex: 1, margin: 0 }, disabled: !histo.pasado.length, onclick: () => { if (deshaceEdit(true)) pinta(); } }, '↶ Deshacer'),
+            h('button.btn.ghost', { style: { flex: 1, margin: 0 }, disabled: !histo.futuro.length, onclick: () => { if (deshaceEdit(false)) pinta(); } }, '↷ Rehacer'),
+            h('button.btn', { style: { flex: '1 1 100%', margin: 0, background: 'var(--calima)' }, onclick: () => ojoMontador(pinta) }, '✦ Que la IA revise el montaje')),
+          h('div.cinta', E.items.filter((x) => x.on).map((it) => h('div', { style: { flex: `${largo(it)} 1 0`, backgroundImage: thumbs.get(it.i) ? `url(${thumbs.get(it.i)})` : '' } }, h('b', String(it.i + 1))))),
           h('p.note', `Línea de tiempo: ${fmtTime(total)} con ${E.items.filter((x) => x.on).length} planos. Aquí no se gasta gráfica en generar: mueves, recortas y montas. Ojo: un plano que canta, si lo cambias de sitio, deja de ir con la voz.`),
           E.items.map((it, k) => {
             const sx = D.shots[it.i] || {};
             const ini = t; if (it.on) t += largo(it);
             return h('div', { style: { borderTop: '1px solid var(--linea)', padding: '8px 0', opacity: it.on ? 1 : 0.45 } },
-              h('div.row', h('span', `${it.on ? fmtTime(ini) : 'fuera'} · plano ${it.i + 1}${sx.act === 'sing' ? ' · canta' : ''}`, h('small', (sx.image || '').slice(0, 80))),
+              h('div.row', thumbs.get(it.i) ? h('img', { src: thumbs.get(it.i), alt: '', style: { width: '64px', height: '40px', objectFit: 'cover', borderRadius: '6px', flex: 'none', marginRight: '8px' } }) : null, h('span', `${it.on ? fmtTime(ini) : 'fuera'} · plano ${it.i + 1}${sx.act === 'sing' ? ' · canta' : ''}`, h('small', (sx.image || '').slice(0, 80))),
                 h('div', { style: { display: 'flex', gap: '6px' } },
                   h('button.link', { 'aria-label': 'Subir', onclick: () => mueve(k, -1) }, '▲'), h('button.link', { 'aria-label': 'Bajar', onclick: () => mueve(k, 1) }, '▼'))),
               h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' } },
@@ -2977,6 +3069,12 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     if (D.shots.some((x) => x.state === 'done')) editor();
   }
   /** Lo que el asistente ve y puede cambiar en la pantalla de vídeo abierta. */
+  const camposMontaje = () => {
+    const E = D.edit?.items?.length && D.edit.ver === D.ver ? D.edit : { items: baseEdit(), titulos: [] }; const on = E.items.filter((x) => x.on);
+    return { montaje_orden: { valor: on.map((x) => x.i + 1), tipo: 'JSON array of shot numbers (1-based) in the order they play in the final cut; leave a number out to remove that shot; a number may repeat' },
+      montaje_recortes: { valor: Object.fromEntries(on.filter((x) => x.ini || x.dur).map((x) => [x.i + 1, { desde: x.ini, dura: x.dur }])), tipo: 'JSON object: shot number -> {"desde": start second 0-3, "dura": 1-5 seconds, or 0 for the whole shot}' },
+      rotulos: { valor: (E.titulos || []).map((x) => ({ texto: x.t, desde: x.a, hasta: x.b, pos: x.pos || 'abajo' })), tipo: 'JSON array of on-screen titles {"texto": Spanish text, "desde": second, "hasta": second, "pos": "abajo|centro|arriba"}' } };
+  };
   function ia() {
     if (TIPOS[mode]) return historias.ia();
     if (mode !== 'clip') return null;
@@ -2985,7 +3083,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       campos: { nombre: { valor: D.nombre || '' }, idea: { valor: D.idea }, notas: { valor: D.director || '', tipo: 'director notes: shots, camera, rhythm, what must happen; free text' }, estilo: { valor: D.look, opciones: LOOKS },
         formato: { valor: D.ratio, opciones: ['16:9', '9:16', '1:1'] }, tipo: { valor: D.kind, opciones: KINDS.map((k) => k.id) },
         duracion: { valor: D.span === 'custom' ? D.custom : D.span, tipo: 'length in seconds, a number from 10 to 180' }, personajes: { valor: D.chars.map((c) => ({ name: c.name, look: c.look })), tipo: 'JSON array of {"name":"short name","look":"ENGLISH: adult, gender, age, hair, face, build, clothes with colors"}; only add new ones' },
-        transicion: { valor: D.trans || 'corte', opciones: TRANS.map((x) => x[0] || 'corte') }, color: { valor: D.color || 'ninguno', opciones: COLORES.map((x) => x[0] || 'ninguno') }, efecto: { valor: D.fx || 'ninguno', opciones: FX.map((x) => x[0] || 'ninguno') }, paleta: { valor: D.paleta || 'libre', opciones: PALETAS.map((x) => x[0] || 'libre') } },
+        transicion: { valor: D.trans || 'corte', opciones: TRANS.map((x) => x[0] || 'corte') }, color: { valor: D.color || 'ninguno', opciones: COLORES.map((x) => x[0] || 'ninguno') }, efecto: { valor: D.fx || 'ninguno', opciones: FX.map((x) => x[0] || 'ninguno') }, paleta: { valor: D.paleta || 'libre', opciones: PALETAS.map((x) => x[0] || 'libre') }, ...(D.shots.some((x) => x.state === 'done') ? camposMontaje() : {}) },
       aplica(k) {
         if (busy || running > 0 || piloting) return toast('Hay un rodaje en marcha: espera a que termine.');
         if (k.nombre != null) D.nombre = String(k.nombre).slice(0, 60);
@@ -2998,6 +3096,12 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         const pon = (lista, v, vacio, campo) => { const x = v === vacio ? '' : v; if (v != null && lista.some((y) => y[0] === x)) D[campo] = x; };
         pon(TRANS, k.transicion, 'corte', 'trans'); pon(COLORES, k.color, 'ninguno', 'color'); pon(FX, k.efecto, 'ninguno', 'fx'); pon(PALETAS, k.paleta, 'libre', 'paleta');
         if (k.tipo != null && KINDS.some((x) => x.id === k.tipo)) { D.kind = k.tipo; D.auto = { ...(D.auto || {}), kind: false }; }
+        if (k.montaje_orden != null || k.montaje_recortes != null || Array.isArray(k.rotulos)) {      // el montaje: orden, recortes y rótulos, con deshacer
+          const E = aseguraEdit(); anotaEdit();
+          aplicaCorte(E, numeros(k.montaje_orden).length ? k.montaje_orden : E.items.filter((x) => x.on).map((x) => x.i + 1), k.montaje_recortes);
+          if (Array.isArray(k.rotulos)) E.titulos = k.rotulos.slice(0, 20).map((x) => ({ t: String(x?.texto || '').slice(0, 120), a: Math.max(0, Number(x?.desde) || 0), b: Math.max(0.5, Number(x?.hasta) || 3), pos: ['abajo', 'centro', 'arriba'].includes(x?.pos) ? x.pos : 'abajo' })).filter((x) => x.t);
+          anotaEdit(); toast('Montaje cambiado. En el Editor lo ves, lo deshaces o lo montas.', 6000);
+        }
         save(); paint();
       } };
   }

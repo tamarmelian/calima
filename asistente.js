@@ -2,7 +2,7 @@
 // y propone arreglos, recuerda tus gustos de un proyecto a otro y guarda un apartado de inspiración por géneros.
 // Piensa con el modelo de texto de tu gráfica; no sale nada a ningún otro sitio.
 import { h, toast, store } from './core.js';
-import { caps, runJob, explain } from './runpod.js';
+import { caps, runJobRapido, explain } from './runpod.js';
 import { llmGraph, parseJson } from './comic.js';
 import { vigiaTexto, vigiaResumen } from './vigia.js';
 
@@ -41,7 +41,7 @@ export function initAsistente({ sheet, pantalla }) {
   async function pregunta(prompt, max = 1400) {
     const m = llm();
     if (!m) throw new Error('Falta el modelo de texto en el volumen, o la lista de modelos está sin actualizar (Ajustes).');
-    const out = await runJob({ op: 'prompt', workflow: llmGraph({ llm: m, prompt, maxLength: max, seed: Math.floor(Math.random() * 2 ** 31) }) }, 10 * 60000);
+    const out = await runJobRapido({ op: 'prompt', workflow: llmGraph({ llm: m, prompt, maxLength: max, seed: Math.floor(Math.random() * 2 ** 31) }) }, 10 * 60000);
     return (out.text || []).join('\n');
   }
   const describe = (p) => `Screen: ${p.nombre}.\nWhat is there now:\n${p.resumen || '(empty)'}\nFields you can change (key: current value — allowed values):\n${Object.entries(p.campos).map(([k, c]) => `- ${k}: ${JSON.stringify(c.valor)} — ${c.opciones ? 'one of: ' + c.opciones.join(', ') : c.tipo || 'free text in Spanish'}`).join('\n')}`;
@@ -59,7 +59,7 @@ export function initAsistente({ sheet, pantalla }) {
       // El modelo a veces escribe un valor parecido al permitido («Noir» por «Cine negro»): se busca el más cercano y, si no hay, ese cambio se descarta.
       const encaja = (c, v) => { if (!c.opciones) return v; const ops = c.opciones.map(String); const x = llano(v); if (!x) return undefined;
         return ops.find((o) => o === String(v)) ?? ops.find((o) => llano(o) === x) ?? ops.find((o) => llano(o).length > 2 && (llano(o).includes(x) || x.includes(llano(o)))); };
-      const aplica = (cambios) => { const q = pantalla(); if (!q || !cambios || typeof cambios !== 'object') return 0; const ok = {}; for (const [k, v] of Object.entries(cambios)) { if (!q.campos[k]) continue; const w = encaja(q.campos[k], v); if (w !== undefined && String(w) !== String(q.campos[k].valor)) ok[k] = w; } if (Object.keys(ok).length) q.aplica(ok); return Object.keys(ok).length; };
+      const aplica = (cambios) => { const q = pantalla(); if (!q || !cambios || typeof cambios !== 'object') return 0; const ok = {}; for (const [k, v] of Object.entries(cambios)) { if (!q.campos[k]) continue; const w = encaja(q.campos[k], v); if (w !== undefined && JSON.stringify(w) !== JSON.stringify(q.campos[k].valor)) ok[k] = w; } if (Object.keys(ok).length) q.aplica(ok); return Object.keys(ok).length; };
       const trabaja = async (texto, fn) => {
         if (ocupado) return; ocupado = true; pon(texto + ' (medio minuto; más si la gráfica arranca en frío)');
         try { await fn(); pon(''); } catch (e) { pon(e instanceof SyntaxError || /JSON/.test(e.message || '') ? 'El asistente contestó mal formado. Dale otra vez.' : (e.message || explain(e))); }

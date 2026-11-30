@@ -351,3 +351,8 @@ details.sec[open] > summary small { visibility: hidden; }
 .descarga progress::-moz-progress-bar { background: var(--calima); }
 .descarga button { grid-column: 2; grid-row: 1 / span 2; padding: 8px 14px; border-radius: 99px; background: var(--calima); color: var(--picon); font-weight: 600; }
 .descarga button[hidden] { display: none; }
+
+/* Línea de tiempo del montaje: cada plano ocupa lo que dura */
+.cinta { display: flex; gap: 2px; height: 46px; border-radius: 10px; overflow: hidden; margin: 10px 0 4px; background: var(--ceniza); }
+.cinta div { position: relative; min-width: 8px; background: var(--ceniza-2) center / cover no-repeat; }
+.cinta b { position: absolute; left: 3px; top: 2px; font-size: 10px; line-height: 14px; padding: 0 4px; border-radius: 4px; background: rgba(0, 0, 0, .65); color: #fff; }
