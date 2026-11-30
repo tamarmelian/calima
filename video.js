@@ -1387,7 +1387,8 @@ Use one to three characters. All characters are adults.`;
       top = id;
     };
     const lr = pick(caps.loras, /Qwen-Image-2512-Lightning-4steps/i);
-    if (lr) { encima('p_lt', lr, 1); for (const n of Object.values(g)) if (n.class_type === 'KSampler') { n.inputs.steps = 4; n.inputs.cfg = 1; } }
+    const ya = Object.values(g).some((n) => /Lightning/i.test(n.inputs?.lora_name || ''));      // la imagen ya viene acelerada desde Crear
+    if (lr && !ya) { encima('p_lt', lr, 1); for (const n of Object.values(g)) if (n.class_type === 'KSampler') { n.inputs.steps = 4; n.inputs.cfg = 1; } }
     const lista = /edit/i.test(m.name || '') ? [] : D.mezcla?.length ? D.mezcla.filter((x) => caps.loras.includes(x.file)) : loraEstilo(D.auto?.look ? '' : D.look);
     lista.forEach((es, k) => encima(k ? 'p_es' + k : 'p_es', es.file, es.f));      // varios a la vez si es una mezcla
     const trig = [...new Set(lista.map((x) => x.trig).filter(Boolean))].join(', ');
@@ -2163,7 +2164,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
   // ---- Montaje: utilidades que comparten el editor, el ojo de montador y el asistente
   const baseEdit = () => D.shots.map((x, i) => (x.state === 'done' ? { i, ini: 0, dur: 0, on: true } : null)).filter(Boolean);
   const aseguraEdit = () => { if (!D.edit?.items?.length || D.edit.ver !== D.ver) D.edit = { ver: D.ver, items: baseEdit(), titulos: [] }; return D.edit; };
-  const largoIt = (it) => Math.max(0.4, Math.min(tramo() - it.ini, it.dur || tramo()));
+  const largoIt = (it) => { const disp = (tramo() - it.ini) / (it.vel || 1); return Math.max(0.4, Math.min(disp, it.dur || disp)); };      // con su velocidad: lento dura más, rápido menos
   const numeros = (v) => (Array.isArray(v) ? v : typeof v === 'string' ? (v.match(/\d+/g) || []) : []).map(Number).filter((n) => n >= 1);
   // deshacer y rehacer: vale para lo que toques tú y para lo que cambie la IA
   const histo = { id: '', pasado: [], futuro: [], ultimo: '' };
@@ -2275,6 +2276,9 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
               h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' } },
                 h('select', { 'aria-label': 'Empieza en', onchange: (e) => { it.ini = Number(e.target.value); pinta(); } }, [0, 0.5, 1, 1.5, 2, 3].map((v) => h('option', { value: v, selected: v === it.ini }, v ? `desde ${v} s` : 'desde el principio'))),
                 h('select', { 'aria-label': 'Dura', onchange: (e) => { it.dur = Number(e.target.value); pinta(); } }, [0, 4, 3, 2.5, 2, 1.5, 1, 0.5].map((v) => h('option', { value: v, selected: v === it.dur }, v ? `dura ${v} s` : 'hasta el final'))),
+                h('select', { 'aria-label': 'Velocidad', onchange: (e) => { it.vel = Number(e.target.value); pinta(); } }, [[1, 'velocidad normal'], [0.5, 'cámara lenta ×0,5'], [0.75, 'lenta ×0,75'], [1.5, 'rápida ×1,5'], [2, 'rápida ×2']].map(([v, n]) => h('option', { value: v, selected: v === (it.vel || 1) }, n))),
+                h('select', { 'aria-label': 'Zoom', onchange: (e) => { it.zoom = e.target.value; pinta(); } }, [['', 'sin zoom'], ['in', 'acercar despacio'], ['out', 'alejar despacio']].map(([v, n]) => h('option', { value: v, selected: v === (it.zoom || '') }, n))),
+                h('button.link', { onclick: () => { it.rev = !it.rev; pinta(); } }, it.rev ? '⏪ marcha atrás ✓' : '⏪ marcha atrás'),
                 h('button.link', { onclick: () => { E.items.splice(k + 1, 0, { ...it }); pinta(); } }, 'Repetir'),
                 h('button.link.warn', { onclick: () => { it.on = !it.on; pinta(); } }, it.on ? 'Quitar' : 'Poner')));
           }),
@@ -2296,7 +2300,11 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
             h('button.link', { onclick: () => { E.items.reverse(); pinta(); } }, 'Invertir el orden'),
             h('button.link', { onclick: () => { E.items.forEach((x) => { x.dur = 2; }); pinta(); } }, 'Cortes rápidos (2 s)'),
             h('button.link', { onclick: () => { E.items.forEach((x) => { x.ini = 0; x.dur = 0; }); pinta(); } }, 'Planos enteros'),
-            h('button.link', { onclick: () => { E.items.forEach((x) => { x.on = true; }); pinta(); } }, 'Recuperar los quitados')),
+            h('button.link', { onclick: () => { E.items.forEach((x) => { x.on = true; }); pinta(); } }, 'Recuperar los quitados'),
+            h('button.link', { onclick: () => { E.items.forEach((x, k) => { x.vel = k % 2 ? 1.5 : 0.75; }); pinta(); } }, 'Ritmo loco (lento y rápido)'),
+            h('button.link', { onclick: () => { E.items.forEach((x, k) => { x.zoom = k % 2 ? 'out' : 'in'; }); pinta(); } }, 'Zoom suave en todos'),
+            h('button.link', { onclick: () => { const r = E.items.filter((x) => x.on); r[r.length - 1] && (r[r.length - 1].vel = 0.5); pinta(); } }, 'Final a cámara lenta'),
+            h('button.link', { onclick: () => { E.items.forEach((x) => { x.vel = 1; x.zoom = ''; x.rev = false; }); pinta(); } }, 'Quitar velocidades y zooms')),
           h('button.btn', { style: { background: 'var(--calima)' }, onclick: () => { sh.close(); assemble(true); } }, 'Montar con esta edición'),
           h('button.btn.ghost', { onclick: () => { if (confirm('¿Volver al orden original y quitar recortes y rótulos?')) { D.edit = { ver: D.ver, items: base(), titulos: [] }; Object.assign(E, D.edit); pinta(); } } }, 'Deshacer toda la edición'));
       };
@@ -2328,8 +2336,9 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     let durEd = 0; let titulos = [];
     if (editado === true && D.edit?.items?.length) {
       const its = D.edit.items.filter((x) => x.on && D.shots[x.i]?.state === 'done');
-      shots = its.map((x) => ({ name: clipName(x.i, D.ver), ...(x.ini ? { ini: x.ini } : {}), ...(x.dur ? { dur: x.dur } : {}) }));
-      durEd = its.reduce((a, x) => a + Math.max(0.4, Math.min(tramo() - x.ini, x.dur || tramo())), 0);
+      shots = its.map((x) => ({ name: clipName(x.i, D.ver), ...(x.ini ? { ini: x.ini } : {}), ...(x.dur ? { dur: x.dur } : {}),
+        ...(x.vel && x.vel !== 1 ? { vel: x.vel } : {}), ...(x.rev ? { rev: true } : {}), ...(x.zoom ? { zoom: x.zoom } : {}) }));
+      durEd = its.reduce((a, x) => a + largoIt(x), 0);
       titulos = (D.edit.titulos || []).filter((x) => (x.t || '').trim());
     }
     if (!shots.length) return toast('Todavía no hay ningún plano hecho.');
@@ -3134,6 +3143,13 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
           } }, t)),
           h('input', { placeholder: 'Qué cambiarías (opcional)', value: D.votoNota || '', style: { flex: '1 1 160px' }, onchange: (e) => { D.votoNota = e.target.value.trim(); save(); if (D.voto) ctx.votar(`video-${D.id}`, D.voto, [D.idea, D.look && `style: ${D.look}`, D.votoNota && `note: ${D.votoNota}`].filter(Boolean).join(' | ')); } })) : null,
         h('h3', 'Planos'),
+        (() => {      // el parte del supervisor en una línea
+          const r = D.shots.filter((s) => s.rev);
+          if (!r.length) return null;
+          const media = (r.reduce((a, s) => a + (Number(s.rev.nota) || 0), 0) / r.length).toFixed(1);
+          const fuera = r.filter((s) => s.rev.estilo === false).length; const rep = D.shots.filter((s) => s.retoma).length;
+          return h('p.note', `Supervisor: ${r.length} de ${D.shots.length} planos revisados · nota media ${media}${fuera ? ` · ${fuera} fuera de estilo` : ''}${rep ? ` · ${rep} repetidos` : ''}`);
+        })(),
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '10px', margin: '6px 0 12px' } }, D.shots.map((s, i) => h('button', { onclick: () => shotSheet(i),
           style: { textAlign: 'left', color: 'inherit', background: 'var(--ceniza)', border: '1px solid var(--linea)', borderRadius: '12px', overflow: 'hidden', padding: 0 } },
           h('div', { style: { position: 'relative', aspectRatio: '16/9', background: 'var(--picon)', display: 'grid', placeItems: 'center' } },
@@ -3143,7 +3159,10 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
             s.rev ? h('span', { style: { position: 'absolute', right: '6px', bottom: '6px', background: 'rgba(0,0,0,.65)', color: s.rev.nota >= 7 ? '#9fe870' : '#ffb347', borderRadius: '8px', padding: '1px 7px', fontSize: '11px' } }, `nota ${s.rev.nota}`) : null),
           h('div', { style: { padding: '7px 9px 9px' } },
             h('small', { style: { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', fontSize: '12px', lineHeight: 1.35, color: 'var(--cal)' } }, s.own ? 'Imagen tuya' : s.image),
-            h('small', { style: { display: 'block', marginTop: '3px', fontSize: '11px', color: s.state === 'error' || s.state === 'blocked' ? 'var(--oxido)' : 'var(--polvo)' } }, [state[s.state] || s.state, s.motor, PLANOS.find((x) => x[0] === s.plano && x[0])?.[1]].filter(Boolean).join(' · ')))))),
+            h('small', { style: { display: 'block', marginTop: '3px', fontSize: '11px', color: s.state === 'error' || s.state === 'blocked' ? 'var(--oxido)' : 'var(--polvo)' } }, [state[s.state] || s.state, s.motor, PLANOS.find((x) => x[0] === s.plano && x[0])?.[1]].filter(Boolean).join(' · ')),
+            (s.rev?.estilo === false || s.retoma || s.voto || s.say || s.ancla) ? h('div', { style: { display: 'flex', gap: '4px', flexWrap: 'wrap', marginTop: '5px' } },
+              [s.rev?.estilo === false && ['🎨 fuera de estilo', 'var(--oxido)'], s.retoma && ['↻ repetido', ''], s.ancla && ['⚓ anclado', ''], s.say && ['💬 habla', ''], s.voto === 1 && ['👍', ''], s.voto === -1 && ['👎', 'var(--oxido)']].filter(Boolean)
+                .map(([t, c]) => h('span', { style: { fontSize: '10.5px', padding: '1px 6px', borderRadius: '8px', background: 'var(--picon)', color: c || 'var(--cal)' } }, t))) : null)))),
         h('button.btn.ghost', { disabled: working, onclick: sync }, 'Comprobar planos ya hechos'),
         h('button.btn.ghost', { disabled: working, onclick: wipe }, 'Borrar el proyecto de RunPod'),
         h('button.btn.ghost', { disabled: working, onclick: () => { if (confirm('¿Empezar un videoclip nuevo? Se pierde el guion actual.')) { D = blank(); audio = null; thumbs.clear(); owns.clear(); save(); paint(); } } }, 'Videoclip nuevo'),

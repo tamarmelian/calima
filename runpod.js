@@ -259,6 +259,8 @@ export function buildGraph(p) {
     const id = add('LoraLoader', { model, clip, lora_name: l.name, strength_model: l.strength, strength_clip: l.strength });
     model = [id, 0]; clip = [id, 1];
   }
+  const acel = p.acel || null;      // LoRA de pocos pasos (Lightning en Qwen-Image, DMD2 en SDXL): la misma imagen en una fracción del tiempo
+  if (acel) model = [add('LoraLoaderModelOnly', { model, lora_name: acel.lora, strength_model: 1 }), 0];
   if (isVPred(p.model.name)) model = [add('ModelSamplingDiscrete', { model, sampling: 'v_prediction', zsnr: false }), 0];
   if (fam.flow === 'sd3') model = [add('ModelSamplingSD3', { model, shift: p.shift ?? fam.shift }), 0];
   if (fam.flow === 'aura') model = [add('ModelSamplingAuraFlow', { model, shift: p.shift ?? fam.shift }), 0];
@@ -280,11 +282,16 @@ export function buildGraph(p) {
     const cls = fam.latent === 'sd3' && caps.nodes.has('EmptySD3LatentImage') ? 'EmptySD3LatentImage' : 'EmptyLatentImage';
     latent = [add(cls, { width: p.w, height: p.h, batch_size: p.batch }), 0];
   }
-  const ks = add('KSampler', {
-    model, seed: p.seed, steps: p.steps, cfg: p.cfg, sampler_name: p.sampler, scheduler: p.scheduler,
-    positive: pos, negative: neg, latent_image: latent, denoise,
-  });
-  const dec = add('VAEDecode', { samples: [ks, 0], vae });
+  const muestreo = acel ? { steps: acel.steps, cfg: acel.cfg, sampler_name: acel.sampler, scheduler: acel.scheduler } : { steps: p.steps, cfg: p.cfg, sampler_name: p.sampler, scheduler: p.scheduler };
+  const ks = add('KSampler', { model, seed: p.seed, ...muestreo, positive: pos, negative: neg, latent_image: latent, denoise });
+  let dec = add('VAEDecode', { samples: [ks, 0], vae });
+  const esc = p.refina ? Math.min(1.5, 2048 / Math.max(p.w || 1024, p.h || 1024)) : 1;
+  if (esc > 1.05) {      // refinado: se amplía y se repasa con poco ruido. Más resolución y detalle fino (piel, pelo, texturas) sin cambiar la imagen
+    const up = add('ImageScaleBy', { image: [dec, 0], upscale_method: 'lanczos', scale_by: Math.round(esc * 100) / 100 });
+    const l2 = add('VAEEncode', { pixels: [up, 0], vae });
+    const k2 = add('KSampler', { model, seed: p.seed, ...muestreo, steps: acel ? acel.steps : Math.max(10, Math.round(p.steps * 0.5)), positive: pos, negative: neg, latent_image: [l2, 0], denoise: acel ? 0.4 : 0.35 });
+    dec = add('VAEDecode', { samples: [k2, 0], vae });
+  }
   add('SaveImage', { images: [dec, 0], filename_prefix: p.prefix });
   return g;
 }
@@ -392,6 +399,7 @@ function blobToB64(blob) {
  *  onUpdate(job)  estado      onFiles(job, [{file, blob}])  imágenes      onText(job, texto)
  *  onError(job, mensaje)      onFail(job, mensaje|null)     onChange()
  */
+const esVideo = (g) => Object.values(g || {}).some((n) => /SaveVideo|VHS_VideoCombine|CreateVideo|SaveAnimated/.test(n?.class_type || ''));
 export class Jobs {
   constructor(hooks, saved = []) {
     this.hooks = hooks;
@@ -409,9 +417,10 @@ export class Jobs {
   async submit(graph, meta, ref, extra) {
     const input = { op: 'prompt', workflow: graph, ...(extra || {}) };
     if (ref?.data) input.images = [{ name: ref.name, data: ref.data }];
+    if (!('timeout' in input) && !esVideo(graph)) input.timeout = 300;      // una imagen no espera más de 5 minutos en la gráfica: si se cuelga, vuelve con error y se relanza
     const res = await rp('/run', { input }, 60000);
     if (!res?.id) throw new Error('RunPod no aceptó el trabajo.');
-    const job = { pid: res.id, meta, created: Date.now(), state: 'queued', busy: false, misses: 0 };
+    const job = { pid: res.id, meta, created: Date.now(), state: 'queued', busy: false, misses: 0, envio: input };
     this.jobs.set(job.pid, job);
     this.hooks.onChange?.();
     this.hooks.onUpdate?.(job);
@@ -435,19 +444,43 @@ export class Jobs {
           continue;
         }
         if (st.status === 'COMPLETED') { await this.finish(job, st.output || {}); continue; }
+        if (['FAILED', 'TIMED_OUT'].includes(st.status) && await this.relanza(job, 'fallo')) continue;
         if (['FAILED', 'CANCELLED', 'TIMED_OUT'].includes(st.status)) {
           this.fail(job, st.status === 'CANCELLED' ? null : (typeof st.error === 'string' && st.error ? st.error.slice(0, 200) : 'El trabajo falló en RunPod.'));
           continue;
         }
         if (st.status === 'IN_PROGRESS' && job.state !== 'running') { job.state = 'running'; job.started = Date.now(); }
+        const imagen = job.envio && !esVideo(job.envio.workflow);
+        if (imagen && job.state === 'running' && Date.now() - job.started > 6 * 60e3 && await this.relanza(job, 'atascado')) continue;      // colgado en la gráfica
+        if (imagen && job.state === 'queued' && !job.avisado && Date.now() - job.created > 3 * 60e3) { job.avisado = true; this.hooks.onSlow?.(job); }
         this.hooks.onUpdate?.(job);
       }
     } finally { this.polling = false; }
   }
 
+  /** Atascado, caído o terminado sin nada: se cancela y se relanza una vez el mismo trabajo (mismo objeto, otro id), sin que tengas que hacer nada. */
+  async relanza(job, motivo) {
+    if (job.reintentado || !job.envio) return false;
+    job.reintentado = true; job.busy = true;
+    try { await rp('/cancel/' + job.pid, {}, 15000); } catch { /* da igual: se lanza otro */ }
+    try {
+      const res = await rp('/run', { input: job.envio }, 60000);
+      if (!res?.id) return false;
+      this.jobs.delete(job.pid);
+      Object.assign(job, { pid: res.id, created: Date.now(), started: 0, state: 'queued', misses: 0, avisado: false });
+      this.jobs.set(job.pid, job);
+      this.hooks.onRetry?.(job, motivo); this.hooks.onChange?.(); this.hooks.onUpdate?.(job);
+      return true;
+    } catch { return false; } finally { job.busy = false; }
+  }
+
   async finish(job, out) {
     job.busy = true;
+    if (out.error && ['timeout', 'caida'].includes(out.error) && await this.relanza(job, out.error)) return;
     if (out.error) return this.fail(job, detailText(out));
+    const vacio = !(out.images || []).length && !(out.text || []).length && !job.envio?.save && Object.values(job.envio?.workflow || {}).some((n) => n.class_type === 'SaveImage');
+    if (vacio && await this.relanza(job, 'vacio')) return;
+    if (vacio) return this.fail(job, 'La gráfica terminó sin devolver ninguna imagen. Vuelve a darle: suele ser un trabajador recién arrancado.');
     if (out.prompt_en) job.meta.promptEn = out.prompt_en;
     const got = (out.images || []).map((i) => ({ file: { filename: i.filename, subfolder: '', type: 'output' }, blob: b64ToBlob(i.data, i.mime) }));
     const texts = out.text || [];

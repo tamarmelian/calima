@@ -35,7 +35,7 @@ const icoBtn = (name, label, onclick) => h('button.ico', { 'aria-label': label, 
 const S = Object.assign({
   prompt: '', negative: '', styleId: 'foto', ratio: '2:3', count: null, model: null, wfId: null,
   seedFixed: false, seed: 0, loras: [], denoise: 0.6, quality: true, autosave: !isIOS, jpg: false,
-  autoStop: 'never', wakeUrl: '',
+  autoStop: 'never', wakeUrl: '', velocidad: 'rapido', refinar: true,
 }, store.get('s', {}));
 let prefs = store.get('models', {});
 let styles = store.get('styles', null) || DEFAULT_STYLES;
@@ -81,6 +81,8 @@ const jobs = new Jobs({
   onChange() { store.set('jobs', jobs.list()); },
   onUpdate(job) { if (current && job.pid === current.pid) paintStage(); app.classList.toggle('busy', jobs.jobs.size > 0); paintPod(); },
   onError(job, msg) { toast(msg, 6000); },
+  onRetry(job, motivo) { toast({ atascado: 'Se quedó colgado en la gráfica: lo he relanzado solo.', vacio: 'La gráfica no devolvió nada: lo relanzo solo.', timeout: 'Tardaba demasiado: lo relanzo en otra gráfica.', caida: 'La gráfica se cayó: lo relanzo solo.', fallo: 'Falló en RunPod: lo relanzo una vez.' }[motivo] || 'Lo relanzo solo.', 6000); },
+  onSlow() { toast('Sigue en cola: RunPod está arrancando una gráfica o no tiene libres ahora mismo. Espera, que sale sola.', 7000); },
   onText(job, text) { comic.onText(job, text); },
   onFail(job, msg) { comic.onFail(job, msg); },
   async onFiles(job, got) {
@@ -109,6 +111,21 @@ const jobs = new Jobs({
 }, store.get('jobs', []));
 
 /** Prompt y grafo de una imagen suelta (lo usa el cómic para cada viñeta). */
+/** Acelerador de pocos pasos según el modelo: Lightning en Qwen-Image (8 o 4 pasos), DMD2 en SDXL/Pony/Illustrious. Null = sin acelerar. */
+function acelerador(m) {
+  const v = S.velocidad || 'rapido';
+  if (v === 'max' || !m || m.kind === 'wf') return null;
+  if (m.family === 'qwen' && !/edit/i.test(m.name || '')) {
+    const ocho = v !== 'turbo' && caps.loras.find((n) => /Qwen-Image-2512-Lightning-8steps/i.test(n));
+    const lora = ocho || caps.loras.find((n) => /Qwen-Image-2512-Lightning-4steps/i.test(n));
+    return lora ? { lora, steps: ocho ? 8 : 4, cfg: 1, sampler: 'euler', scheduler: 'simple' } : null;
+  }
+  if (['sdxl', 'pony', 'illustrious', 'noob'].includes(m.family) && !/v[-_ ]?pred/i.test(m.name || '')) {
+    const lora = caps.loras.find((n) => /dmd2_sdxl/i.test(n));
+    return lora ? { lora, steps: v === 'turbo' ? 4 : 8, cfg: 1, sampler: 'lcm', scheduler: 'exponential' } : null;
+  }
+  return null;
+}
 /** Palabras clave de los LoRA de estilo puestos: las pide su ficha para que el estilo se note. */
 const conTrig = (text, m) => [...new Set(S.loras.filter((l) => l.trig && caps.loras.includes(l.name) && (!m || loraFit(l.name, m))).map((l) => l.trig)), text].join(', ');
 /** 2 o 3 LoRA de estilo del catálogo que valen para este modelo, con fuerzas al azar: para experimentos raros. */
@@ -128,6 +145,7 @@ function prepare(text, st, m, o) {
       model: m, family: m.family, enc: m.kind === 'unet' ? encodersFor(m.family) : null,
       loras: S.loras.filter((l) => caps.loras.includes(l.name) && loraFit(l.name, m)), noNeg: ignoresNegative(m.family, m.name),
       steps: mp.steps, cfg: mp.cfg, sampler: mp.sampler, scheduler: mp.scheduler, shift: mp.shift, guidance: mp.guidance, clipSkip: mp.clipSkip,
+      acel: acelerador(m), refina: !!o.refina,
     }),
   };
 }
@@ -194,8 +212,9 @@ async function generate(over = {}) {
   const stop = checkLimits({ positive: plain.positive, negative: plain.negative, hasRef: photoRef });
   if (stop) return toast(stop.message, 6000);
   // Lo escrito en español se traduce al inglés en la gráfica antes de generar; «Mejorar» lo convierte además en un prompt profesional.
-  const llm = !wf && caps.clipsSingle?.find((n) => /qwen3\.?5|gemma4/i.test(n));
-  const fix = llm && (caps.server || 0) >= 5 && !over.raw && (S.improve || (S.translate !== false && (looksSpanish(text) || looksSpanish(S.negative))));
+  const llm = !wf && (caps.clipsSingle?.find((n) => /qwen3\.?5.*4b/i.test(n)) || caps.clipsSingle?.find((n) => /qwen3\.?5|gemma4/i.test(n)));
+  const entiende = family === 'qwen' || family === 'zimage';      // su codificador de texto entiende español: no hace falta traducir (un paso y una carga de modelo menos)
+  const fix = llm && (caps.server || 0) >= 5 && !over.raw && (S.improve || (!entiende && S.translate !== false && (looksSpanish(text) || looksSpanish(S.negative))));
   const made = !fix ? plain : composePrompt({
     prompt: conTrig('CALIMA_IMG', m), negative: [looksSpanish(S.negative) ? 'CALIMA_USRNEG' : S.negative, 'CALIMA_NEG'].filter(Boolean).join(', '), style: st, family,
     modelName: m?.name, quality: S.quality, hasRef: photoRef,
@@ -227,7 +246,7 @@ async function generate(over = {}) {
         ...p, model: m, family, enc: m.kind === 'unet' ? encodersFor(family) : null,
         loras: S.loras.filter((l) => caps.loras.includes(l.name) && loraFit(l.name, m)), noNeg: ignoresNegative(family, m.name),
         steps: mp.steps, cfg: mp.cfg, sampler: mp.sampler, scheduler: mp.scheduler, shift: mp.shift, guidance: mp.guidance,
-        clipSkip: mp.clipSkip,
+        clipSkip: mp.clipSkip, acel: acelerador(m), refina: S.refinar !== false && batch <= 2,
       });
     }
     const meta = {
@@ -438,6 +457,10 @@ function tuneSheet() {
           row('Método de dibujo (sampler)', select(shortList(caps.samplers, SAMPLER_TXT, p.sampler), p.sampler, (v) => setParam('sampler', v), (v) => SAMPLER_TXT[v] || v)),
           row('Ritmo de los pasos (scheduler)', select(shortList(caps.schedulers, SCHED_TXT, p.scheduler), p.scheduler, (v) => setParam('scheduler', v), (v) => SCHED_TXT[v] || v)),
         ] : null,
+        h('h3', 'Velocidad y calidad'),
+        row('Velocidad', select(['rapido', 'turbo', 'max'], S.velocidad || 'rapido', (v) => { S.velocidad = v; persist(); s.redraw(); }, (v) => ({ rapido: 'Rápida con detalle (8 pasos)', turbo: 'Turbo (4 pasos)', max: 'Sin acelerador (lenta)' })[v]),
+          acelerador(m) ? `Acelerador: ${short(acelerador(m).lora)}. Los pasos y el CFG de abajo no se usan.` : (S.velocidad === 'max' ? 'Usa los pasos y el CFG de abajo.' : 'Este modelo no tiene acelerador instalado: va a su velocidad normal.')),
+        row('Refinar ×1,5', toggle(S.refinar !== false, (v) => { S.refinar = v; persist(); }), 'Segunda pasada: más resolución y detalle fino (piel, pelo, texturas) sin cambiar la imagen. Con 1 o 2 imágenes por tanda'),
         h('h3', 'LoRA'),
         S.loras.map((l, i) => h('div', null,
           h('div.row', h('span', short(l.name), h('small', loraFit(l.name, m) ? loraLine(l.name) : 'No vale para este modelo: no se aplica.')), h('button.link.warn', { onclick: () => { S.loras.splice(i, 1); persist(); s.redraw(); } }, 'Quitar')),
