@@ -120,7 +120,7 @@ function acelerador(m) {
     const lora = ocho || caps.loras.find((n) => /Qwen-Image-2512-Lightning-4steps/i.test(n));
     return lora ? { lora, steps: ocho ? 8 : 4, cfg: 1, sampler: 'euler', scheduler: 'simple' } : null;
   }
-  if (['sdxl', 'pony', 'illustrious', 'noob'].includes(m.family) && !/v[-_ ]?pred/i.test(m.name || '')) {
+  if (['sdxl', 'pony', 'illustrious', 'noob'].includes(m.family) && !/v[-_ ]?pred/i.test(m.name || '') && (adultos() || !modelInfo(m.name)?.adult)) {      // con el adulto apagado, los modelos NSFW van sin acelerar: el negativo (sin desnudos) solo funciona con CFG
     const lora = caps.loras.find((n) => /dmd2_sdxl/i.test(n));
     return lora ? { lora, steps: v === 'turbo' ? 4 : 8, cfg: 1, sampler: 'lcm', scheduler: 'exponential' } : null;
   }

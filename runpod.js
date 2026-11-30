@@ -289,7 +289,7 @@ export function buildGraph(p) {
   if (esc > 1.05) {      // refinado: se amplía y se repasa con poco ruido. Más resolución y detalle fino (piel, pelo, texturas) sin cambiar la imagen
     const up = add('ImageScaleBy', { image: [dec, 0], upscale_method: 'lanczos', scale_by: Math.round(esc * 100) / 100 });
     const l2 = add('VAEEncode', { pixels: [up, 0], vae });
-    const k2 = add('KSampler', { model, seed: p.seed, ...muestreo, steps: acel ? acel.steps : Math.max(10, Math.round(p.steps * 0.5)), positive: pos, negative: neg, latent_image: [l2, 0], denoise: acel ? 0.4 : 0.35 });
+    const k2 = add('KSampler', { model, seed: p.seed, ...muestreo, steps: acel ? Math.max(4, Math.round(acel.steps / 2)) : Math.max(10, Math.round(p.steps * 0.5)), positive: pos, negative: neg, latent_image: [l2, 0], denoise: acel ? 0.4 : 0.35 });
     dec = add('VAEDecode', { samples: [k2, 0], vae });
   }
   add('SaveImage', { images: [dec, 0], filename_prefix: p.prefix });
