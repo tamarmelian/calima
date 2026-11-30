@@ -4,7 +4,7 @@
 import { h, toast, store } from './core.js';
 import { caps, runJob, explain } from './runpod.js';
 import { llmGraph, parseJson } from './comic.js';
-import { vigiaTexto } from './vigia.js';
+import { vigiaTexto, vigiaResumen } from './vigia.js';
 
 // Referencias por género: qué se le puede coger a cada una (ritmo, estructura, imagen), nunca la trama.
 export const INSPIRA = {
@@ -51,7 +51,7 @@ export function initAsistente({ sheet, pantalla }) {
     const p = pantalla();
     sheet('Asistente', (sh) => {
       let ocupado = false;
-      const caja = h('textarea.inp', { placeholder: p ? `Pídeselo con tus palabras: «hazlo más oscuro y con un giro al final», «cámbialo a vertical», «dame tres ideas mejores para esto»…` : 'En esta pantalla no hay nada que el asistente pueda cambiar. Ve a Vídeo o a Cómic.', style: { minHeight: '84px' } });
+      const caja = h('textarea.inp', { placeholder: p ? `Pídeselo con tus palabras: «hazlo más oscuro y con un giro al final», «cámbialo a vertical», «dame tres ideas mejores para esto»…` : 'Aquí puedes preguntarle qué le pasa a la gráfica: «¿por qué va lento?», «¿qué está parado?». Para cambiar un proyecto, ve a Vídeo o a Cómic.', style: { minHeight: '84px' } });
       const salida = h('div');
       const estado = h('p.note');
       const pon = (t) => { estado.textContent = t; };
@@ -73,9 +73,16 @@ export function initAsistente({ sheet, pantalla }) {
             x.cambios && Object.keys(x.cambios).length ? h('button.btn.ghost', { style: { margin: 0 }, onclick: (e) => { const n = aplica(x.cambios); e.currentTarget.disabled = true; e.currentTarget.textContent = n ? 'Aplicado' : 'No se pudo aplicar'; } }, 'Aplicar') : null)));
       };
       const formato = 'Answer ONLY with JSON: {"respuesta":"what you did or think, two or three sentences","cambios":{"field key":"new value"},"gustos":["a standing preference the author stated, if any"],"propuestas":[{"titulo":"short","por_que":"one sentence","cambios":{"field key":"new value"}}]}\nUse only field keys from the list. When a field lists allowed values, copy one of them EXACTLY as written, never a synonym. In \"respuesta\" mention only changes you really put in \"cambios\". Leave "cambios" empty when you only give advice. "gustos" only when the author states a lasting taste (\\"siempre\\", \\"nunca\\", \\"me gusta\\", \\"odio\\").';
-      const pedir = () => { const t = caja.value.trim(); const q = pantalla(); if (!q) return toast('Aquí no hay nada que cambiar.'); if (!t) return toast('Escribe qué quieres.');
+      const pedir = () => { const t = caja.value.trim(); const q = pantalla(); if (!t) return toast('Escribe qué quieres.');
+        // «¿por qué va lento?, ¿qué le pasa?»: se contesta al momento con lo que dice RunPod, en cualquier pantalla y sin tocar nada del proyecto
+        if (/parad|atasc|colga|lent[oa]|tarda|en cola|no (se )?(mueve|avanza|arranca|termina|acaba|hace nada|responde)|qu[eé] le pasa|se qued[oó]|cu[aá]nto (le )?(falta|queda)/i.test(t)) {
+          return trabaja('Mirando la gráfica…', async () => { const lineas = await vigiaResumen(); salida.replaceChildren(...lineas.map((x) => h('p', { style: { lineHeight: 1.5, margin: '10px 0' } }, x))); });
+        }
+        if (!q) return toast('Aquí no hay nada que cambiar. Ve a Vídeo o a Cómic.');
+        const duda = /\?\s*$/.test(t) || /^[¿\s]*(por qu[eé]|qu[eé]|c[oó]mo|cu[aá]l|cu[aá]ndo|d[oó]nde|crees|deber[ií]a)\b/i.test(t);      // una pregunta no cambia nada sola: lo que proponga se ofrece con su botón
         trabaja('Pensando…', async () => {
           const res = parseJson(await pregunta(`${base(q)}\nThe author asks: """${t}"""\nDo what he asks by changing the fields (in "cambios"), and add up to two extra "propuestas" only if they clearly improve the piece.\n${formato}`));
+          if (duda && res.cambios && Object.keys(res.cambios).length) { res.propuestas = [{ titulo: 'Lo que cambiaría', por_que: 'Era una pregunta: no he tocado nada. Si te cuadra, aplícalo.', cambios: res.cambios }, ...(Array.isArray(res.propuestas) ? res.propuestas : [])]; res.cambios = {}; }
           const n = aplica(res.cambios); const g = guardaGustos(res.gustos);
           pinta(res); if (n || g) toast(`${n ? `${n} ${n === 1 ? 'cambio aplicado' : 'cambios aplicados'}` : ''}${n && g ? ' · ' : ''}${g ? 'gusto apuntado' : ''}`, 4000);
         }); };

@@ -56,6 +56,19 @@ export function vigiaTexto() {
     + (w ? `\nRunPod workers: ${JSON.stringify(w)}; queue: ${JSON.stringify(q || {})}.` : '');
 }
 
+/** Respuesta directa a «¿qué le pasa?, ¿por qué no avanza?»: se contesta al momento con lo que se ve en RunPod, sin gastar un trabajo de la gráfica. */
+export async function vigiaResumen() {
+  const todos = [...vistos.values()].filter((j) => Date.now() - j.visto < 90000 || j.red >= 3);
+  if (!todos.length) return ['Ahora mismo no hay ningún trabajo en la gráfica, así que no hay nada parado. Si esperabas algo, o ya terminó o no llegó a lanzarse: mira la pantalla donde lo lanzaste.'];
+  saludAt = 0; await pideSalud();
+  const mal = parados();
+  return todos.map((j) => {
+    const nombre = NOMBRES[j.op] || 'Trabajo';
+    if (mal.includes(j)) { const p = porQue(j); return `${nombre}: ${p.corto}. ${p.largo}${p.hacer ? ' Qué hacer: ' + p.hacer : ''}`; }
+    return j.estado === 'IN_QUEUE' ? `${nombre}: lleva ${mmss(Date.now() - j.t0)} esperando gráfica. De momento es normal.` : `${nombre}: va bien. Lleva ${mmss(Date.now() - j.t0)}${j.msg ? ` y está en «${j.msg}»` : ''}; la última novedad fue hace ${mmss(Date.now() - j.desde)}.`;
+  });
+}
+
 export function initVigia({ sheet }) {
   const pill = h('button.vigia', { type: 'button', hidden: true, 'aria-live': 'polite' });
   document.body.append(pill);
