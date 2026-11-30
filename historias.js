@@ -66,10 +66,10 @@ export function initHistorias({ ctx, ask, llmOk, LOOKS, LOOK_EN, rodar, rodaje, 
     const ya = [...(H.refsIA || []).map((r) => r.t), ...H.inspira.split(',').map((x) => x.trim()).filter(Boolean)];
     busy = 'Buscando referencias…'; repinta();
     try {
-      const p = `You are a film and TV curator for a screenwriter. Suggest 6 real, well-known films, series, directors or authors whose spirit, rhythm and tone fit this production. Mix eras and countries. Never repeat any of these: ${ya.join('; ') || 'none'}.
+      const p = `You are a film and TV curator for a screenwriter. Suggest 6 real, famous films, series, directors or authors whose spirit, rhythm and tone fit this production. Only titles you are sure exist, with their real year. Mix eras and countries, some Spanish or Latin American when they fit. Never repeat any of these: ${ya.join('; ') || 'none'}.
 Production: ${H.tipo}. Genre: ${H.genero}${H.genero2 ? ' + ' + H.genero2 : ''}. Tone: ${H.tono}. Idea: ${(H.idea || '').slice(0, 500) || 'not written yet'}
 Answer with JSON only: {"refs":[{"t":"Title (year) or author name","por":"why it fits, in Spanish, max 12 words"}]}`;
-      let r; try { r = parseJson(await ask(p, 500)); } catch { r = parseJson(await ask(p + '\nAnswer with ONLY the JSON object.', 500)); }
+      let r; try { r = parseJson(await ask(p, 500, true)); } catch { r = parseJson(await ask(p + '\nAnswer with ONLY the JSON object.', 500, true)); }
       const nuevas = (r.refs || []).filter((x) => x && x.t && !ya.includes(String(x.t).trim())).map((x) => ({ t: String(x.t).trim().slice(0, 60), por: String(x.por || '').slice(0, 90) }));
       if (!nuevas.length) toast('No salió ninguna nueva. Tira otra vez.');
       H.refsIA = [...nuevas, ...(H.refsIA || [])].slice(0, 24); guarda();

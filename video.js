@@ -848,8 +848,8 @@ export function initVideo(ctx) {
   const llmName = () => caps.clipsSingle.find((n) => /qwen3\.?5.*(4b|9b)/i.test(n)) || caps.clipsSingle.find((n) => /qwen3\.?5|gemma4/i.test(n));
   const doneCount = () => D.shots.filter((s) => s.state === 'done').length;
 
-  async function ask(prompt, max, image, grande) {
-    const llm = (grande && store.get('guionGrande', false) && caps.clipsSingle.find((n) => /qwen3\.?5.*9b/i.test(n))) || llmName();
+  async function ask(prompt, max, image, grande, sabio) {      // sabio: preguntas de cultura (títulos reales, años): el 9B se inventa mucho menos que el 4B
+    const llm = ((sabio || (grande && store.get('guionGrande', false))) && caps.clipsSingle.find((n) => /qwen3\.?5.*9b/i.test(n))) || llmName();
     if (!llm) throw new Error('Falta el modelo de texto en el volumen (qwen3.5 en models/text_encoders).');
     const input = { op: 'prompt', workflow: llmGraph({ llm, prompt, image: image?.image, maxLength: max, seed: Math.floor(Math.random() * 2 ** 31) }) };
     if (image) input.images = [image.file];
@@ -903,7 +903,7 @@ export function initVideo(ctx) {
       return true;
     } catch (e) { toast(e.message || explain(e), 9000); return false; }
   }
-  const historias = initHistorias({ ctx, ask: (p, max) => ask(p, max, null, true), llmOk: () => !!llmName(), LOOKS, LOOK_EN, rodar: rodarHistoria, rodaje: rodajeDe, abrirRodaje: (pid) => editar(pid), unir: unirPartes });
+  const historias = initHistorias({ ctx, ask: (p, max, sabio) => ask(p, max, null, true, sabio), llmOk: () => !!llmName(), LOOKS, LOOK_EN, rodar: rodarHistoria, rodaje: rodajeDe, abrirRodaje: (pid) => editar(pid), unir: unirPartes });
   function pickSong(file) {
     if (!file) return;
     const url = URL.createObjectURL(file);
