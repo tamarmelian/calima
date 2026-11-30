@@ -3381,7 +3381,104 @@ def op_muestras(inp):
     return out
 
 
-OPS = {"muestras": op_muestras, "unir": op_unir, "copiar": op_copiar, "bajar": op_bajar, "voz": op_voz, "portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "nodos": op_nodos, "hoja_ref": op_hoja_ref, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra, "alfa": op_alfa, "minis": op_minis, "mejora": op_mejora}
+def _docx_texto(raw):
+    """Texto de un .docx (Word): cada párrafo en su línea."""
+    import zipfile
+    from xml.etree import ElementTree as ET
+    w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        xml = z.read("word/document.xml")
+    lineas = []
+    for par in ET.fromstring(xml).iter(w + "p"):
+        trozos = []
+        for nodo in par.iter():
+            if nodo.tag == w + "t" and nodo.text:
+                trozos.append(nodo.text)
+            elif nodo.tag in (w + "tab",):
+                trozos.append("\t")
+            elif nodo.tag in (w + "br", w + "cr"):
+                trozos.append("\n")
+        lineas.append("".join(trozos))
+    return "\n".join(lineas)
+
+
+def _fdx_texto(raw):
+    """Texto de un guion de Final Draft (.fdx), con el formato de guion de siempre: encabezados y personajes en mayúsculas."""
+    from xml.etree import ElementTree as ET
+    raiz = ET.fromstring(raw)
+    out = []
+    for par in raiz.iter("Paragraph"):
+        tipo = par.get("Type") or ""
+        txt = "".join(t.text or "" for t in par.iter("Text")).strip()
+        if not txt:
+            continue
+        if tipo in ("Scene Heading", "Character", "Transition", "Shot"):
+            out.append(("\n" if tipo == "Scene Heading" else "") + txt.upper())
+        elif tipo == "Parenthetical":
+            out.append(txt if txt.startswith("(") else "(%s)" % txt)
+        else:
+            out.append(txt)
+    return "\n".join(out)
+
+
+def _pdf_texto(path):
+    """Texto de un PDF. Usa pypdf (se instala en pylibs del volumen la primera vez) y, si no, pdftotext."""
+    libs = os.path.join(_AQUI, "pylibs")
+    if libs not in sys.path:
+        sys.path.append(libs)
+    try:
+        try:
+            import pypdf
+        except ImportError:
+            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check", "--target", libs, "pypdf"], capture_output=True, timeout=240)
+            import importlib
+            importlib.invalidate_caches()
+            import pypdf
+        lector = pypdf.PdfReader(path)
+        txt = "\n".join((pg.extract_text() or "") for pg in lector.pages[:400])
+        if txt.strip():
+            return txt
+    except Exception as exc:
+        print("[calima] pypdf no pudo con el PDF:", exc)
+    if shutil.which("pdftotext"):
+        r = subprocess.run(["pdftotext", "-layout", path, "-"], capture_output=True, text=True, timeout=120)
+        if r.returncode == 0:
+            return r.stdout
+    return ""
+
+
+def op_leer_guion(inp):
+    """El texto de un guion que sube el artista (PDF, Word, Final Draft, Fountain o texto) para adaptarlo a serie, película o short."""
+    import tempfile
+    nombre = os.path.basename(str(inp.get("name") or "guion.txt"))
+    ext = os.path.splitext(nombre)[1].lower()
+    raw = base64.b64decode(inp.get("data") or "") if inp.get("data") else open(_pfile(inp["pid"], nombre), "rb").read()
+    if not raw:
+        return {"error": "bad", "detail": {"message": "El archivo del guion llegó vacío"}}
+    if ext == ".pdf":
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as fh:
+            fh.write(raw)
+        try:
+            texto = _pdf_texto(fh.name)
+        finally:
+            os.remove(fh.name)
+        if not texto.strip():
+            return {"error": "bad", "detail": {"message": "Ese PDF no tiene texto (¿es un escaneo?). Expórtalo de nuevo como texto o súbelo en Word."}}
+    elif ext == ".docx":
+        texto = _docx_texto(raw)
+    elif ext == ".fdx":
+        texto = _fdx_texto(raw)
+    else:
+        try:
+            texto = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            texto = raw.decode("latin-1")
+    texto = re.sub(r"[ \t]+\n", "\n", texto.replace("\r\n", "\n").replace("\r", "\n").replace("\u00a0", " "))
+    texto = re.sub(r"\n{3,}", "\n\n", texto).strip()
+    return {"texto": texto[:400000], "chars": len(texto), "formato": ext.lstrip(".") or "txt"}
+
+
+OPS = {"leer_guion": op_leer_guion, "muestras": op_muestras, "unir": op_unir, "copiar": op_copiar, "bajar": op_bajar, "voz": op_voz, "portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "nodos": op_nodos, "hoja_ref": op_hoja_ref, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra, "alfa": op_alfa, "minis": op_minis, "mejora": op_mejora}
 
 
 _viejo = {"t": 0.0, "si": False}
