@@ -1,7 +1,7 @@
 // Calima: apartado Vídeo. Un videoclip se hace por planos de unos 5 segundos: cada plano es un trabajo
 // (imagen fija + animación con Wan 2.2) que deja su clip en una carpeta del volumen. Al final la gráfica
 // une los planos con la canción y el resultado baja a trozos a este dispositivo.
-import { $, h, toast, store, gallery, trozos, makeThumb, toJpeg, fitImage, saveFiles, loadBitmap, plegar } from './core.js';
+import { $, h, toast, store, gallery, trozos, makeThumb, toJpeg, fitImage, saveFiles, loadBitmap, plegar, sleep } from './core.js';
 import { sizeFor } from './data.js';
 import { caps, short, runJob, runJobRapido, rp, uploadRef, explain, loadCaps, notaGpu } from './runpod.js';
 import { llmGraph, parseJson, COMIC_STYLES } from './comic.js';
@@ -1155,6 +1155,109 @@ export function initVideo(ctx) {
           h('small', { style: { display: 'block', marginTop: '4px', fontSize: '12px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: dentro >= 0 ? 'var(--calima)' : 'var(--polvo)', fontWeight: dentro >= 0 ? 700 : 400 } }, p.name));
       })));
   }
+  // ---------------------------------------------------------------- ID entrenado de un personaje (como el Soul ID de Higgsfield)
+  /** Plantilla del plano con ID: la imagen la pinta Qwen-Image (el servidor le pone el LoRA del personaje) y se anima igual que las demás. */
+  function plantillaPj() {
+    const t = plantilla({ qwen: true, texto: 'CALIMA_PJ' });
+    return t.workflow ? (conLtx() ? aLtx(t.workflow) : t.workflow) : null;
+  }
+  const idArchivos = () => {
+    const q = qwenFiles(); const unet = pick(caps.unets, /qwen_image_2512/i) || pick(caps.unets, /qwen_image(?!_edit)/i);
+    if (!q || !unet) return null;
+    return { qwen: { ...q, angulos: pick(caps.loras, /multiple-angles-lora\.safetensors$/i) || lora(/multiple-angles/i) || '' },
+      imagen: { unet, te: q.te, vae: q.vae, rayo: pick(caps.loras, /Qwen-Image-2512-Lightning-4steps/i) || '' } };
+  };
+  const idMsg = new Map();      // personaje guardado → lo que va contando su entreno
+  const pjItem = async (id) => (await gallery.all()).find((x) => x.id === id);
+  async function pjPatch(id, patch) {      // cambia el personaje guardado y sus copias en el proyecto abierto
+    const p = await pjItem(id); const b = p && await gallery.blob(id);
+    if (!p || !b) return;
+    const pon = (o) => { for (const [k, v] of Object.entries(patch)) if (v === undefined) delete o[k]; else o[k] = v; };
+    pon(p); await gallery.put(p, b);
+    for (const c of D.chars) if (c.pj === id) pon(c);
+    save(); paint();
+  }
+  async function entrenaId(c) {
+    const f = idArchivos();
+    if (!f) return toast('Faltan Qwen Image Edit o Qwen-Image en el volumen. Actualiza la lista de modelos en Ajustes.', 7000);
+    if (!String(c.name || '').trim()) return toast('Ponle nombre antes de entrenarlo.');
+    ctx.sheet(`Entrenar el ID de ${c.name}`, (sh) => {
+      sh.body.append(
+        h('p', 'Calima saca unas 20 imágenes suyas a partir de su foto (ángulos, gestos, sitios y ropas), tira las que no se parezcan y entrena un LoRA solo para él. Luego, en los planos donde sale solo, su cara la pone su propio LoRA: aguanta perfiles, planos generales y caras pequeñas.'),
+        h('p.note', 'Tarda unos 30–60 min de gráfica (≈1 $). Puedes cerrar la app: sigue entrenando en RunPod y lo recoges al volver. Se guarda en «Mis personajes» y sirve para todos tus proyectos.'),
+        h('button.btn', { onclick: async () => { sh.close(); await lanzaId(c, f); } }, 'Entrenar'));
+    });
+  }
+  async function lanzaId(c, f) {
+    try {
+      if (!c.pj) await pjSave(c);      // el ID va con el personaje guardado
+      if (!c.pj) return;
+      const blob = (c.ref && refs.get(c.ref)?.blob) || await gallery.blob(c.pj);
+      if (!blob) return toast('Este personaje no tiene imagen: créala o súbela primero.');
+      const ref = (await uploadRef(await fitImage(blob, 1280, 1280), 'pj.jpg')).file.data;
+      const t = `${c.look} ${c.ficha?.kind || ''}`;
+      const clase = /\b(woman|girl|female|mujer|chica|señora|niña)\b/i.test(t) ? 'woman' : /\b(man|boy|male|hombre|chico|señor)\b/i.test(t) ? 'man' : (c.ficha?.kind && !/human|person/i.test(c.ficha.kind) ? String(c.ficha.kind).toLowerCase().replace(/[^a-z ]/g, '').slice(0, 20) : 'person');
+      const slug = (String(c.name).toLowerCase().normalize('NFD').replace(/[^a-z0-9]/g, '').slice(0, 12) || 'pj') + Date.now().toString(36).slice(-4);
+      const res = await rp('/run', { input: { op: 'entrena', nombre: c.name, clase, slug, dibujo: esDibujo(D.look), ref, ...f } }, 60000);
+      await pjPatch(c.pj, { entreno: { id: res.id, t0: Date.now(), slug, clase } });
+      toast(`🧬 Entrenando el ID de ${c.name}. Te aviso cuando esté.`, 6000);
+      sigueId(c.pj);
+    } catch (e) { toast(e.message || explain(e), 7000); }
+  }
+  async function sigueId(id) {
+    if (idMsg.has(id)) return;
+    const p = await pjItem(id); const e = p?.entreno;
+    if (!e?.id) return;
+    idMsg.set(id, 'Arrancando la gráfica…'); paint();
+    let fallos = 0;
+    try {
+      for (;;) {
+        await sleep(15000);
+        let st = null;
+        try { st = await rp('/status/' + e.id, undefined, 20000); fallos = 0; } catch { fallos += 1; }
+        if (st && (st.status === 'IN_QUEUE' || st.status === 'IN_PROGRESS')) {
+          const m = st.output?.msg || (st.status === 'IN_QUEUE' ? 'En cola, esperando gráfica…' : 'Arrancando…');
+          if (m !== idMsg.get(id)) { idMsg.set(id, m); paint(); }
+          continue;
+        }
+        if (!st || !['COMPLETED', 'FAILED', 'CANCELLED', 'TIMED_OUT'].includes(st.status)) {      // RunPod ya no guarda el trabajo: se mira si el LoRA está en el volumen
+          if (fallos < 4 && st) continue;
+          if (fallos && fallos < 4) continue;
+          await loadCaps(true);
+          const f = `calima-pj/${e.slug}.safetensors`;
+          if (caps.loras.some((x) => x.replace(/\\/g, '/') === f)) { await pjPatch(id, { lora: f, trig: 'clm' + e.slug, clase: e.clase, entreno: undefined }); toast(`🧬 ID de ${p.name} listo.`, 8000); }
+          else if (Date.now() - e.t0 > 3 * 3600000) { await pjPatch(id, { entreno: undefined }); toast(`El entreno del ID de ${p.name} se perdió. Vuelve a lanzarlo.`, 8000); }
+          else continue;
+          break;
+        }
+        const o = st.output || {};
+        if (st.status === 'COMPLETED' && o.lora) {
+          await pjPatch(id, { lora: o.lora, trig: o.trig, clase: o.clase, idPar: o.parecido ?? null, entreno: undefined });
+          toast(`🧬 ID de ${p.name} listo${o.parecido != null ? `: se parece un ${o.parecido} %` : ''}.`, 9000);
+          if (o.images?.length) pruebaId(p.name, o.images, o.parecido);
+        } else {
+          await pjPatch(id, { entreno: undefined });
+          toast(`No salió el ID de ${p.name}: ${o.detail?.message || (typeof st.error === 'string' ? st.error.slice(0, 160) : st.status)}`, 10000);
+        }
+        break;
+      }
+    } finally { idMsg.delete(id); paint(); }
+  }
+  function pruebaId(nombre, imgs, par) {
+    ctx.sheet(`ID de ${nombre}`, (sh) => sh.body.append(
+      h('p.note', `Dos imágenes nuevas hechas solo con su ID, sin foto de referencia${par != null ? `: se parece un ${par} %` : ''}.`),
+      h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' } }, imgs.map((x) => h('img', { src: `data:${x.mime};base64,${x.data}`, alt: '', style: { width: '100%', borderRadius: '12px' } })))));
+  }
+  async function reanudaIds() {      // los entrenos que siguen en marcha (aunque se cerrara la app)
+    for (const p of await gallery.all()) if (p.kind === 'personaje' && p.entreno?.id) sigueId(p.id);
+  }
+  function botonId(c, working) {
+    if (!idArchivos()) return null;
+    if (c.pj && idMsg.has(c.pj)) return h('p.note', { style: { color: 'var(--calima)' } }, `🧬 Entrenando su ID: ${idMsg.get(c.pj)}`);
+    if (c.lora) return h('button.row', { disabled: working, onclick: () => { c.idOff = !c.idOff; save(); paint(); } },
+      h('span', `🧬 ID entrenado${c.idPar != null ? ` · se parece un ${c.idPar} %` : ''}`, h('small', 'En los planos donde sale solo, su cara la pone su propio LoRA, sin copiar la foto.')), h('em', c.idOff ? 'No usarlo' : 'Usarlo'));
+    return c.ref && (refs.has(c.ref) || c.pj) ? h('button.btn.ghost', { disabled: working, onclick: () => entrenaId(c) }, '🧬 Entrenar su ID (≈1 $, 30–60 min)') : null;
+  }
   async function pjSave(c) {
     const blob = c.ref && refs.get(c.ref)?.blob || (c.pj && await gallery.blob(c.pj));
     if (!blob) return toast('Este personaje no tiene imagen todavía: créala, súbela o haz una foto.');
@@ -1171,7 +1274,7 @@ export function initVideo(ctx) {
     const blob = await gallery.blob(p.id);
     const ref = `ref-${p.id}.jpg`;
     if (blob) refs.set(ref, { blob, url: URL.createObjectURL(blob) });
-    D.chars.push({ name: p.name, look: p.look || '', ...(p.upload ? { upload: true } : {}), ...(p.ficha ? { ficha: p.ficha } : {}), ref, refUp: false, pj: p.id });
+    D.chars.push({ name: p.name, look: p.look || '', ...(p.upload ? { upload: true } : {}), ...(p.ficha ? { ficha: p.ficha } : {}), ...(p.lora ? { lora: p.lora, trig: p.trig, clase: p.clase, idPar: p.idPar ?? null } : {}), ref, refUp: false, pj: p.id });
     save(); paint();
   }
   /** Guarda como personaje cualquier imagen (de la galería, una foto, una subida). */
@@ -1393,6 +1496,8 @@ export function initVideo(ctx) {
       if (c.ref && !refs.has(c.ref) && c.pj) { const b = await gallery.blob(c.pj); if (b) { refs.set(c.ref, { blob: b, url: URL.createObjectURL(b) }); cambio = true; } }
     }
     // la ficha sacada de la imagen manda: los personajes guardados traen siempre su aspecto de ficha, vengan del cómic, de una serie o del reparto
+    const sinId = D.chars.filter((c) => c.pj && !c.lora);
+    if (sinId.length) { const todos = await gallery.all(); for (const c of sinId) { const p = todos.find((x) => x.id === c.pj); if (p?.lora) { Object.assign(c, { lora: p.lora, trig: p.trig, clase: p.clase, idPar: p.idPar ?? null }); cambio = true; } } }
     const conPj = D.chars.filter((c) => c.pj && !c.ficha);
     if (conPj.length) {
       const todos = await gallery.all();
@@ -1512,15 +1617,15 @@ Use one to three characters. All characters are adults.`;
   }
 
   /** Plantilla de un plano con marcas (CALIMA_IMG, CALIMA_MOV…) que el director rellena en la gráfica. */
-  function plantilla() {
+  function plantilla(op = {}) {
     const files = wanFiles();
-    const m = imgModel();
+    const m = (op.qwen && qwenImg()) || imgModel();
     if (!files) return { stop: 'Faltan los modelos de vídeo. Actualiza la lista de modelos en Ajustes.' };
     if (!m) return { stop: 'Elige un modelo de imagen en la pantalla de crear.' };
     const [w, hh] = SIZES[D.ratio] || SIZES['16:9'];
     const st = { id: 'video', name: 'Vídeo', kind: 'art', tags: 'CALIMA_LOOK, {prompt}', nl: 'CALIMA_LOOK. {prompt}. Style: CALIMA_LOOK.', neg: 'text, watermark, logo, split screen, collage, CALIMA_NEG' };
     const [iw, ih] = sizeFor(D.ratio, m.family);
-    const made = ctx.prepare('CALIMA_IMG', st, m, { w: iw, h: ih, seed: 1, hasRef: false, prefix: 'calima/CALIMA_TAG-img' });
+    const made = ctx.prepare(op.texto || 'CALIMA_IMG', st, m, { w: iw, h: ih, seed: 1, hasRef: false, prefix: 'calima/CALIMA_TAG-img' });
     if (made.stop) return { stop: made.stop.message || made.stop };
     const g = relampago(made.graph, m);
     const key = Object.keys(g).find((k) => g[k].class_type === 'SaveImage');
@@ -1960,7 +2065,7 @@ Use one to three characters. All characters are adults.`;
     return {
       op: 'director', motor_voz: labiosLtx() ? 'LTX-2.5 (canta)' : '', plano_ing: conLtx() && D.hojaRef !== false && lora(/ic-lora-ingredients/i) ? ltxIngGraph({ files: ltxFiles(), lora: lora(/ic-lora-ingredients/i), ratio: D.ratio }) : null, ckpt_estilo: { anime: pick(caps.ckpts, /noob/i) || pick(caps.ckpts, /illustrious/i) || undefined }, pid: D.id, ver: D.ver, audio: D.song ? audioName() : null, start: D.start, duration: duration(),
       idea: D.idea, notes: [D.director, notasFijas(), gustosTexto(), D.epoca ? `Era: the story is ${fotoDe(EPOCAS, D.epoca)}; everything on screen belongs to that time.` : '', fotoDe(TEMPOS, D.tempo), D.genero ? `Genre conventions to follow: ${(GENEROS.find((g) => g[0] === D.genero) || [])[2] || D.genero}.` : ''].filter(Boolean).join('\n'), retoques: retoques(), kind: D.auto.kind ? '' : D.kind, look: D.auto.look ? '' : D.look, lyrics: D.lyrics, segs: D.segs || [],
-      chars: D.chars.filter((c) => c.look.trim()).map((c) => ({ name: c.name, look: c.look, ...(c.ficha?.kind ? { ser: c.ficha.kind } : {}), ...(c.ref && c.refUp ? { ref: c.ref } : {}) })), has_ref: D.chars.some((c) => c.upload),
+      chars: D.chars.filter((c) => c.look.trim()).map((c) => ({ name: c.name, look: c.look, ...(c.ficha?.kind ? { ser: c.ficha.kind } : {}), ...(c.ref && c.refUp ? { ref: c.ref } : {}), ...(c.lora && !c.idOff ? { lora: c.lora, trig: c.trig, clase: c.clase || 'person' } : {}) })), ...(D.chars.some((c) => c.lora && !c.idOff && c.refUp) ? { plano_pj: plantillaPj() } : {}), has_ref: D.chars.some((c) => c.upload),
       plano_msr: conLtx() && D.refs === 'msr' && lora(/Licon-MSR/i) && caps.nodes.has('ComfyUILTX25MSRMultiReferenceGuide') ? ltxMsrGraph({ files: ltxFiles(), lora: lora(/Licon-MSR/i), ratio: D.ratio }) : null,
       parte: [0, Math.max(1, Math.min(3, D.graficas || 1))],      // la principal siempre reparte: si a mitad de rodaje se suben las gráficas, las nuevas cogen planos libres
       plano_cont: D.cont && !esCanvas() ? (conLtx() ? aLtx(plantillaRef(false, true)) : plantillaRef(false, true)) : null, continuidad: !!D.cont, candidatos: D.cand ? 2 : 0,
@@ -3448,6 +3553,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         c.upload ? null : h('button.row', { disabled: working, onclick: () => { c.cuerpo = !c.cuerpo; save(); paint(); } }, h('span', 'Referencia de cuerpo entero', h('small', 'Retrato: clava mejor la cara. Cuerpo entero: clava mejor la ropa y la complexión.')), h('em', c.cuerpo ? 'Sí' : 'No')),
         c.upload ? null : h('button.btn.ghost', { disabled: working, onclick: () => crearRef(c) }, c.ref ? 'Crear otra imagen de referencia' : 'Crear imagen de referencia con la IA'),
         c.ref && (refs.has(c.ref) || c.pj) ? h('button.btn.ghost', { disabled: working, onclick: () => pjSave(c) }, c.pj ? 'Actualizar en mis personajes' : 'Guardar en mis personajes') : null,
+        botonId(c, working),
         c.upload ? h('p.note', 'Sacado de una imagen subida: sus planos no llevan desnudos ni contenido sexual.') : null)),
       h('button.btn.ghost', { disabled: working, onclick: () => { D.chars.push({ name: `Personaje${D.chars.length + 1}`, look: '' }); save(); paint(); } }, 'Añadir protagonista'),
       qwenFiles() ? h('button.row', { disabled: working, onclick: () => { D.autoRef = D.autoRef === false; save(); paint(); } }, h('span', 'Mismo protagonista en todos los planos', h('small', 'Si no le pones imagen de referencia, se rueda primero su mejor primer plano y los demás copian de ahí la cara y la ropa. Cada plano tarda algo más.')), h('em', D.autoRef !== false ? 'Sí' : 'No')) : null,
@@ -3531,7 +3637,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     D.shots.forEach((s, i) => { if (s.state === 'running' && !running) s.state = 'new'; if (s.own && !owns.has(i)) delete s.own; });
     if (D.job) follow();
     if (P.job) podFollow();
-    refsDeGuardados(); pjCarga(); minisCarga(); avisaDescargas();
+    refsDeGuardados(); pjCarga(); minisCarga(); avisaDescargas(); reanudaIds();
     const tab = (id, label, sub) => h('button', { class: mode === id ? 'on' : '', 'aria-pressed': mode === id ? 'true' : 'false', onclick: () => { mode = id; store.set('videoMode', id); show(); } }, h('b', label), h('small', sub));
     ctx.app.replaceChildren(
       h('header.bar', ctx.icoBtn('back', 'Volver', ctx.showCreate), h('h1', 'Vídeo')),
