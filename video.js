@@ -608,6 +608,14 @@ export function ltxFxGraph(fx, { files, lora, vertical, cuadrado, fuerza = 1 }) 
     x_v: n('CreateVideo', { images: ['x_dec', 0], audio: ['x_c', 1], fps: F }),
     x_s: n('SaveVideo', { video: ['x_v', 0], filename_prefix: 'calima/CALIMA_TAG', format: 'mp4', codec: 'h264' }),
   };
+  if (fx.look) {      // fotograma de aspecto (Layout to Render): color, luz y materiales salen de este primer fotograma ya pintado
+    g.x_li = n('LoadImage', { image: 'CALIMA_LOOK' });
+    g.x_lf = n('ImageScale', { image: ['x_li', 0], upscale_method: 'lanczos', width: w, height: hh, crop: 'center' });
+    g.x_kf = n('LTXVAddGuide', { positive: ['x_gd', 0], negative: ['x_gd', 1], vae: ['x_vv', 0], latent: ['x_gd', 2], image: ['x_lf', 0], frame_idx: 0, strength: 1 });
+    g.x_cat.inputs.video_latent = ['x_kf', 2];
+    Object.assign(g.x_g.inputs, { positive: ['x_kf', 0], negative: ['x_kf', 1] });
+    Object.assign(g.x_cr.inputs, { positive: ['x_kf', 0], negative: ['x_kf', 1] });
+  }
   if (fx.mask) {      // retoque de una zona: la máscara pintada (blanco = cambiar) marca qué rehace LTX; el resto vuelve tal cual del original
     g.x_mi = n('LoadImage', { image: 'CALIMA_MASK' });
     g.x_ms = n('ImageScale', { image: ['x_mi', 0], upscale_method: 'bilinear', width: w, height: hh, crop: 'center' });
@@ -1744,6 +1752,28 @@ export function initVideo(ctx) {
       te: pick(caps.clipsSingle, /qwen_2\.5_vl_7b/i), vae: pick(caps.vaes, /qwen_image_vae/i) };
     return Object.values(f).every(Boolean) ? f : null;
   };
+  /** Fotograma de aspecto para «De maqueta a película»: Qwen Edit convierte el primer fotograma gris en el plano terminado, sin mover nada de sitio. */
+  function aspectoGraph(vertical, cuadrado) {
+    const q = qwenFiles(); if (!q) return null;
+    const [qw, qh] = cuadrado ? [1024, 1024] : vertical ? [768, 1344] : [1344, 768];
+    const n = (c, i) => ({ class_type: c, inputs: i });
+    const txt = 'Turn this grey untextured 3D layout render into a finished cinematic film frame: CALIMA_DESC. Keep exactly the same composition, camera angle, framing, object positions and silhouettes; add real materials, textures, natural lighting and colour. Photorealistic, no text.';
+    return {
+      a_in: n('LoadImage', { image: 'CALIMA_FOTO' }),
+      a_un: n('UNETLoader', { unet_name: q.unet, weight_dtype: 'default' }),
+      a_lo: n('LoraLoaderModelOnly', { model: ['a_un', 0], lora_name: q.lora, strength_model: 1 }),
+      a_ms: n('ModelSamplingAuraFlow', { model: ['a_lo', 0], shift: 3.1 }), a_cn: n('CFGNorm', { model: ['a_ms', 0], strength: 1 }),
+      a_te: n('CLIPLoader', { clip_name: q.te, type: 'qwen_image' }), a_vae: n('VAELoader', { vae_name: q.vae }),
+      a_pos: n('TextEncodeQwenImageEditPlus', { clip: ['a_te', 0], vae: ['a_vae', 0], image1: ['a_in', 0], prompt: txt }),
+      a_neg: n('TextEncodeQwenImageEditPlus', { clip: ['a_te', 0], vae: ['a_vae', 0], image1: ['a_in', 0], prompt: '' }),
+      a_pm: n('FluxKontextMultiReferenceLatentMethod', { conditioning: ['a_pos', 0], reference_latents_method: 'index_timestep_zero' }),
+      a_nm: n('FluxKontextMultiReferenceLatentMethod', { conditioning: ['a_neg', 0], reference_latents_method: 'index_timestep_zero' }),
+      a_lat: n('EmptySD3LatentImage', { width: qw, height: qh, batch_size: 1 }),
+      a_k: n('KSampler', { model: ['a_cn', 0], seed: 42, steps: 4, cfg: 1, sampler_name: 'euler', scheduler: 'simple', positive: ['a_pm', 0], negative: ['a_nm', 0], latent_image: ['a_lat', 0], denoise: 1 }),
+      a_dec: n('VAEDecode', { samples: ['a_k', 0], vae: ['a_vae', 0] }),
+      a_sv: n('SaveImage', { images: ['a_dec', 0], filename_prefix: 'calima/CALIMA_TAG' }),
+    };
+  }
   /** Plantilla de plano con personajes de referencia: la imagen fija la pinta Qwen Edit copiando cara y ropa, y luego se anima igual. */
   function plantillaRef(canta, cont, habla = false) {
     const q = qwenFiles();
@@ -3667,7 +3697,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     if ((modo === 'recrea' || modo === 'maqueta') && !(L.mejDesc || '').trim()) return toast(modo === 'maqueta' ? 'Escribe cómo se ve el plano terminado.' : 'Escribe cómo quieres que se vea el vídeo nuevo.');
     if (!ltxFiles() || !lr) return toast('Falta LTX o su LoRA en el volumen. Actualiza la lista de modelos en Ajustes.', 7000);
     const sello = Date.now().toString(36); const pid = 'sueltos'; const name = `mio-${sello}.mp4`;
-    let g;
+    let g; let aspecto = null;
     if (modo === 'recrea') {
       const dim = await new Promise((ok) => { const v = document.createElement('video'); v.preload = 'metadata'; v.onloadedmetadata = () => { ok([v.videoWidth, v.videoHeight]); URL.revokeObjectURL(v.src); }; v.onerror = () => ok([16, 9]); v.src = URL.createObjectURL(sVid); setTimeout(() => ok([16, 9]), 8000); });
       const r = dim[0] / dim[1];
@@ -3676,7 +3706,8 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     } else if (modo === 'maqueta') {      // Layout to Render: una animación gris (Blender, Godot, Unreal…) pasa a plano terminado con la misma cámara y posiciones
       const dim = await new Promise((ok) => { const v = document.createElement('video'); v.preload = 'metadata'; v.onloadedmetadata = () => { ok([v.videoWidth, v.videoHeight]); URL.revokeObjectURL(v.src); }; v.onerror = () => ok([16, 9]); v.src = URL.createObjectURL(sVid); setTimeout(() => ok([16, 9]), 8000); });
       const r = dim[0] / dim[1];
-      g = ltxFxGraph({ pos: 'CALIMA_DESC', neg: 'grey clay render, untextured, flat shading, blockout, low poly, viewport, wireframe, worst quality, blurry, distorted', w: 1024, h: 576 },      // múltiplos de 64, como pide el LoRA
+      aspecto = aspectoGraph(r < 0.8, r >= 0.8 && r <= 1.25);      // sin Qwen Edit en el volumen, el aspecto sale solo del texto
+      g = ltxFxGraph({ pos: 'CALIMA_DESC', neg: 'grey clay render, untextured, flat shading, blockout, low poly, viewport, wireframe, worst quality, blurry, distorted', w: 1024, h: 576, look: !!aspecto },      // múltiplos de 64, como pide el LoRA
         { files: ltxFiles(), lora: lr, vertical: r < 0.8, cuadrado: r >= 0.8 && r <= 1.25 });
     } else if (modo === 'cq') {      // CQ Enhancer: restaura y afina vídeos viejos, pequeños o borrosos; no necesita texto
       const dim = await new Promise((ok) => { const v = document.createElement('video'); v.preload = 'metadata'; v.onloadedmetadata = () => { ok([v.videoWidth, v.videoHeight]); URL.revokeObjectURL(v.src); }; v.onerror = () => ok([16, 9]); v.src = URL.createObjectURL(sVid); setTimeout(() => ok([16, 9]), 8000); });
@@ -3694,7 +3725,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       sBusy = modo === 'maqueta' ? 'Pasando la maqueta a película: unos 3 minutos por cada 5 segundos' : modo === 'cq' ? 'Mejorando la calidad: unos 2 minutos por cada 5 segundos de vídeo' : modo === 'recrea' ? 'Recreando el vídeo: unos 3 minutos por cada 5 segundos' : modo === 'restore' ? 'Restaurando: unos 12 minutos por cada 5 segundos de vídeo' : modo === 'foley' ? 'Poniéndole sonido: unos 2 minutos por cada 5 segundos de vídeo' : 'Subiendo el detalle: unos 10 minutos por cada 5 segundos de vídeo'; paint();
       let out = null;
       for (let intento = 0; intento < 6 && !out?.saved; intento++) {      // si la gráfica corta el trabajo, se relanza y sigue por el trozo que tocaba
-        try { out = await runJob({ op: 'mejora', pid, name, id: modo === 'restore' ? 'rest' : modo === 'foley' ? 'son' : modo === 'recrea' ? 'rec' : modo === 'cq' ? 'cq' : modo === 'maqueta' ? 'maq' : 'ref', wf: g, desc: (L.mejDesc || '').trim(), trozos: modo === 'foley' ? 12 : 6, audio_nuevo: modo === 'foley' }, 3 * 3600000); }
+        try { out = await runJob({ op: 'mejora', pid, name, id: modo === 'restore' ? 'rest' : modo === 'foley' ? 'son' : modo === 'recrea' ? 'rec' : modo === 'cq' ? 'cq' : modo === 'maqueta' ? 'maq' : 'ref', wf: g, aspecto, desc: (L.mejDesc || '').trim(), trozos: modo === 'foley' ? 12 : 6, audio_nuevo: modo === 'foley' }, 3 * 3600000); }
         catch (e) { if (intento === 5) throw e; }
         if (out?.error && out.error !== 'ia') throw new Error(out.detail?.message || 'La gráfica devolvió un error');
         if (out?.error === 'ia' && intento >= 2) throw new Error(out.detail?.message || 'No salió');
@@ -3756,7 +3787,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         h('button.row', { disabled: working, onclick: () => vidIn.click() }, h('span', sVid ? sVid.name : 'Elegir el vídeo', h('small', sVid ? `${(sVid.size / 1e6).toFixed(1)} MB` : 'Del móvil o del ordenador.')), h('em', sVid ? 'Cambiar' : 'Elegir')),
         h('div.seg', [['cq', 'Mejorar calidad'], ['restore', 'Restaurar'], ['refine', 'Más detalle'], ['foley', 'Ponerle sonido'], ['recrea', 'Recrear'], ['maqueta', 'De maqueta a película']].filter(([k]) => lora(k === 'restore' ? /ic-lora-restore/i : k === 'foley' ? /lora-foley/i : k === 'recrea' ? /ic-lora-union-control/i : k === 'cq' ? /CQ-enhancer-lora-V2/i : k === 'maqueta' ? /ic-lora-layout-to-render/i : /ic-lora-refine-details/i)).map(([k, t]) => h('button', { class: (L.mejModo || 'restore') === k ? 'on' : '', disabled: working, onclick: () => { L.mejModo = k; saveS(); paint(); } }, t))),
         h('p.note', L.mejModo === 'recrea' ? 'Recrear: del vídeo se copian solo las formas y el movimiento, y la IA pinta encima lo que escribas. Para convertir una grabación tuya en otra cosa: tú andando por casa pasa a ser un astronauta en una nave. Sale a 576p, unos 3 minutos de gráfica por cada 5 segundos.' : (L.mejModo || 'restore') === 'restore' ? 'Restaurar: quita compresión, rayas, parpadeo y tonos sepia, y da color y nitidez. Para cine viejo, VHS o vídeos de internet.' : L.mejModo === 'foley' ? 'Ponerle sonido: para vídeo mudo. La IA mira la imagen y le pone efectos de sonido sincronizados, sin música ni voces. Hasta un minuto de vídeo, a unos 2 minutos de gráfica por cada 5 segundos. La imagen no se toca.' : 'Más detalle: para vídeo que ya está limpio pero se ve blando o pequeño.'),
-        L.mejModo === 'maqueta' ? h('p.note', 'Para tus animaciones en gris de Blender, Godot o Unreal (un bloqueo con formas simples vale): mantiene la cámara y dónde está cada cosa, y lo convierte en un plano de película con el aspecto que describas. Mejor a 24 fps.') : null,
+        L.mejModo === 'maqueta' ? h('p.note', 'Para tus animaciones en gris de Blender, Godot o Unreal (un bloqueo con formas simples vale): mantiene la cámara y dónde está cada cosa, y lo convierte en un plano de película con el aspecto que describas. Primero Qwen Edit pinta el primer fotograma ya terminado y LTX sigue desde ahí. Mejor a 24 fps.') : null,
         L.mejModo === 'cq' ? h('p.note', 'CQ Enhancer: limpia y afina vídeos viejos, pequeños o borrosos (grabaciones antiguas, clips de otras IA) sin cambiar lo que pasa. No hace falta escribir nada. Es el más rápido.') : null,
         !['refine', 'cq'].includes(L.mejModo || 'restore') ? h('textarea.inp', { placeholder: L.mejModo === 'maqueta' ? 'Cómo se ve el plano terminado, mejor en inglés y sin decir «3D», «maqueta» ni «clay»: quién o qué sale, materiales, luz y época. «A knight in rusty armor crossing a misty stone bridge at dusk, torchlight, cinematic».' : L.mejModo === 'recrea' ? 'Cómo se ve el vídeo nuevo, mejor en inglés: quién sale, dónde, con qué luz y en qué estilo. «An astronaut in a white suit walking through a spaceship corridor, blue neon light, cinematic».' : L.mejModo === 'foley' ? 'Qué se oye, mejor en inglés: «footsteps on gravel, a door slams, distant traffic». Si lo dejas vacío, la IA se guía solo por la imagen.' : 'Describe la escena, mejor en inglés: época, sitio, luz, quién sale y de qué color son las cosas. La IA colorea y reconstruye a partir de esto.', value: L.mejDesc || '', style: { minHeight: '70px' }, disabled: working, oninput: (e) => { L.mejDesc = e.target.value; saveS(); } }) : null,
         h('button.btn', { disabled: working || !sVid, style: { width: '100%' }, onclick: mejoraGo }, L.mejModo === 'maqueta' ? 'Pasar a película' : L.mejModo === 'cq' ? 'Mejorar la calidad' : L.mejModo === 'recrea' ? 'Recrear el vídeo' : (L.mejModo || 'restore') === 'restore' ? 'Restaurar el vídeo' : L.mejModo === 'foley' ? 'Ponerle sonido' : 'Subirle el detalle'),
