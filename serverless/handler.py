@@ -2103,6 +2103,10 @@ def _p_planos(c, frm, count, total, sung, notes, antes, act=None, mem="", voc=No
         campo = ',"say":"NAME: line"'
         reglas_habla = ('- "say": the ONE line a character speaks aloud in this shot, in Spanish, under 12 words, written as NAME: line. Take the lines from the script in the director notes, '
                         'in the same order, spreading them along the shots; use "" when nobody speaks. A shot where someone speaks must be a medium shot or close-up of that character with the face and mouth clearly visible.\n')
+        if _TAGS_VOZ[0]:                            # la voz la pone ElevenLabs (Eleven v4): una etiqueta en inglés entre corchetes dirige la interpretación
+            reglas_habla += ('- The voices are performed by a voice actor model that follows audio tags. When the scene calls for it, start the line (after NAME:) with ONE short tag in English '
+                             'in square brackets that directs the delivery, e.g. [whispering], [shouting], [laughing], [sigh], [crying], [nervous], [angry], [sarcastic], [excited], [softly], '
+                             '[under his breath], [pause]. Never more than two tags per line, and none when a neutral delivery fits.\n')
     if act.get("on"):
         campo = ',"act":"sing|dance|none"'
         quien = act.get("singer") or "the main character"
@@ -2974,6 +2978,19 @@ def op_vertical(inp):
     return {"file": os.path.basename(dst), "size": os.path.getsize(dst), "modo": modo, "fotogramas": j, "cortes": len(cortes), "seconds": round(time.time() - t0, 1)}
 
 
+def _mete_voz(clip, voz):
+    """Pone la voz grabada (ElevenLabs) en el clip: encima del sonido del plano, que queda bajito. Si el clip no trae sonido, va sola."""
+    tmp = clip + ".voz.mp4"
+    base = [_ffmpeg(), "-y", "-loglevel", "error", "-i", clip, "-i", voz]
+    for cmd in (base + ["-filter_complex", "[0:a]volume=0.3[a0];[1:a]apad[a1];[a0][a1]amix=inputs=2:duration=first:normalize=0[a]", "-map", "0:v", "-map", "[a]"],
+                base + ["-filter_complex", "[1:a]apad[a]", "-map", "0:v", "-map", "[a]", "-shortest"]):
+        r = subprocess.run(cmd + ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", tmp], capture_output=True, text=True, timeout=120)
+        if r.returncode == 0 and os.path.isfile(tmp) and os.path.getsize(tmp) > 1000:
+            os.replace(tmp, clip)
+            return True
+    return False
+
+
 def _mejor_toma(pid, est, name, c):
     """Después de repetir los planos en los que la cara no se parecía: de las dos tomas se queda la que más se parece a la referencia."""
     for i, s in enumerate(est["shots"]):
@@ -3105,6 +3122,7 @@ def op_portada(inp):
 
 def op_director(inp, avisa=lambda d: None):
     _HABLA[0] = bool(inp.get("habla"))
+    _TAGS_VOZ[0] = bool(inp.get("voces_pj"))
     pt = inp.get("parte")
     _PARTE[0] = None
     if isinstance(pt, list) and len(pt) == 2 and int(pt[1]) > 1:      # ×2 o ×3: esta gráfica es una de varias rodando el mismo proyecto
@@ -3325,6 +3343,21 @@ def op_director(inp, avisa=lambda d: None):
                     pass
                 est["shots"][k_].pop("boceto", None)
                 est["shots"][k_]["seed"] = int(est["shots"][k_].get("seed") or 0) + 7919      # otra semilla: otra imagen
+    # voces propias (ElevenLabs): las frases las graba la app con la voz de cada personaje antes de animar los planos
+    voces_pj = {str(k).strip().lower() for k, v in (inp.get("voces_pj") or {}).items() if v}
+    if voces_pj and not inp.get("voces_listas"):
+        faltan = []
+        for i_, s_ in enumerate(est["shots"]):
+            m_ = re.match(r"^\s*([^:]{1,30}):\s*(.+)$", str(s_.get("say") or ""))
+            if not m_ or s_.get("state") == "done":
+                continue
+            quien = re.sub(r"^(?:the|el|la)\s+", "", m_.group(1).strip(), flags=re.I)
+            if quien.lower() in voces_pj and not os.path.isfile(_pfile(pid, "voz-%03d.mp3" % (i_ + 1))):
+                faltan.append({"n": i_ + 1, "quien": quien, "frase": m_.group(2).strip().strip('"«»')})
+        if faltan:
+            _estado_write(pid, est)
+            paso("voces", "Las frases van con la voz de cada personaje")
+            return {"voces_pj": faltan, "estado": est, "seconds": round(time.time() - t0, 1)}
     try:
         _refs_al_estilo(pid, c, inp, look_en, paso)
     except Exception as exc:
@@ -3381,7 +3414,7 @@ def op_director(inp, avisa=lambda d: None):
                      "dance": "the person dances to the beat of the music with energetic, rhythmic full body moves"}.get(act, "")
             dice = ""
             if s.get("say"):                        # la frase va entre comillas y en español: LTX la pone en boca del personaje y la graba
-                frase = re.sub(r'^[^:]{1,30}:\s*', "", s["say"]).strip(' "«»')
+                frase = re.sub(r"\s*\[[^\]]{1,40}\]\s*", " ", re.sub(r'^[^:]{1,30}:\s*', "", s["say"])).strip(' "«»')
                 if frase:
                     dice = 'The character in the shot speaks in Spanish with a clear natural voice and accurate lip movement, saying: "%s"' % frase.replace('"', "'")
             motion = ". ".join(x for x in (extra, s["motion"], dice, voc["camaras"].get(s.get("cam") or "", ""),
@@ -3390,7 +3423,9 @@ def op_director(inp, avisa=lambda d: None):
             if stop:
                 s["state"], s["note"] = "blocked", stop
                 continue
-            canta = act == "sing" and puede_voz and audio and not s.get("sin_voz")
+            voz_say = "voz-%03d.mp3" % (i + 1)
+            habla_voz = bool(s.get("say")) and puede_voz and os.path.isfile(_pfile(pid, voz_say)) and not s.get("sin_voz")
+            canta = (act == "sing" and puede_voz and audio and not s.get("sin_voz")) or habla_voz
             if not inp.get("storyboard"):
                 paso("planos", "Generando el plano %d de %d%s" % (i + 1, total, " (canta)" if canta else " (baila)" if act == "dance" else ""))
             tag = "%s-%03d-%d" % (pid, i + 1, int(time.time()))
@@ -3552,7 +3587,8 @@ def op_director(inp, avisa=lambda d: None):
                     s["sin_mov"] = json.dumps(out.get("detail") or (res_g.stderr or "")[-200:] or "sin clip", ensure_ascii=False)[:200]
                     out = {}
             # los labios se mueven mejor oyendo solo la voz; la canción entera se pone luego en el montaje
-            corte_voz = [{"pid": pid, "name": _voz(pid, audio) if inp.get("voces", True) else audio, "start": start + i * shot_len, "duration": shot_len, "as": tag + ".wav"}] if canta else []
+            corte_voz = ([{"pid": pid, "name": voz_say, "start": 0, "duration": shot_len, "as": tag + ".wav"}] if habla_voz else
+                         [{"pid": pid, "name": _voz(pid, audio) if inp.get("voces", True) else audio, "start": start + i * shot_len, "duration": shot_len, "as": tag + ".wav"}] if canta else [])
             # continuidad: si el plano anterior es del mismo sitio, este nace de su último fotograma (mismo estilo, misma luz, misma gente)
             tpl_cont = inp.get("plano_cont")
             if (isinstance(tpl_cont, dict) and inp.get("continuidad") and i > 0 and not canta and act != "dance" and not s.get("sin_cont") and not out.get("saved")
@@ -3651,6 +3687,9 @@ def op_director(inp, avisa=lambda d: None):
             if out.get("saved"):
                 s["motor"] = motor
                 s["state"], s["secs"] = "done", out.get("seconds")
+                if habla_voz:                         # la voz grabada va en el propio plano: el montaje la coge con el sonido de los planos
+                    _mete_voz(_pfile(pid, name(i)), _pfile(pid, voz_say))
+                    s["motor"] = motor + " + voz propia"
                 s.pop("note", None)
                 if i == semilla_ref and not prota.get("ref"):
                     _autoref(pid, dst, prota)
@@ -3745,6 +3784,7 @@ def op_director(inp, avisa=lambda d: None):
 
 
 _HABLA = [False]
+_TAGS_VOZ = [False]       # hay voces propias (ElevenLabs): las frases pueden llevar etiquetas de interpretación
 
 
 def op_estado(inp):
