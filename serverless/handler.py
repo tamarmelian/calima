@@ -2345,6 +2345,226 @@ def op_parecido(inp):
     return {"notas": notas, "umbral": CARA_UMBRAL, "reconocedor": bool(_caras()), "seconds": round(time.time() - t0, 2)}
 
 
+# ---------------------------------------------------------------- ID entrenado de un personaje (como el Soul ID de Higgsfield)
+# (prompt para Qwen Edit, pie de foto para el entreno, usa el LoRA de ángulos, se le ve la cara)
+_PJ_DATASET = [
+    ("<sks> front view eye-level shot close-up", "close-up portrait, front view", True, True),
+    ("<sks> front-left quarter view eye-level shot close-up", "close-up, three-quarter view from the left", True, True),
+    ("<sks> front-right quarter view eye-level shot close-up", "close-up, three-quarter view from the right", True, True),
+    ("<sks> left side view eye-level shot close-up", "close-up, side profile", True, None),
+    ("<sks> front view low-angle shot medium shot", "medium shot from a low angle", True, True),
+    ("<sks> front view high-angle shot medium shot", "medium shot from a high angle", True, True),
+    ("<sks> back view eye-level shot medium shot", "medium shot from behind", True, False),
+    ("<sks> front-right quarter view eye-level shot wide shot", "full body, three-quarter view", True, None),
+    ("close-up portrait, smiling warmly, plain light grey studio background, soft even light", "close-up portrait, smiling, plain grey studio background, soft light", False, True),
+    ("close-up, laughing, in a cozy kitchen, warm morning light from a window", "close-up, laughing, kitchen, warm window light", False, True),
+    ("close-up, serious and focused expression, city street at night with neon lights, shallow depth of field", "close-up, serious, city street at night, neon lights", False, True),
+    ("close-up, sad expression with teary eyes, rainy window behind, cold blue light", "close-up, sad, rainy window, cold blue light", False, True),
+    ("close-up, angry expression, shouting, harsh side light, black background", "close-up, angry, shouting, black background", False, True),
+    ("medium close-up, looking over the shoulder back at the camera, dark moody background, rim light", "medium close-up, looking over the shoulder, dark background, rim light", False, True),
+    ("medium shot, arms crossed, confident, modern office, daylight", "medium shot, arms crossed, office, daylight", False, True),
+    ("medium shot, sitting at a cafe table holding a cup, wearing a plain white t-shirt, relaxed smile", "medium shot, sitting at a cafe, wearing a plain white t-shirt", False, True),
+    ("medium shot, walking on a beach at golden hour, wind in the hair", "medium shot, walking on a beach, golden hour", False, True),
+    ("medium shot, wearing an elegant dark suit, on a rooftop at sunset with the city behind", "medium shot, wearing an elegant dark suit, rooftop at sunset", False, True),
+    ("medium shot, surprised expression, in a forest with dappled light", "medium shot, surprised, forest, dappled light", False, True),
+    ("full body standing, front view, plain white studio background, even light", "full body, standing, white studio background", False, None),
+    ("full body sitting on stone steps, wearing jeans and a grey hoodie, overcast day", "full body, sitting on steps, wearing jeans and a grey hoodie", False, None),
+    ("full body walking towards the camera on a desert road, hard light", "full body, walking on a desert road, hard light", False, None),
+]
+
+
+def _qwen_edit_wf(q, prompt, angulos, lado, semilla, img="pj-ref.jpg"):
+    """Grafo de Qwen Image Edit 2511 (4 pasos) sobre una imagen: el mismo que usa la app para retocar un plano."""
+    n = lambda c, i: {"class_type": c, "inputs": i}
+    wf = {"e_in": n("LoadImage", {"image": img}),
+          "e_un": n("UNETLoader", {"unet_name": q["unet"], "weight_dtype": "default"}),
+          "e_lo": n("LoraLoaderModelOnly", {"model": ["e_un", 0], "lora_name": q["lora"], "strength_model": 1})}
+    top = "e_lo"
+    if angulos and q.get("angulos"):
+        wf["e_la"] = n("LoraLoaderModelOnly", {"model": ["e_lo", 0], "lora_name": q["angulos"], "strength_model": 1})
+        top = "e_la"
+    wf.update({
+        "e_ms": n("ModelSamplingAuraFlow", {"model": [top, 0], "shift": 3.1}),
+        "e_cn": n("CFGNorm", {"model": ["e_ms", 0], "strength": 1}),
+        "e_te": n("CLIPLoader", {"clip_name": q["te"], "type": "qwen_image"}),
+        "e_vae": n("VAELoader", {"vae_name": q["vae"]}),
+        "e_pos": n("TextEncodeQwenImageEditPlus", {"clip": ["e_te", 0], "vae": ["e_vae", 0], "image1": ["e_in", 0], "prompt": prompt}),
+        "e_neg": n("TextEncodeQwenImageEditPlus", {"clip": ["e_te", 0], "vae": ["e_vae", 0], "image1": ["e_in", 0], "prompt": ""}),
+        "e_pm": n("FluxKontextMultiReferenceLatentMethod", {"conditioning": ["e_pos", 0], "reference_latents_method": "index_timestep_zero"}),
+        "e_nm": n("FluxKontextMultiReferenceLatentMethod", {"conditioning": ["e_neg", 0], "reference_latents_method": "index_timestep_zero"}),
+        "e_lat": n("EmptySD3LatentImage", {"width": lado, "height": lado, "batch_size": 1}),
+        "e_k": n("KSampler", {"model": ["e_cn", 0], "seed": semilla, "steps": 4, "cfg": 1, "sampler_name": "euler", "scheduler": "simple",
+                              "positive": ["e_pm", 0], "negative": ["e_nm", 0], "latent_image": ["e_lat", 0], "denoise": 1}),
+        "e_dec": n("VAEDecode", {"samples": ["e_k", 0], "vae": ["e_vae", 0]}),
+        "e_sv": n("SaveImage", {"images": ["e_dec", 0], "filename_prefix": "calima/pjds"})})
+    return wf
+
+
+def _ruta_lora(nombre):
+    return os.path.join(COMFY, "models", "loras", *str(nombre).split("/"))
+
+
+def op_entrena(inp, avisa):
+    """Entrena el ID de un personaje: a partir de su foto saca unas 20 imágenes suyas con Qwen Edit (ángulos, gestos, sitios y ropas),
+    tira las que no se parecen (reconocedor facial), entrena un LoRA de Qwen-Image con su palabra clave y lo prueba.
+    Entrada: {nombre, ref (base64), clase, dibujo, qwen: {unet, lora, te, vae, angulos}, imagen: {unet, te, vae, rayo}, pasos, rango, lr, lado}."""
+    t0 = time.time()
+    q, qi = inp.get("qwen") or {}, inp.get("imagen") or {}
+    if not all(q.get(k) for k in ("unet", "lora", "te", "vae")) or not qi.get("unet"):
+        return {"error": "invalid", "detail": {"message": "Faltan Qwen Image Edit o Qwen-Image en el volumen"}}
+    import unicodedata
+    nombre = str(inp.get("nombre") or "personaje").strip()[:40]
+    base = re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFD", nombre.lower()).encode("ascii", "ignore").decode())[:12] or "pj"
+    slug = inp.get("slug") or "%s%s" % (base, uuid.uuid4().hex[:4])
+    slug = re.sub(r"[^a-z0-9]", "", slug)[:20]
+    trig = "clm" + slug                                  # una palabra que el modelo no conoce: se llena con la cara del personaje
+    clase = re.sub(r"[^a-z ]", "", str(inp.get("clase") or "person").lower()).strip()[:20] or "person"
+    pid = "pj-" + slug
+    dibujo = bool(inp.get("dibujo"))
+    prueba = inp.get("prueba") or {}
+    lado = int(inp.get("lado") or 1024)
+    pasos = int(prueba.get("pasos") or inp.get("pasos") or 1000)
+    total = 3 + len(_PJ_DATASET)
+
+    def aviso(fase, msg, hechos=0):
+        avisa({"fase": fase, "msg": msg, "hechos": hechos, "total": total, "gpu": _gpu_nombre(), "trig": trig})
+
+    # 1. la foto de referencia
+    from PIL import Image
+    ref = _pfile(pid, "ref.jpg")
+    try:
+        Image.open(io.BytesIO(base64.b64decode(inp.get("ref") or ""))).convert("RGB").save(ref, "JPEG", quality=95)
+    except Exception:
+        return {"error": "invalid", "detail": {"message": "No llegó bien la foto del personaje"}}
+    if not dibujo and _parecido(ref, ref) is None:
+        return {"error": "invalid", "detail": {"message": "En la foto no se ve una cara clara y de buen tamaño: usa un retrato o un plano medio de frente."}}
+    shutil.copyfile(ref, os.path.join(COMFY, "input", "pj-ref.jpg"))
+    im = Image.open(ref).convert("RGB")                  # la foto también entra en el entreno: a 1024 como mucho y en múltiplos de 16
+    im.thumbnail((1024, 1024), Image.LANCZOS)
+    im = im.crop((0, 0, im.width - im.width % 16, im.height - im.height % 16))
+
+    # 2. el dataset: el personaje en otros ángulos, gestos, sitios y ropas
+    medio = "Keep the same art style as the image." if dibujo else "Realistic photo, natural skin texture, sharp focus on the face."
+    lista = _PJ_DATASET[: int(prueba.get("n") or len(_PJ_DATASET))]
+    hechas = []
+    for k, (orden, pie, ang, cara) in enumerate(lista):
+        aviso("dataset", "Sacando a %s en otros ángulos y sitios: %d de %d" % (nombre, k + 1, len(lista)), k)
+        if ang and q.get("angulos"):
+            texto = orden
+        else:
+            if ang:                                     # sin el LoRA de ángulos: se pide con palabras
+                orden = pie
+            ropa = "" if "wearing" in orden else ", and the same clothes"
+            texto = ("Create a new picture of the same person from the image: keep exactly the same face, facial features, skin tone, hairstyle and hair color%s. %s. %s"
+                     % (ropa, orden[0].upper() + orden[1:], medio))
+        r = run_prompt({"workflow": _qwen_edit_wf(q, texto, ang, lado, 1000 + k * 7919), "timeout": 600})
+        img = next((x for x in r.get("images") or [] if str(x.get("mime", "")).startswith("image/")), None)
+        if not img:
+            continue
+        dst = _pfile(pid, "d%03d.png" % (k + 1))
+        with open(dst, "wb") as fh:
+            fh.write(base64.b64decode(img["data"]))
+        hechas.append({"f": dst, "pie": pie, "cara": cara})
+
+    # 3. el control de calidad: fuera las que no se parecen
+    aviso("dataset", "Comprobando que se parece en todas", len(lista))
+    umbral = float(inp.get("umbral") or 0.42)
+    for x in hechas:
+        x["nota"] = None if dibujo else _parecido(ref, x["f"])
+    buenas = [x for x in hechas if dibujo or (x["nota"] is not None and x["nota"] >= umbral) or (x["nota"] is None and x["cara"] is not True)]
+    if len(buenas) < min(10, len(hechas)) and not dibujo:          # pocas: se afloja un poco el listón
+        buenas = [x for x in hechas if (x["nota"] is not None and x["nota"] >= 0.33) or (x["nota"] is None and x["cara"] is not True)]
+    if len(buenas) < min(8, len(lista)):
+        return {"error": "execution", "detail": {"message": "Solo salieron %d imágenes en las que se parece: prueba con una foto más nítida y de frente." % len(buenas)},
+                "notas": [x["nota"] for x in hechas]}
+    carpeta = "pjds-" + slug
+    ds = os.path.join(COMFY, "input", carpeta)
+    shutil.rmtree(ds, ignore_errors=True)
+    os.makedirs(ds, exist_ok=True)
+    im.save(os.path.join(ds, "000.png"))
+    with open(os.path.join(ds, "000.txt"), "w") as fh:
+        fh.write("%s, a %s" % (trig, clase))
+    for k, x in enumerate(buenas):
+        shutil.copyfile(x["f"], os.path.join(ds, "%03d.png" % (k + 1)))
+        with open(os.path.join(ds, "%03d.txt" % (k + 1)), "w") as fh:
+            fh.write("%s, a %s, %s" % (trig, clase, x["pie"]))
+
+    # 4. el entreno
+    destino = "calima-pj/%s.safetensors" % slug
+    n = lambda c, i: {"class_type": c, "inputs": i}
+    tr = {"model": ["t_ms", 0], "latents": ["t_mk", 0], "positive": ["t_mk", 1], "batch_size": 1, "grad_accumulation_steps": 1, "steps": pasos,
+          "learning_rate": float(inp.get("lr") or 2e-4), "rank": int(inp.get("rango") or 16), "optimizer": "AdamW", "loss_function": "MSE", "seed": 42,
+          "training_dtype": "bf16", "lora_dtype": "bf16", "algorithm": "LoRA", "gradient_checkpointing": True, "checkpoint_depth": 1,
+          "existing_lora": "[None]", "bucket_mode": True, "bypass_mode": False, "offloading": bool(inp.get("offloading", True)), "quantized_backward": True}
+    wf = {"t_un": n("UNETLoader", {"unet_name": qi["unet"], "weight_dtype": "default"}),
+          "t_ms": n("ModelSamplingAuraFlow", {"model": ["t_un", 0], "shift": 3.1}),
+          "t_te": n("CLIPLoader", {"clip_name": qi.get("te") or q["te"], "type": "qwen_image"}),
+          "t_vae": n("VAELoader", {"vae_name": qi.get("vae") or q["vae"]}),
+          "t_ds": n("LoadImageTextDataSetFromFolder", {"folder": carpeta}),
+          "t_rs": n("ResizeImagesByLongerEdge", {"images": ["t_ds", 0], "longer_edge": int(inp.get("lado_entreno") or 768)}),
+          "t_mk": n("MakeTrainingDataset", {"images": ["t_rs", 0], "texts": ["t_ds", 1], "clip": ["t_te", 0], "vae": ["t_vae", 0]}),
+          "t_tr": n("TrainLoraNode", tr),
+          "t_sv": n("SaveLoRA", {"lora": ["t_tr", 0], "prefix": "loras/calima-pj/" + slug, "steps": ["t_tr", 2]})}
+    import threading
+    res, t1 = {}, time.time()
+    hilo = threading.Thread(target=lambda: res.update(run_prompt({"workflow": wf, "timeout": int(inp.get("tope") or 6000)})), daemon=True)
+    hilo.start()
+    while hilo.is_alive():
+        hilo.join(20)
+        aviso("entreno", "Entrenando el ID de %s: %d min" % (nombre, int((time.time() - t1) // 60)), len(lista) + 1)
+    t_entreno = round(time.time() - t1, 1)
+    if res.get("error"):
+        return {"error": "execution", "detail": res.get("detail") or {"message": "El entreno falló"}, "seconds_entreno": t_entreno}
+    hecho = None
+    for raiz in (os.path.join(COMFY, "output", "loras", "calima-pj"), os.path.join(COMFY, "models", "loras", "calima-pj")):
+        if os.path.isdir(raiz):
+            for f in sorted(os.listdir(raiz), key=lambda f: os.path.getmtime(os.path.join(raiz, f)), reverse=True):
+                if f.startswith(slug) and f.endswith(".safetensors") and os.path.getmtime(os.path.join(raiz, f)) >= t1:
+                    hecho = os.path.join(raiz, f)
+                    break
+        if hecho:
+            break
+    if not hecho:
+        return {"error": "execution", "detail": {"message": "El entreno acabó pero no encuentro el LoRA"}, "seconds_entreno": t_entreno}
+    os.makedirs(os.path.dirname(_ruta_lora(destino)), exist_ok=True)
+    shutil.move(hecho, _ruta_lora(destino))
+    shutil.rmtree(ds, ignore_errors=True)
+
+    # 5. la prueba: dos imágenes nuevas solo con su palabra clave
+    aviso("prueba", "Probando el ID de %s" % nombre, total - 1)
+    fotos, notas = [], []
+    for k, escena in enumerate(("close-up portrait, looking at the camera, soft window light", "medium shot, walking down a city street at night, neon lights")):
+        texto = "%s, a %s, %s.%s" % (trig, clase, escena, "" if dibujo else " Realistic cinematic photo.")
+        g = {"p_un": n("UNETLoader", {"unet_name": qi["unet"], "weight_dtype": "default"}),
+             "p_pj": n("LoraLoaderModelOnly", {"model": ["p_un", 0], "lora_name": destino, "strength_model": 1}),
+             "p_te": n("CLIPLoader", {"clip_name": qi.get("te") or q["te"], "type": "qwen_image"}),
+             "p_vae": n("VAELoader", {"vae_name": qi.get("vae") or q["vae"]}),
+             "p_pos": n("CLIPTextEncode", {"clip": ["p_te", 0], "text": texto}),
+             "p_neg": n("CLIPTextEncode", {"clip": ["p_te", 0], "text": ""}),
+             "p_lat": n("EmptySD3LatentImage", {"width": 1024, "height": 1024, "batch_size": 1}),
+             "p_dec": n("VAEDecode", {"samples": ["p_k", 0], "vae": ["p_vae", 0]}),
+             "p_sv": n("SaveImage", {"images": ["p_dec", 0], "filename_prefix": "calima/pjprueba"})}
+        top = "p_pj"
+        if qi.get("rayo"):
+            g["p_ry"] = n("LoraLoaderModelOnly", {"model": ["p_pj", 0], "lora_name": qi["rayo"], "strength_model": 1})
+            top = "p_ry"
+        g["p_ms"] = n("ModelSamplingAuraFlow", {"model": [top, 0], "shift": 3.1})
+        g["p_k"] = n("KSampler", {"model": ["p_ms", 0], "seed": 77 + k, "steps": 4 if qi.get("rayo") else 30, "cfg": 1 if qi.get("rayo") else 4,
+                                  "sampler_name": "euler", "scheduler": "simple", "positive": ["p_pos", 0], "negative": ["p_neg", 0], "latent_image": ["p_lat", 0], "denoise": 1})
+        r = run_prompt({"workflow": g, "timeout": 600})
+        img = next((x for x in r.get("images") or [] if str(x.get("mime", "")).startswith("image/")), None)
+        if img:
+            f = _pfile(pid, "prueba%d.png" % (k + 1))
+            with open(f, "wb") as fh:
+                fh.write(base64.b64decode(img["data"]))
+            notas.append(None if dibujo else _parecido(ref, f))
+            fotos.append({"name": "prueba%d.jpg" % (k + 1), "mime": "image/jpeg", "data": base64.b64encode(_to_jpeg(base64.b64decode(img["data"]), 88, 0.5)).decode()})
+    validas = [x for x in notas if x is not None]
+    return {"lora": destino, "trig": trig, "clase": clase, "slug": slug, "pid": pid, "dataset": len(buenas) + 1, "descartadas": len(hechas) - len(buenas),
+            "notas_dataset": [x["nota"] for x in hechas], "parecido": round(sum(validas) / len(validas) * 100) if validas else None,
+            "images": fotos, "seconds_entreno": t_entreno, "pasos": pasos, "seconds": round(time.time() - t0, 1)}
+
+
 def _mejor_toma(pid, est, name, c):
     """Después de repetir los planos en los que la cara no se parecía: de las dos tomas se queda la que más se parece a la referencia."""
     for i, s in enumerate(est["shots"]):
@@ -3801,6 +4021,14 @@ def _handler(job):
                 except Exception:
                     pass
             return op_director(inp, avisa)
+        if op == "entrena":
+            def avisa(data):
+                try:
+                    import runpod
+                    runpod.serverless.progress_update(job, data)
+                except Exception:
+                    pass
+            return op_entrena(inp, avisa)
         if op == "podcast":
             def avisa(data):
                 try:
