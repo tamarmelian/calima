@@ -661,6 +661,52 @@ export const LTX_MOV = [
   { id: 'estruja', name: 'Mano gigante que lo estruja', rx: /ltx2-handsquish/i, fuerza: 1, hint: 'Una mano enorme entra, coge lo principal del plano y lo aprieta como un juguete blando.',
     pre: 'handsquish. A gigantic long human arm appears from the side, stretches all the way to the main subject, grabs it and squishes it in the hand like a soft toy. ' },
 ];
+/** Doblaje (LoRA Dub It de LTX): el plano dice otra frase u otro idioma. Mueve los labios y genera la voz nueva imitando la que tenía el plano.
+ * Dos pasadas como los planos de LTX: la primera a la mitad de tamaño y la segunda al tamaño del plano. Un solo hablante por plano. */
+export function ltxDubGraph({ files, lora, ratio = '16:9' }) {
+  const [w, hh] = LTX_SIZES[ratio] || LTX_SIZES['16:9'];
+  const n = (c, i) => ({ class_type: c, inputs: i });
+  const guia = (pos, neg, lat, img) => n('LTXAddVideoICLoRAGuide', { positive: pos, negative: neg, vae: ['d_vv', 0], latent: lat, image: img, frame_idx: 0, strength: 1, latent_downscale_factor: 1, crop: 'disabled', use_tiled_encode: true, tile_size: 256, tile_overlap: 64 });
+  return {
+    d_te: n('CLIPLoader', { clip_name: files.te, type: 'ltxv', device: 'default' }),
+    d_pos: n('CLIPTextEncode', { clip: ['d_te', 0], text: 'CALIMA_DESC' }),
+    d_neg: n('CLIPTextEncode', { clip: ['d_te', 0], text: 'pc game, console game, video game, cartoon, childish, ugly, worst quality, blurry, distorted, subtitles, text' }),
+    d_un: n('UNETLoader', { unet_name: files.unet, weight_dtype: 'default' }),
+    d_lo: n('LTXICLoRALoaderModelOnly', { model: ['d_un', 0], lora_name: lora, strength_model: 1 }),
+    d_vv: n('VAELoader', { vae_name: files.vv }), d_va: n('VAELoader', { vae_name: files.va }),
+    d_in: n('LoadVideo', { file: 'CALIMA_VID' }), d_c: n('GetVideoComponents', { video: ['d_in', 0] }),
+    d_cond: n('LTXVConditioning', { positive: ['d_pos', 0], negative: ['d_neg', 0], frame_rate: ['d_c', 2] }),
+    d_r1: n('ImageScale', { image: ['d_c', 0], upscale_method: 'area', width: w / 2, height: hh / 2, crop: 'center' }),
+    d_r2: n('ImageScale', { image: ['d_c', 0], upscale_method: 'area', width: w, height: hh, crop: 'center' }),
+    d_lat: n('EmptyLTXVLatentVideo', { width: w / 2, height: hh / 2, length: 121, batch_size: 1 }),
+    d_g1: guia(['d_cond', 0], ['d_cond', 1], ['d_lat', 0], ['d_r1', 0]),
+    d_ae: n('LTXVAudioVAEEncode', { audio: ['d_c', 1], audio_vae: ['d_va', 0] }),
+    d_rt1: n('LTXVSetAudioRefTokens', { positive: ['d_g1', 0], negative: ['d_g1', 1], audio_latent: ['d_ae', 0] }),
+    d_la: n('LTXVEmptyLatentAudio', { audio_vae: ['d_va', 0], frames_number: 121, frame_rate: 24, batch_size: 1 }),
+    d_cat1: n('LTXVConcatAVLatent', { video_latent: ['d_g1', 2], audio_latent: ['d_la', 0] }),
+    d_n1: n('RandomNoise', { noise_seed: 43 }), d_ks: n('KSamplerSelect', { sampler_name: 'euler' }),
+    d_s1: n('ManualSigmas', { sigmas: '1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0' }),
+    d_gd1: n('CFGGuider', { model: ['d_lo', 0], positive: ['d_rt1', 0], negative: ['d_rt1', 1], cfg: 1 }),
+    d_k1: n('SamplerCustomAdvanced', { noise: ['d_n1', 0], guider: ['d_gd1', 0], sampler: ['d_ks', 0], sigmas: ['d_s1', 0], latent_image: ['d_cat1', 0] }),
+    d_sp1: n('LTXVSeparateAVLatent', { av_latent: ['d_k1', 0] }),
+    d_cr1: n('LTXVCropGuides', { positive: ['d_g1', 0], negative: ['d_g1', 1], latent: ['d_sp1', 0] }),
+    d_um: n('LatentUpscaleModelLoader', { model_name: 'ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors' }),
+    d_up: n('LTXVLatentUpsampler', { samples: ['d_cr1', 2], upscale_model: ['d_um', 0], vae: ['d_vv', 0] }),
+    d_rt2: n('LTXVSetAudioRefTokens', { positive: ['d_cr1', 0], negative: ['d_cr1', 1], audio_latent: ['d_sp1', 1] }),
+    d_g2: guia(['d_rt2', 0], ['d_rt2', 1], ['d_up', 0], ['d_r2', 0]),
+    d_cat2: n('LTXVConcatAVLatent', { video_latent: ['d_g2', 2], audio_latent: ['d_rt2', 2] }),
+    d_n2: n('RandomNoise', { noise_seed: 42 }),
+    d_s2: n('ManualSigmas', { sigmas: '0.909375, 0.725, 0.421875, 0.0' }),
+    d_gd2: n('CFGGuider', { model: ['d_lo', 0], positive: ['d_g2', 0], negative: ['d_g2', 1], cfg: 1 }),
+    d_k2: n('SamplerCustomAdvanced', { noise: ['d_n2', 0], guider: ['d_gd2', 0], sampler: ['d_ks', 0], sigmas: ['d_s2', 0], latent_image: ['d_cat2', 0] }),
+    d_sp2: n('LTXVSeparateAVLatent', { av_latent: ['d_k2', 0] }),
+    d_cr2: n('LTXVCropGuides', { positive: ['d_g2', 0], negative: ['d_g2', 1], latent: ['d_sp2', 0] }),
+    d_dec: n('VAEDecodeTiled', { samples: ['d_cr2', 2], vae: ['d_vv', 0], tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 8 }),
+    d_ad: n('LTXVAudioVAEDecode', { samples: ['d_sp2', 1], audio_vae: ['d_va', 0] }),
+    d_v: n('CreateVideo', { images: ['d_dec', 0], audio: ['d_ad', 0], fps: ['d_c', 2] }),
+    d_s: n('SaveVideo', { video: ['d_v', 0], filename_prefix: 'calima/CALIMA_TAG', format: 'mp4', codec: 'h264' }),
+  };
+}
 /** Plano con hoja de referencia (LoRA Ingredients de LTX): la cara y la ropa salen de la hoja que monta el servidor; el texto solo cuenta la acción. */
 export function ltxIngGraph({ files, lora, ratio }) {
   const [w, hh] = ratio === '9:16' ? [448, 768] : ratio === '1:1' ? [576, 576] : [768, 448];
@@ -2058,6 +2104,48 @@ Use one to three characters. All characters are adults.`;
     } catch (e) { toast(e.message || explain(e), 8000); return null; }
     finally { busy = ''; paint(); }
   }
+  /** Doblar a otro idioma (LoRA Dub It de LTX): cada plano con frase la dice traducida, con labios nuevos y una voz que imita la que tenía. */
+  const LENG_EN = { es: 'Spanish', en: 'English', pt: 'Portuguese', fr: 'French', it: 'Italian', de: 'German', ca: 'Catalan', gl: 'Galician', eu: 'Basque', nl: 'Dutch', ja: 'Japanese', zh: 'Chinese', ar: 'Arabic' };
+  const dubLora = () => (ltxFiles() ? lora(/ic-lora-dubit|ic-lora-lipdub/i) : null);
+  const conFrases = () => D.shots.map((x, i) => [i + 1, x]).filter(([, x]) => x.state === 'done' && /^[^:]{1,40}:\s*\S/.test(x.say || ''));
+  function dobladoSheet() {
+    ctx.sheet('Doblar a otro idioma', (sh) => {
+      const s = h('select', { 'aria-label': 'Idioma' }, voces.IDIOMAS.filter(([c]) => LENG_EN[c]).map(([c, t]) => h('option', { value: c, selected: c === 'en' }, t)));
+      sh.body.append(
+        h('p.note', `Cada personaje dice su frase en el idioma que elijas: LTX le mueve los labios y saca la voz nueva imitando la que tenía. Los planos sin frase no se tocan. Sale aparte en la galería. Hay ${conFrases().length} planos con frase: unos 2 minutos de gráfica por cada uno.`),
+        s,
+        h('button.btn', { onclick: () => { sh.close(); doblar(s.value); } }, '🌍 Doblar'),
+        h('p.note', 'Un solo hablante por plano. Sale mejor si la frase traducida dura parecido a la original.'));
+    });
+  }
+  async function doblar(code) {
+    const nombre = (voces.IDIOMAS.find((x) => x[0] === code) || [code, code])[1];
+    const lista = conFrases();
+    if (!lista.length) return toast('Este vídeo no tiene frases dichas: no hay nada que doblar.');
+    if (!dubLora()) return toast('Falta el LoRA Dub It de LTX en el volumen.', 6000);
+    if (!await sigueGasto(estimadoUsd(lista.length))) return;
+    busy = `Traduciendo las frases al ${nombre.toLowerCase()}…`; paint();
+    try {
+      const orig = Object.fromEntries(lista.map(([n, x]) => [n, x.say.replace(/^[^:]{1,40}:\s*/, '').replace(/\s*\[[^\]]{1,40}\]\s*/g, ' ').trim()]));
+      const raw = await ask(`Translate these film dialogue lines into ${LENG_EN[code]} for dubbing. Keep the meaning and the tone, and keep each line about the same length as the original, because it has to fit the same seconds. Use the native script of the language. Answer ONLY with JSON with the same keys: {"1":"..."}\n${JSON.stringify(orig)}`, 1500, null, true);
+      const tr = JSON.parse((raw.match(/\{[\s\S]*\}/) || ['{}'])[0]);
+      const lineas = {};
+      for (const [n, x] of lista) {
+        const t = String(tr[n] || '').trim();
+        if (t) lineas[n] = `${String(x.image || '').slice(0, 400).trim()} ${x.say.split(':')[0].trim()} speaks in ${LENG_EN[code]}, saying: "${t.replace(/"/g, "'")}"`;
+      }
+      if (!Object.keys(lineas).length) throw new Error('No salió la traducción. Prueba otra vez.');
+      const shots = D.shots.map((x, i) => (x.state === 'done' ? clipName(i, D.ver) : null)).filter(Boolean);
+      if (D.song) await ensureSong();
+      busy = `Doblando ${Object.keys(lineas).length} ${Object.keys(lineas).length === 1 ? 'plano' : 'planos'} al ${nombre.toLowerCase()}…`; paint();
+      const out = await runJob({ op: 'montar', pid: D.id, shots, audio: D.song ? audioName() : null, start: D.beat?.start ?? D.start, duration: Math.min(duration(), shots.length * tramo()), fade: D.fade ? 0.6 : 0,
+        ...montaje(), ia: [{ id: 'dub' + code, wf: ltxDubGraph({ files: ltxFiles(), lora: dubLora(), ratio: D.ratio }), lineas }], out: `final-${code}.mp4`, letra: [] }, 90 * 60000);
+      if (String(out.ia || '').startsWith('fallo')) throw new Error('El doblaje no salió: ' + String(out.ia).slice(7, 160));
+      await fetchFinal({ name: out.name || `final-${code}.mp4`, size: out.size, clips: out.clips, poster: out.poster }, D.id, { name: `${D.nombre || 'video'} (${nombre})`, prompt: `Doblado al ${nombre.toLowerCase()}` });
+      toast(`Versión en ${nombre.toLowerCase()} lista en la galería.`, 6000);
+    } catch (e) { toast(e.message || explain(e), 8000); }
+    busy = ''; paint();
+  }
   function verticalSheet() {
     ctx.sheet('Versión vertical 9:16', (sh) => sh.body.append(
       h('p.note', 'Para Reels, TikTok y Shorts. Sale en la galería al lado del original.'),
@@ -2402,7 +2490,7 @@ ${resumen}`, 1100, null, true, true);
     const t = plantilla();
     if (t.stop) throw new Error(t.stop);
     return {
-      op: 'director', motor_voz: labiosLtx() ? 'LTX-2.5 (canta)' : '', plano_ing: conLtx() && D.hojaRef !== false && lora(/ic-lora-ingredients/i) ? ltxIngGraph({ files: ltxFiles(), lora: lora(/ic-lora-ingredients/i), ratio: D.ratio }) : null, ckpt_estilo: { anime: pick(caps.ckpts, /noob/i) || pick(caps.ckpts, /illustrious/i) || undefined }, pid: D.id, ver: D.ver, audio: D.song ? audioName() : null, start: D.start, duration: duration(),
+      op: 'director', motor_voz: labiosLtx() ? 'LTX-2.5 (canta)' : '', plano_ing: conLtx() && D.hojaRef !== false && (D.ratio || '16:9') === '16:9' && lora(/ic-lora-ingredients/i) ? ltxIngGraph({ files: ltxFiles(), lora: lora(/ic-lora-ingredients/i), ratio: D.ratio }) : null, ckpt_estilo: { anime: pick(caps.ckpts, /noob/i) || pick(caps.ckpts, /illustrious/i) || undefined }, pid: D.id, ver: D.ver, audio: D.song ? audioName() : null, start: D.start, duration: duration(),
       idea: D.idea, notes: [D.director, notasFijas(), gustosTexto(), D.epoca ? `Era: the story is ${fotoDe(EPOCAS, D.epoca)}; everything on screen belongs to that time.` : '', fotoDe(TEMPOS, D.tempo), D.genero ? `Genre conventions to follow: ${(GENEROS.find((g) => g[0] === D.genero) || [])[2] || D.genero}.` : ''].filter(Boolean).join('\n'), retoques: retoques(), kind: D.auto.kind ? '' : D.kind, look: D.auto.look ? '' : D.look, lyrics: D.lyrics, segs: D.segs || [],
       chars: D.chars.filter((c) => c.look.trim()).map((c) => ({ name: c.name, look: c.look, ...(c.ficha?.kind ? { ser: c.ficha.kind } : {}), ...(c.ref && c.refUp ? { ref: c.ref } : {}), ...(c.lora && !c.idOff ? { lora: c.lora, trig: c.trig, clase: c.clase || 'person' } : {}) })), ...(D.chars.some((c) => c.lora && !c.idOff) ? { plano_pj: plantillaPj() } : {}), has_ref: D.chars.some((c) => c.upload),
       plano_msr: conLtx() && D.refs === 'msr' && lora(/Licon-MSR/i) && caps.nodes.has('ComfyUILTX25MSRMultiReferenceGuide') ? ltxMsrGraph({ files: ltxFiles(), lora: lora(/Licon-MSR/i), ratio: D.ratio }) : null,
@@ -3831,7 +3919,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         D.motor === 'ltx' && D.song ? h('button.row', { disabled: working, onclick: () => { D.lipsLtx = D.lipsLtx === false; save(); paint(); } }, h('span', 'Los planos que cantan, también con LTX', h('small', 'La boca sigue la voz con el propio LTX-2.5 y el plano sale a 720p como los demás. Si lo quitas, cantan con el modelo de labios de Wan, a 480p.')), h('em', D.lipsLtx !== false ? 'Sí' : 'No')) : null,
         qwenImg() ? h('div.row', h('span', 'Imagen de cada plano', h('small', dibujoAuto() ? 'Este estilo es dibujado: los planos los pinta Qwen-Image para que no se vuelvan foto. Tarda algo más porque la gráfica cambia de modelo.' : 'Automático: tu modelo de Crear en estilos de foto y Qwen-Image en los dibujados (anime, cómic, acuarela, plastilina…), para que no se vuelvan foto.')), sel([['', 'Automático según el estilo'], ['qwen', 'Qwen-Image siempre'], ['propio', 'Mi modelo de Crear siempre']], D.imgMotor || '', (v) => { D.imgMotor = v; })) : null,
         esDibujo(D.look) ? h('div.row', h('span', 'Anclar el estilo', h('small', 'En estilos dibujados o de material, el final de cada plano se guía con su primera imagen para que el fondo no se vuelva foto. Quítalo si quieres más movimiento.')), sel([['', 'Sí (recomendado)'], ['no', 'No']], D.ancla || '', (v) => { D.ancla = v; })) : null,
-        D.motor === 'ltx' && lora(/ic-lora-ingredients/i) ? h('button.row', { disabled: working, onclick: () => { D.hojaRef = D.hojaRef === false; save(); paint(); } }, h('span', 'Consistencia con hoja de referencia', h('small', 'Los personajes con imagen de referencia se pasan a LTX en una hoja (cara y cuerpo): salen con la misma cara y ropa en todos los planos que no cantan. Esos planos salen a 768×448; súbelos con «Mejora con IA».')), h('em', D.hojaRef !== false ? 'Sí' : 'No')) : null,
+        D.motor === 'ltx' && lora(/ic-lora-ingredients/i) ? h('button.row', { disabled: working, onclick: () => { D.hojaRef = D.hojaRef === false; save(); paint(); } }, h('span', 'Consistencia con hoja de referencia', h('small', 'Los personajes con imagen de referencia se pasan a LTX en una hoja (cara y cuerpo): salen con la misma cara y ropa en todos los planos que no cantan. Solo en horizontal (en vertical copiaba la hoja); esos planos salen a 768×448: súbelos con «Mejora con IA».')), h('em', D.hojaRef !== false ? 'Sí' : 'No')) : null,
         D.motor === 'ltx' && movsLtx().length ? h('div.row', h('span', 'Movimiento especial', h('small', movLtx() ? movLtx().hint : 'Cámara lenta de verdad, foto que respira, despiece… Se aplica a todos los planos que no cantan.')), sel([['', 'Normal'], ...movsLtx().map((m) => [m.id, m.name])], D.ltxMov || '', (v) => { D.ltxMov = v; })) : null,
         D.motor === 'ltx' && movLtx() ? h('div.row', h('span', 'Cuánto se nota'), sel([[0.7, 'Suave'], [1, 'Normal'], [1.25, 'Fuerte']], D.ltxFuerza || 1, (v) => { D.ltxFuerza = Number(v); })) : null] : null,
       h('h3', 'Formato'), seg(['16:9', '9:16', '1:1'], D.ratio, (v) => { D.ratio = v; }, (v) => ({ '16:9': 'Horizontal', '9:16': 'Vertical', '1:1': 'Cuadrado' }[v])),
@@ -3944,6 +4032,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         D.final ? h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', margin: '4px 0 8px' } },
           h('button.chip', { disabled: !!busy, onclick: verticalSheet }, '📱 Vertical 9:16'),
           h('button.chip', { disabled: !!busy, onclick: subtitulosSheet }, '💬 Subtítulos'),
+          dubLora() && conFrases().length ? h('button.chip', { disabled: !!busy, onclick: dobladoSheet }, '🌍 Doblar a otro idioma') : null,
           D.smooth ? null : h('button.chip', { disabled: !!busy, onclick: () => postFinal('fluido', {}, 'Fluidez con IA: calculando los fotogramas intermedios…', 'fluido') }, '✨ Fluidez IA'),
           h('button.chip', { disabled: !!busy, onclick: paquetePublicar }, '📦 Paquete para publicar')) : null,
         D.final && ctx.votar ? h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap', margin: '4px 0 8px' } },
