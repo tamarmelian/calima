@@ -1242,6 +1242,19 @@ def _rife(path):
         return False
 
 
+def op_diag(inp):
+    """Versiones de las librerías de Python del trabajador (para saber qué se puede instalar sin romper nada)."""
+    from importlib import metadata
+    out = {}
+    for n in (inp.get("paquetes") or ["torch", "torchaudio", "transformers", "diffusers", "numpy", "librosa", "soundfile", "onnx", "onnxruntime", "omegaconf",
+                                      "s3tokenizer", "conformer", "safetensors", "einops", "scipy", "numba", "accelerate", "huggingface-hub", "tokenizers", "av", "pyloudnorm"]):
+        try:
+            out[n] = metadata.version(n)
+        except Exception:
+            out[n] = None
+    return {"versiones": out, "python": sys.version.split()[0], "libre_gb": round(shutil.disk_usage(_AQUI).free / 1e9, 1)}
+
+
 def op_fluido(inp):
     """Movimiento fluido con IA (RIFE) para un vídeo ya montado del proyecto: deja una copia con el doble de fotogramas."""
     t0 = time.time()
@@ -4331,7 +4344,7 @@ def op_leer_guion(inp):
     return {"texto": texto[:400000], "chars": len(texto), "formato": ext.lstrip(".") or "txt"}
 
 
-OPS = {"fluido": op_fluido, "subtitula": op_subtitula, "vertical": op_vertical, "parecido": op_parecido, "leer_guion": op_leer_guion, "muestras": op_muestras, "unir": op_unir, "copiar": op_copiar, "bajar": op_bajar, "voz": op_voz, "portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "nodos": op_nodos, "hoja_ref": op_hoja_ref, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra, "alfa": op_alfa, "minis": op_minis, "mejora": op_mejora}
+OPS = {"diag": op_diag, "fluido": op_fluido, "subtitula": op_subtitula, "vertical": op_vertical, "parecido": op_parecido, "leer_guion": op_leer_guion, "muestras": op_muestras, "unir": op_unir, "copiar": op_copiar, "bajar": op_bajar, "voz": op_voz, "portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "nodos": op_nodos, "hoja_ref": op_hoja_ref, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra, "alfa": op_alfa, "minis": op_minis, "mejora": op_mejora}
 
 
 _viejo = {"t": 0.0, "si": False}
@@ -4381,6 +4394,23 @@ def _comfy_vivo():
 
 
 _RELOJ = {"boot": time.time(), "fin": None}
+_VOL = {}
+
+
+def _vol_gb():
+    """Lo que ocupa el volumen de modelos (GB): RunPod lo cobra cada día. Se mide una vez por trabajador, en segundo plano."""
+    if "t" not in _VOL:
+        _VOL["t"] = time.time()
+
+        def mide():
+            try:
+                r = subprocess.run(["du", "-s", "-B1G", "/runpod-volume"], capture_output=True, text=True, timeout=900)
+                _VOL["gb"] = int(r.stdout.split()[0])
+            except Exception:
+                pass
+        import threading
+        threading.Thread(target=mide, daemon=True).start()
+    return _VOL.get("gb")
 
 
 def handler(job):
@@ -4396,10 +4426,8 @@ def handler(job):
         out["facturable"] = round(ahora - (_RELOJ["fin"] or _RELOJ["boot"]), 1)
         out["primero"] = _RELOJ["fin"] is None
         _RELOJ["fin"] = ahora
-        try:
-            out["volumen_gb"] = round(shutil.disk_usage("/runpod-volume").total / 1e9)
-        except Exception:
-            pass
+        if _vol_gb():
+            out["volumen_gb"] = _vol_gb()
     if not vivo and isinstance(out, dict):        # este trabajador no levanta: que RunPod lo retire y el siguiente trabajo caiga en otro
         out["refresh_worker"] = True
         return out
