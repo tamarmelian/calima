@@ -1,6 +1,6 @@
 // Calima: guarda la app para que abra aunque el pod esté apagado (la galería vive en el dispositivo).
-const CACHE = 'calima-web-3.74.1';
-const SHELL = ['./', './app.css', './app.js', './data.js', './core.js', './runpod.js', './comic.js', './video.js', './historias.js', './visual.js', './asistente.js', './vigia.js', './manifest.webmanifest',
+const CACHE = 'calima-web-3.75.0';
+const SHELL = ['./', './app.css', './app.js', './data.js', './core.js', './runpod.js', './comic.js', './video.js', './voces.js', './historias.js', './visual.js', './asistente.js', './vigia.js', './manifest.webmanifest',
   './mona-sans.woff2', './icon-192.png', './icon-512.png', './marca.png'];
 
 self.addEventListener('install', (e) => {

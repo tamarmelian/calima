@@ -9,6 +9,7 @@ import {
 import { $, h, sleep, toast, store, gallery, stamp, fmtBytes, isIOS, makeThumb, fitImage, toJpeg, saveFiles, loadBitmap } from './core.js';
 import { initComic, llmGraph } from './comic.js';
 import { initVideo, micBtn, ESTILOS_LORA } from './video.js';
+import * as voces from './voces.js';
 import { gastoResumen, caps, loadCaps, runJob, listModels, encodersFor, short, buildGraph, analyzeWorkflow, prepareWorkflow, Jobs, uploadRef, explain, AuthError, conn, configured, setConn, health } from './runpod.js';
 
 const app = $('#app');
@@ -958,6 +959,32 @@ function verGasto(again) {
   });
 }
 
+// ---------------------------------------------------------------- voces (ElevenLabs)
+function vocesSheet(again) {
+  sheet('Voces (ElevenLabs)', (s) => {
+    const k = h('input.inp', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'Clave de API de ElevenLabs (sk_…)', value: voces.clave() });
+    const lang = h('select', voces.IDIOMAS.map(([c, n]) => h('option', { value: c }, n)));
+    lang.value = voces.idiomaDef();
+    const info = h('p.note', '');
+    const comprueba = async () => {
+      info.textContent = 'Comprobando…';
+      try {
+        const sus = await voces.suscripcion(); const m = await voces.modelo();
+        info.textContent = `Plan ${sus.plan}: te quedan ${Math.max(0, (sus.limite || 0) - (sus.usados || 0)).toLocaleString('es-ES')} de ${(sus.limite || 0).toLocaleString('es-ES')} caracteres este mes. Modelo de voz: ${m}${sus.clonar ? '' : '. Tu plan no permite clonar voces (sí elegir y diseñar)'}.`;
+      } catch (e) { info.textContent = e.message; }
+    };
+    s.body.append(
+      h('p.note', 'Con tu cuenta de ElevenLabs cada personaje tiene su voz propia (una tuya, una de la biblioteca, una diseñada con una descripción o una clonada), y en series y cortos sus frases se graban con ella y se le sincronizan los labios. Siempre con el modelo de voz más nuevo de tu cuenta.'),
+      k,
+      h('label', { style: { display: 'flex', gap: '8px', alignItems: 'center', margin: '8px 0' } }, 'Idioma por defecto', lang),
+      h('button.btn', { onclick: async () => { store.set('elevenKey', k.value.trim()); store.set('elevenLang', lang.value); await comprueba(); again?.(); } }, 'Guardar y comprobar'),
+      info,
+      voces.clave() ? h('button.link', { onclick: () => { store.set('elevenKey', ''); s.close(); toast('Clave de ElevenLabs quitada de este dispositivo.'); again?.(); } }, 'Quitar la clave') : null,
+      h('p.note', 'La clave se guarda solo en este dispositivo y las voces se piden directamente a ElevenLabs, sin pasar por tu gráfica. Clona solo tu voz o voces con permiso de su dueño.'));
+    if (voces.clave()) comprueba();
+  });
+}
+
 async function showSettings() {
   view = 'settings';
   let used = '';
@@ -972,6 +999,7 @@ async function showSettings() {
       try { await loadCaps(true); muestras(); toast(`${models().usable.length} modelos disponibles`); again(); } catch (e) { toast(explain(e), 6000); }
     } }, h('span', 'Actualizar la lista de modelos', h('small', caps.ready ? `${models().usable.length} modelos` : 'Aún sin cargar'))) : null,
     h('p.note', 'La gráfica se enciende sola al generar y se suelta al terminar. Solo pagas los segundos que trabaja.'),
+    h('button.row', { onclick: () => vocesSheet(again) }, h('span', 'Voces (ElevenLabs)', h('small', voces.conVoces() ? 'Conectado: los personajes pueden tener voz propia' : 'Sin conectar')), h('em', voces.conVoces() ? 'Ver' : 'Conectar')),
     h('button.row', { onclick: () => verGasto(again) }, h('span', 'Gasto y tope diario', h('small', (() => { const g = gastoResumen(); return `Hoy ${g.hoy.toFixed(2)} $ · mes ${g.mes.toFixed(2)} $${g.tope ? ` · tope ${g.tope.toFixed(2)} $/día` : ''}`; })())), h('em', 'Ver')),
     h('h3', 'Producción'),
     h('button.row', { onclick: () => video.opciones(again) }, h('span', 'Opciones de producción', h('small', 'Perfil, formato, estilo, paleta, transiciones, color y calidad con los que empieza cada proyecto de vídeo')), h('em', 'Abrir')),

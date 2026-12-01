@@ -6,6 +6,7 @@ import { sizeFor } from './data.js';
 import { caps, short, runJob, runJobRapido, rp, uploadRef, explain, loadCaps, notaGpu, apuntaGasto, pasaTope, precioSeg } from './runpod.js';
 import { llmGraph, parseJson, COMIC_STYLES } from './comic.js';
 import { initHistorias, TIPOS, GENEROS } from './historias.js';
+import * as voces from './voces.js';
 import { gustosTexto } from './asistente.js';
 
 const FPS = 16;
@@ -1266,6 +1267,110 @@ export function initVideo(ctx) {
       c.pj && c.ref && (refs.has(c.ref) || c.pj) ? h('button.link', { disabled: working, onclick: () => entrenaId(c) }, 'Reentrenar para que se parezca más') : null);
     return c.ref && (refs.has(c.ref) || c.pj) ? h('button.btn.ghost', { disabled: working, onclick: () => entrenaId(c) }, '🧬 Entrenar su ID (≈1 $, 30–60 min)') : null;
   }
+  // ---------------------------------------------------------------- voces propias (ElevenLabs, siempre el modelo más nuevo)
+  const hayVoces = () => voces.conVoces() && !!D.habla && D.chars.some((c) => c.voz?.id);
+  const sinTilde = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/^(the|el|la)\s+/, '').trim();
+  let sonando = null;
+  const suena = (src) => { try { sonando?.pause(); sonando = new Audio(src); sonando.play(); } catch { toast('No pude reproducirla.'); } };
+  async function ponVoz(c, v, idioma) {
+    c.voz = { id: v.id, nombre: v.nombre, idioma }; save(); paint();
+    if (c.pj) await pjPatch(c.pj, { voz: c.voz });
+    toast(`${c.name} ya tiene voz: ${v.nombre}.`);
+  }
+  function botonVoz(c, working) {
+    if (!voces.conVoces()) return null;
+    return h('button.row', { disabled: working, onclick: () => vozSheet(c) },
+      h('span', c.voz?.id ? `🎙️ Voz: ${c.voz.nombre}` : '🎙️ Ponerle voz', h('small', c.voz?.id ? `${voces.nombreIdioma(c.voz.idioma)}. En series y cortos sus frases se graban con esta voz y se le sincronizan los labios.` : 'De tus voces, de la biblioteca, diseñada con una descripción o clonada de una grabación.')),
+      h('em', c.voz?.id ? 'Cambiar' : 'Elegir'));
+  }
+  function vozSheet(c) {
+    let idioma = c.voz?.idioma || voces.idiomaDef();
+    ctx.sheet(`La voz de ${c.name}`, (sh) => {
+      const lista = h('div');
+      const selIdioma = h('select', { onchange: (e) => { idioma = e.target.value; } }, voces.IDIOMAS.map(([k, n]) => h('option', { value: k }, n)));
+      selIdioma.value = idioma;
+      const fila = (v, usar) => h('div.row', { style: { gap: '6px' } },
+        h('span', v.nombre, h('small', [v.labels?.acento || v.labels?.accent, v.labels?.genero || v.labels?.gender, v.labels?.edad || v.labels?.age, v.labels?.tono || v.labels?.descriptive, v.cat].filter(Boolean).join(' · '))),
+        v.preview ? h('button.link', { onclick: () => suena(v.preview) }, '▶') : null, h('button.link', { onclick: usar }, 'Usar'));
+      const nota = (t, mal) => h('p.note', mal ? { style: { color: 'var(--oxido)' } } : {}, t);
+      const tuyas = async () => {
+        lista.replaceChildren(nota('Cargando tus voces…'));
+        try { const l = await voces.misVoces(); lista.replaceChildren(...(l.length ? l.map((v) => fila(v, async () => { sh.close(); await ponVoz(c, v, idioma); })) : [nota('Aún no tienes voces en tu cuenta.')])); }
+        catch (e) { lista.replaceChildren(nota(e.message, true)); }
+      };
+      const biblio = () => {
+        const q = h('input.inp', { placeholder: 'Busca: grave, narrador, joven, canaria…' });
+        const res = h('div');
+        const busca = async () => {
+          res.replaceChildren(nota('Buscando…'));
+          try {
+            const l = await voces.biblioteca(q.value.trim(), idioma);
+            res.replaceChildren(...(l.length ? l.map((v) => fila(v, async () => { try { const n = await voces.anadirBiblioteca(v); sh.close(); await ponVoz(c, n, idioma); } catch (e) { toast(e.message, 7000); } })) : [nota('Nada con eso en este idioma.')]));
+          } catch (e) { res.replaceChildren(nota(e.message, true)); }
+        };
+        lista.replaceChildren(q, h('button.btn.ghost', { onclick: busca }, 'Buscar en la biblioteca'), res);
+        busca();
+      };
+      const disena = () => {
+        const d = h('textarea.inp', { placeholder: 'Ej.: hombre canario de unos 50 años, voz grave y ronca, habla despacio y con calma', style: { minHeight: '70px' } });
+        const res = h('div');
+        lista.replaceChildren(d, h('button.btn', { onclick: async () => {
+          const t = d.value.trim();
+          if (t.length < 20) return toast('Descríbela un poco más (20 letras como mínimo).');
+          res.replaceChildren(nota('Diseñando tres voces…'));
+          try {
+            const { desc, muestras } = await voces.disenar(t, idioma);
+            res.replaceChildren(...muestras.map((m, k) => h('div.row', h('span', `Opción ${k + 1}`), h('button.link', { onclick: () => suena(m.audio) }, '▶'),
+              h('button.link', { onclick: async () => { try { const v = await voces.guardarDiseno(`${c.name} (Calima)`, desc, m.gid); sh.close(); await ponVoz(c, v, idioma); } catch (e) { toast(e.message, 7000); } } }, 'Usar'))));
+          } catch (e) { res.replaceChildren(nota(e.message, true)); }
+        } }, 'Diseñar'), res);
+      };
+      const clona = () => {
+        const arch = h('input', { type: 'file', accept: 'audio/*', multiple: true });
+        const ok = h('input', { type: 'checkbox' });
+        lista.replaceChildren(nota('Sube 1 o 2 minutos de una sola persona hablando, sin música ni ruido. Cuanto mejor la grabación, mejor el clon.'), arch,
+          h('label', { style: { display: 'flex', gap: '8px', alignItems: 'center', margin: '8px 0' } }, ok, 'La voz es mía o tengo permiso de su dueño para clonarla.'),
+          h('button.btn', { onclick: async () => {
+            if (!arch.files?.length) return toast('Elige la grabación.');
+            if (!ok.checked) return toast('Solo se pueden clonar voces con permiso de su dueño.');
+            try {
+              lista.replaceChildren(nota('Clonando la voz…'));
+              const v = await voces.clonar(`${c.name} (Calima)`, [...arch.files], idioma);
+              sh.close(); await ponVoz(c, v, idioma);
+              if (v.verificar) toast('ElevenLabs pide verificar esta voz antes de usarla: hazlo en su web.', 9000);
+            } catch (e) { lista.replaceChildren(nota(e.message, true)); }
+          } }, 'Clonar'));
+      };
+      sh.body.append(
+        h('label', { style: { display: 'flex', gap: '8px', alignItems: 'center' } }, 'Idioma', selIdioma),
+        h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', margin: '8px 0' } },
+          h('button.chip', { onclick: tuyas }, 'Tus voces'), h('button.chip', { onclick: biblio }, 'Biblioteca'), h('button.chip', { onclick: disena }, 'Diseñar'), h('button.chip', { onclick: clona }, 'Clonar')),
+        c.voz?.id ? h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' } },
+          h('button.btn.ghost', { onclick: async () => { try { suena(URL.createObjectURL(await voces.hablar(c.voz.id, `Hola, soy ${c.name}. [laughing] ¿Qué te parece mi voz?`, { idioma: c.voz.idioma, rapido: true }))); } catch (e) { toast(e.message, 7000); } } }, '▶ Probar su voz'),
+          h('button.link', { onclick: async () => { delete c.voz; save(); paint(); if (c.pj) await pjPatch(c.pj, { voz: undefined }); sh.close(); } }, 'Quitarle la voz')) : null,
+        lista);
+      tuyas();
+    });
+  }
+  /** La gráfica ha escrito el guion de planos: cada frase se graba con la voz de su personaje y se sigue rodando. */
+  async function grabaVoces(lista) {
+    let ok = 0;
+    try {
+      for (const x of lista) {
+        const c = D.chars.find((y) => y.voz?.id && sinTilde(y.name) === sinTilde(x.quien));
+        if (!c) continue;
+        busy = `Grabando la voz de ${c.name} (plano ${x.n})…`; paint();
+        try {
+          const mp3 = await voces.hablar(c.voz.id, x.frase, { idioma: c.voz.idioma });
+          await putFile(mp3, `voz-${pad(x.n)}.mp3`, D.id, 'la voz');
+          ok += 1;
+        } catch (e) { toast(e.message || explain(e), 7000); if (e.status === 401 || e.status === 402) break; }
+      }
+    } finally { busy = ''; paint(); }
+    D.vocesOk = D.ver; save();
+    toast(ok ? `${ok} frase${ok > 1 ? 's' : ''} grabada${ok > 1 ? 's' : ''} con la voz de cada personaje. Sigo con los planos.` : 'No pude grabar las voces: los planos llevan la voz de LTX.', 7000);
+    autopilot(true);
+  }
   async function pjSave(c) {
     const blob = c.ref && refs.get(c.ref)?.blob || (c.pj && await gallery.blob(c.pj));
     if (!blob) return toast('Este personaje no tiene imagen todavía: créala, súbela o haz una foto.');
@@ -1282,7 +1387,7 @@ export function initVideo(ctx) {
     const blob = await gallery.blob(p.id);
     const ref = `ref-${p.id}.jpg`;
     if (blob) refs.set(ref, { blob, url: URL.createObjectURL(blob) });
-    D.chars.push({ name: p.name, look: p.look || '', ...(p.upload ? { upload: true } : {}), ...(p.ficha ? { ficha: p.ficha } : {}), ...(p.lora ? { lora: p.lora, trig: p.trig, clase: p.clase, idPar: p.idPar ?? null } : {}), ref, refUp: false, pj: p.id });
+    D.chars.push({ name: p.name, look: p.look || '', ...(p.upload ? { upload: true } : {}), ...(p.ficha ? { ficha: p.ficha } : {}), ...(p.lora ? { lora: p.lora, trig: p.trig, clase: p.clase, idPar: p.idPar ?? null } : {}), ...(p.voz ? { voz: p.voz } : {}), ref, refUp: false, pj: p.id });
     save(); paint();
   }
   /** Guarda como personaje cualquier imagen (de la galería, una foto, una subida). */
@@ -1507,6 +1612,7 @@ export function initVideo(ctx) {
     // la ficha sacada de la imagen manda: los personajes guardados traen siempre su aspecto de ficha, vengan del cómic, de una serie o del reparto
     const sinId = D.chars.filter((c) => c.pj && !c.lora);
     if (sinId.length) { const todos = await gallery.all(); for (const c of sinId) { const p = todos.find((x) => x.id === c.pj); if (p?.lora) { Object.assign(c, { lora: p.lora, trig: p.trig, clase: p.clase, idPar: p.idPar ?? null }); cambio = true; } } }
+    for (const c of D.chars) if (c.pj && !c.voz) { const p = (await gallery.all()).find((x) => x.id === c.pj); if (p?.voz) { c.voz = p.voz; cambio = true; } }
     const conPj = D.chars.filter((c) => c.pj && !c.ficha);
     if (conPj.length) {
       const todos = await gallery.all();
@@ -2089,6 +2195,7 @@ ${resumen}`, 1100, null, true, true);
           }
           if (out.error) { D.job = null; save(); toast(out.detail?.message || 'La gráfica devolvió un error', 8000); break; }
           applyEstado(out.estado);
+          if (out.voces_pj) { D.job = null; save(); grabaVoces(out.voces_pj); break; }
           if (out.storyboard) {
             D.job = null; D.rebocetar = []; save();
             await cargaBocetos();
@@ -2164,10 +2271,10 @@ ${resumen}`, 1100, null, true, true);
       plano_msr: conLtx() && D.refs === 'msr' && lora(/Licon-MSR/i) && caps.nodes.has('ComfyUILTX25MSRMultiReferenceGuide') ? ltxMsrGraph({ files: ltxFiles(), lora: lora(/Licon-MSR/i), ratio: D.ratio }) : null,
       parte: [0, Math.max(1, Math.min(3, D.graficas || 1))],      // la principal siempre reparte: si a mitad de rodaje se suben las gráficas, las nuevas cogen planos libres
       plano_cont: D.cont && !esCanvas() ? (conLtx() ? aLtx(plantillaRef(false, true)) : plantillaRef(false, true)) : null, continuidad: !!D.cont, candidatos: D.cand ? 2 : 0,
-      plano_ref: conLtx() ? aLtx(plantillaRef(false)) : plantillaRef(false), plano_voz_ref: D.song && D.lips !== 'no' ? plantillaRef(true) : null,
+      plano_ref: conLtx() ? aLtx(plantillaRef(false)) : plantillaRef(false), plano_voz_ref: (D.song && D.lips !== 'no') || hayVoces() ? plantillaRef(true) : null,
       plano_baile: D.song && D.dance !== 'no' ? plantillaBaile(false) : null, plano_baile_ref: D.song && D.dance !== 'no' ? plantillaBaile(true) : null, fade: D.fade ? 0.6 : 0,
       kinds: KINDS, looks: looksFijos(), llm: llmGraph({ llm: llmName(), prompt: 'x', maxLength: 1200, seed: 1 }), plano: conLtx() ? aLtx(t.workflow) : t.workflow, motor: conLtx() ? 'LTX-2.5' : 'Wan 2.2',
-      plano_voz: D.song && D.lips !== 'no' ? plantillaVoz() : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), planos: vocab(PLANOS), camaras: vocab(CAMARAS), places: (D.places || []).filter((x) => x.look.trim() && x.id.trim()), props: (D.props || []).filter((x) => x.look.trim() && x.id.trim()), palette: (PALETAS.find((x) => x[0] === (D.paleta || '')) || [])[2] || D.palette || '', ...montaje(), shot: SHOT, revisar: !!D.rev, storyboard: !!D.guiado && D.storyOk !== D.ver, rebocetar: D.rebocetar || [], compas: !!D.beatOn && !!D.song, plano_mov: D.song && D.dance !== 'no' ? plantillaMov(false) : null, plano_mov_ref: D.song && D.dance !== 'no' ? plantillaMov(true) : null, supervisar: D.sup !== false, ancla: D.ancla !== 'no', voces: D.voz !== false, auto_ref: D.autoRef !== false && !!qwenFiles(), habla: !!D.habla,
+      plano_voz: (D.song && D.lips !== 'no') || hayVoces() ? plantillaVoz() : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), planos: vocab(PLANOS), camaras: vocab(CAMARAS), places: (D.places || []).filter((x) => x.look.trim() && x.id.trim()), props: (D.props || []).filter((x) => x.look.trim() && x.id.trim()), palette: (PALETAS.find((x) => x[0] === (D.paleta || '')) || [])[2] || D.palette || '', ...montaje(), shot: SHOT, revisar: !!D.rev, storyboard: !!D.guiado && D.storyOk !== D.ver, rebocetar: D.rebocetar || [], compas: !!D.beatOn && !!D.song, plano_mov: D.song && D.dance !== 'no' ? plantillaMov(false) : null, plano_mov_ref: D.song && D.dance !== 'no' ? plantillaMov(true) : null, supervisar: D.sup !== false, ancla: D.ancla !== 'no', voces: D.voz !== false, auto_ref: D.autoRef !== false && !!qwenFiles(), habla: !!D.habla, voces_pj: hayVoces() ? Object.fromEntries(D.chars.filter((c) => c.voz?.id).map((c) => [c.name, true])) : null, voces_listas: D.vocesOk === D.ver,
     };
   }
 
@@ -3651,6 +3758,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         c.upload ? null : h('button.btn.ghost', { disabled: working, onclick: () => crearRef(c) }, c.ref ? 'Crear otra imagen de referencia' : 'Crear imagen de referencia con la IA'),
         c.ref && (refs.has(c.ref) || c.pj) ? h('button.btn.ghost', { disabled: working, onclick: () => pjSave(c) }, c.pj ? 'Actualizar en mis personajes' : 'Guardar en mis personajes') : null,
         botonId(c, working),
+        botonVoz(c, working),
         c.upload ? h('p.note', 'Sacado de una imagen subida: sus planos no llevan desnudos ni contenido sexual.') : null)),
       h('button.btn.ghost', { disabled: working, onclick: () => { D.chars.push({ name: `Personaje${D.chars.length + 1}`, look: '' }); save(); paint(); } }, 'Añadir protagonista'),
       qwenFiles() ? h('button.row', { disabled: working, onclick: () => { D.autoRef = D.autoRef === false; save(); paint(); } }, h('span', 'Mismo protagonista en todos los planos', h('small', 'Si no le pones imagen de referencia, se rueda primero su mejor primer plano y los demás copian de ahí la cara y la ropa. Cada plano tarda algo más.')), h('em', D.autoRef !== false ? 'Sí' : 'No')) : null,
