@@ -381,8 +381,11 @@ def run_prompt(inp):
             return {"error": "timeout", "detail": {"message": "Tardó demasiado"}}
         status = entry.get("status") or {}
         if status.get("status_str") == "error":
-            msg = next((m[1].get("exception_message", "") for m in status.get("messages", []) if m[0] == "execution_error"), "")
-            return {"error": "execution", "detail": {"message": str(msg).strip()[:800] or "ComfyUI devolvió un error"}}
+            em = next((m[1] for m in status.get("messages", []) if m[0] == "execution_error" and isinstance(m[1], dict)), {})
+            msg = str(em.get("exception_message", "")).strip()
+            if msg and em.get("node_type") and inp.get("con_nodo"):
+                msg = "%s: %s" % (em["node_type"], msg)
+            return {"error": "execution", "detail": {"message": msg[:800] or "ComfyUI devolvió un error", "nodo": em.get("node_type"), "traza": "".join(em.get("traceback") or [])[-700:]}}
         files, texts = [], []
         for out in (entry.get("outputs") or {}).values():
             for key, items in (out or {}).items():
@@ -2447,7 +2450,10 @@ def op_entrena(inp, avisa):
     medio = "Keep the same art style as the image." if dibujo else "Realistic photo, natural skin texture, sharp focus on the face."
     lista = _PJ_DATASET[: int(prueba.get("n") or len(_PJ_DATASET))]
     hechas = []
-    for k, (orden, pie, ang, cara) in enumerate(lista):
+    carpeta = "pjds-" + slug
+    ds = os.path.join(COMFY, "input", carpeta)
+    reusa = bool(inp.get("solo_entreno")) and os.path.isdir(ds) and len([f for f in os.listdir(ds) if f.endswith(".txt")]) >= 6
+    for k, (orden, pie, ang, cara) in enumerate([] if reusa else lista):
         aviso("dataset", "Sacando a %s en otros ángulos y sitios: %d de %d" % (nombre, k + 1, len(lista)), k)
         if ang and q.get("angulos"):
             texto = orden
@@ -2468,34 +2474,40 @@ def op_entrena(inp, avisa):
 
     # 3. el control de calidad: fuera las que no se parecen
     aviso("dataset", "Comprobando que se parece en todas", len(lista))
+    if reusa:
+        hechas = [{"f": os.path.join(ds, f), "pie": "", "cara": None, "nota": None} for f in sorted(os.listdir(ds)) if f.endswith(".png") and f != "000.png"]
     umbral = float(inp.get("umbral") or 0.42)
     for x in hechas:
-        x["nota"] = None if dibujo else _parecido(ref, x["f"])
-    buenas = [x for x in hechas if dibujo or (x["nota"] is not None and x["nota"] >= umbral) or (x["nota"] is None and x["cara"] is not True)]
+        x["nota"] = None if (dibujo or reusa) else _parecido(ref, x["f"])
+    buenas = [x for x in hechas if dibujo or reusa or (x["nota"] is not None and x["nota"] >= umbral) or (x["nota"] is None and x["cara"] is not True)]
     if len(buenas) < min(10, len(hechas)) and not dibujo:          # pocas: se afloja un poco el listón
         buenas = [x for x in hechas if (x["nota"] is not None and x["nota"] >= 0.33) or (x["nota"] is None and x["cara"] is not True)]
     if len(buenas) < min(8, len(lista)):
         return {"error": "execution", "detail": {"message": "Solo salieron %d imágenes en las que se parece: prueba con una foto más nítida y de frente." % len(buenas)},
                 "notas": [x["nota"] for x in hechas]}
-    carpeta = "pjds-" + slug
-    ds = os.path.join(COMFY, "input", carpeta)
-    shutil.rmtree(ds, ignore_errors=True)
-    os.makedirs(ds, exist_ok=True)
-    im.save(os.path.join(ds, "000.png"))
-    with open(os.path.join(ds, "000.txt"), "w") as fh:
-        fh.write("%s, a %s" % (trig, clase))
-    for k, x in enumerate(buenas):
-        shutil.copyfile(x["f"], os.path.join(ds, "%03d.png" % (k + 1)))
-        with open(os.path.join(ds, "%03d.txt" % (k + 1)), "w") as fh:
-            fh.write("%s, a %s, %s" % (trig, clase, x["pie"]))
+    if not reusa:
+        shutil.rmtree(ds, ignore_errors=True)
+        os.makedirs(ds, exist_ok=True)
+        im.save(os.path.join(ds, "000.png"))
+        with open(os.path.join(ds, "000.txt"), "w") as fh:
+            fh.write("%s, a %s" % (trig, clase))
+        for k, x in enumerate(buenas):
+            shutil.copyfile(x["f"], os.path.join(ds, "%03d.png" % (k + 1)))
+            with open(os.path.join(ds, "%03d.txt" % (k + 1)), "w") as fh:
+                fh.write("%s, a %s, %s" % (trig, clase, x["pie"]))
+    try:                                                # la gráfica, vacía antes de entrenar: fuera Qwen Edit
+        rq("/free", {"unload_models": True, "free_memory": True})
+        time.sleep(3)
+    except Exception:
+        pass
 
     # 4. el entreno
     destino = "calima-pj/%s.safetensors" % slug
     n = lambda c, i: {"class_type": c, "inputs": i}
     tr = {"model": ["t_ms", 0], "latents": ["t_mk", 0], "positive": ["t_mk", 1], "batch_size": 1, "grad_accumulation_steps": 1, "steps": pasos,
           "learning_rate": float(inp.get("lr") or 2e-4), "rank": int(inp.get("rango") or 16), "optimizer": "AdamW", "loss_function": "MSE", "seed": 42,
-          "training_dtype": "bf16", "lora_dtype": "bf16", "algorithm": "LoRA", "gradient_checkpointing": True, "checkpoint_depth": 1,
-          "existing_lora": "[None]", "bucket_mode": True, "bypass_mode": False, "offloading": bool(inp.get("offloading", True)), "quantized_backward": True}
+          "training_dtype": "bf16", "lora_dtype": "bf16", "algorithm": "LoRA", "gradient_checkpointing": True, "checkpoint_depth": int(inp.get("profundidad") or 1),
+          "existing_lora": "[None]", "bucket_mode": True, "bypass_mode": bool(inp.get("bypass")), "offloading": bool(inp.get("offloading", True)), "quantized_backward": bool(inp.get("q_bwd", True))}
     wf = {"t_un": n("UNETLoader", {"unet_name": qi["unet"], "weight_dtype": "default"}),
           "t_ms": n("ModelSamplingAuraFlow", {"model": ["t_un", 0], "shift": 3.1}),
           "t_te": n("CLIPLoader", {"clip_name": qi.get("te") or q["te"], "type": "qwen_image"}),
@@ -2507,14 +2519,19 @@ def op_entrena(inp, avisa):
           "t_sv": n("SaveLoRA", {"lora": ["t_tr", 0], "prefix": "loras/calima-pj/" + slug, "steps": ["t_tr", 2]})}
     import threading
     res, t1 = {}, time.time()
-    hilo = threading.Thread(target=lambda: res.update(run_prompt({"workflow": wf, "timeout": int(inp.get("tope") or 6000)})), daemon=True)
+    hilo = threading.Thread(target=lambda: res.update(run_prompt({"workflow": wf, "timeout": int(inp.get("tope") or 6000), "con_nodo": True})), daemon=True)
     hilo.start()
     while hilo.is_alive():
         hilo.join(20)
         aviso("entreno", "Entrenando el ID de %s: %d min" % (nombre, int((time.time() - t1) // 60)), len(lista) + 1)
     t_entreno = round(time.time() - t1, 1)
     if res.get("error"):
-        return {"error": "execution", "detail": res.get("detail") or {"message": "El entreno falló"}, "seconds_entreno": t_entreno}
+        try:
+            stats = rq("/system_stats", timeout=10).get("devices", [{}])[0]
+        except Exception:
+            stats = {}
+        return {"error": "execution", "detail": res.get("detail") or {"message": "El entreno falló"}, "seconds_entreno": t_entreno,
+                "vram": {k: stats.get(k) for k in ("vram_total", "vram_free", "torch_vram_total", "torch_vram_free")}}
     hecho = None
     for raiz in (os.path.join(COMFY, "output", "loras", "calima-pj"), os.path.join(COMFY, "models", "loras", "calima-pj")):
         if os.path.isdir(raiz):
@@ -2563,6 +2580,40 @@ def op_entrena(inp, avisa):
     return {"lora": destino, "trig": trig, "clase": clase, "slug": slug, "pid": pid, "dataset": len(buenas) + 1, "descartadas": len(hechas) - len(buenas),
             "notas_dataset": [x["nota"] for x in hechas], "parecido": round(sum(validas) / len(validas) * 100) if validas else None,
             "images": fotos, "seconds_entreno": t_entreno, "pasos": pasos, "seconds": round(time.time() - t0, 1)}
+
+
+def _con_id(base, chars, pj):
+    """Como _con_aspecto, pero el personaje con ID entrenado se nombra por su palabra clave: la cara la pone su LoRA."""
+    nombre = re.sub(r"^(?:the|el|la|los|las)\s+", "", (pj.get("name") or "").strip(), flags=re.I)
+    hecho = [False]
+
+    def cambia(m):
+        pos = "'s" if m.group(0).endswith("'s") else ""
+        if hecho[0]:
+            return pj["trig"] + pos
+        hecho[0] = True
+        return "%s, a %s%s" % (pj["trig"], pj.get("clase") or "person", pos)
+    texto = re.sub(r"(?:\b(?:the|el|la)\s+)?\b" + re.escape(nombre) + r"\b(?:'s)?", cambia, base, flags=re.I) if len(nombre) >= 2 else base
+    if not hecho[0]:                                     # el plano no lo nombra (sale por ser el protagonista): va delante
+        texto = "%s, a %s. %s" % (pj["trig"], pj.get("clase") or "person", texto)
+    return _con_aspecto(texto, [x for x in chars if x is not pj])
+
+
+def _plano_pj(tpl, pj, texto):
+    """El plano con el ID entrenado del personaje: Qwen-Image con su LoRA encima y su palabra clave en la descripción de la imagen."""
+    wf = json.loads(json.dumps(tpl))
+    un = next((k for k, v in wf.items() if v.get("class_type") == "UNETLoader" and re.search(r"qwen.?image", str(v.get("inputs", {}).get("unet_name")), re.I)
+               and not re.search(r"edit", str(v.get("inputs", {}).get("unet_name")), re.I)), None)
+    if not un:
+        return None
+    for v in wf.values():
+        for k, x in list(v.get("inputs", {}).items()):
+            if isinstance(x, list) and len(x) == 2 and x[0] == un and x[1] == 0:
+                v["inputs"][k] = ["pj_lora", 0]
+            elif isinstance(x, str) and "CALIMA_PJ" in x:
+                v["inputs"][k] = x.replace("CALIMA_PJ", texto)
+    wf["pj_lora"] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": [un, 0], "lora_name": pj["lora"], "strength_model": float(pj.get("fuerza") or 1.0)}}
+    return wf
 
 
 def _mejor_toma(pid, est, name, c):
@@ -2989,6 +3040,16 @@ def op_director(inp, avisa=lambda d: None):
                        and re.search(r"\b" + re.escape(re.sub(r"^(?:the|el|la)\s+", "", (x.get("name") or "").strip(), flags=re.I) or "\0") + r"\b", s["image"], re.I)][:2]
             if not con_ref and len(c["chars"]) == 1 and c["chars"][0].get("ref") and os.path.isfile(_pfile(pid, c["chars"][0]["ref"])) and act != "none":
                 con_ref = [c["chars"][0]]
+            # un solo personaje en el plano y con ID entrenado: su cara la pone su LoRA (Qwen-Image), sin copiar la foto
+            tpl_pj = None
+            if len(con_ref) == 1 and con_ref[0].get("lora") and con_ref[0].get("trig") and os.path.isfile(_ruta_lora(con_ref[0]["lora"])) \
+                    and isinstance(inp.get("plano_pj"), dict) and not s.get("sin_pj"):
+                image_pj = _con_id(base, c["chars"], con_ref[0]) + (", adult" if sexual else "")
+                if s.get("estilo_fuerte") and look_en:
+                    image_pj = "%s. %s" % (look_en.rstrip("."), image_pj)
+                if look_en:
+                    image_pj = "%s. %s" % (image_pj.rstrip(". "), _unidad(c.get("look"), look_en))
+                tpl_pj = _plano_pj(inp["plano_pj"], con_ref[0], image_pj)
 
             def prepara(tpl, refs=(), mas=0):
                 wf = json.loads(json.dumps(tpl))
@@ -3078,7 +3139,7 @@ def op_director(inp, avisa=lambda d: None):
             if inp.get("storyboard"):               # modo guiado: primero el guion gráfico (solo la imagen de cada plano); se anima cuando el artista lo aprueba
                 if not (s.get("boceto") and os.path.isfile(_pfile(pid, s["boceto"]))):
                     paso("storyboard", "Dibujando el guion gráfico: plano %d de %d" % (i + 1, total))
-                    tpl_b = inp.get("plano_ref") if (con_ref and isinstance(inp.get("plano_ref"), dict)) else inp.get("plano")
+                    tpl_b = tpl_pj or (inp.get("plano_ref") if (con_ref and isinstance(inp.get("plano_ref"), dict)) else inp.get("plano"))
                     try:
                         wb, cb = prepara(tpl_b, con_ref if tpl_b is inp.get("plano_ref") else ())
                         fb = next((k for k in ("l_fit", "w_fit") if isinstance((wb.get(k) or {}).get("inputs", {}).get("image"), list)), None)
@@ -3194,6 +3255,11 @@ def op_director(inp, avisa=lambda d: None):
                         os.remove(os.path.join(COMFY, "input", tag + "-hoja.jpg"))
                     except OSError:
                         pass
+            if tpl_pj and not canta and act != "dance" and not out.get("saved"):
+                out = lanza(tpl_pj, [], elegir=True, usa_boceto=True)
+                motor = "ID entrenado + " + str(inp.get("motor") or "Wan 2.2")
+                if not out.get("saved"):                # si falla, sale por el camino de la foto de referencia
+                    s["sin_pj"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
             tpl_ref = inp.get("plano_voz_ref" if canta else "plano_ref")
             if con_ref and isinstance(tpl_ref, dict) and not s.get("sin_ref") and not out.get("saved"):
                 out = lanza(tpl_ref, corte_voz, con_ref, elegir=not canta, usa_boceto=not canta)
