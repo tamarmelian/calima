@@ -1278,6 +1278,40 @@ export function initVideo(ctx) {
       setTimeout(() => caja.focus(), 50);
     });
   }
+  const conFoto = (i) => { const s = D.shots[i]; return !!((s.own && owns.has(i)) || s.boceto || s.state === 'done'); };
+  /** «Cambiar el sitio» (el Change location de Higgsfield): la misma gente, con la misma postura y el mismo encuadre, en otro lugar. */
+  function planoSitio(i) {
+    const s = D.shots[i]; const foto = conFoto(i);
+    const sitios = (D.places || []).filter((x) => x.id && x.look.trim() && x.id !== s.place);
+    const caja = h('textarea.inp', { placeholder: 'O escríbelo. Ej.: una playa de arena negra al atardecer · un bar de carretera de noche · una azotea en plena ciudad', style: { minHeight: '60px' } });
+    const lleva = (desc, nombre, id) => {
+      if (id) s.place = id;
+      if (!foto) { if (!id) s.image = `${s.image}. Location: ${desc}`; s.editado = true; s.seed = Math.floor(Math.random() * 2 ** 40); save(); toast(`Cambia de sitio: ${nombre}.`); return generate(i); }
+      save();
+      return qwenPlano(i, { etiqueta: `otro sitio (${nombre})`, prompt: `Move this scene to a new location: ${desc}. Keep the people exactly the same: same faces, hair, clothes, pose, position and size in the frame, and the same camera angle and framing. Replace only the background and surroundings, and make the light on the people match the new place. No readable letters or words on signs unless asked.` });
+    };
+    ctx.sheet('¿Dónde pasa este plano?', (sh) => {
+      sh.body.append(h('p.note', foto ? 'La misma gente, con la misma postura y el mismo encuadre, en otro sitio. Luego se anima solo.' : 'Este plano aún no tiene imagen: se genera de nuevo en el sitio que elijas.'),
+        ...sitios.map((x) => h('button.btn.ghost', { onclick: () => { sh.close(); lleva(x.look, x.id, x.id); } }, x.id)),
+        caja, h('button.btn', { onclick: () => {
+          const t = caja.value.trim(); if (!t) return toast('Escribe el sitio o elige uno de la lista.');
+          const stop = ctx.limits(t, !!(s.own || D.chars.some((c) => c.upload))); if (stop) return toast(stop, 6000);
+          sh.close(); lleva(t, t.slice(0, 30));
+        } }, 'Llevarlo ahí'));
+    });
+  }
+  /** «Reiluminar» (el Relight de Higgsfield): mismo encuadre, misma gente y mismo sitio; solo cambia la luz. */
+  function planoLuz(i) {
+    const s = D.shots[i]; const foto = conFoto(i);
+    ctx.sheet('Cambiar la luz del plano', (sh) => {
+      sh.body.append(h('p.note', foto ? 'Mismo encuadre, misma gente y mismo sitio; solo cambia la luz. Luego se anima solo.' : 'Este plano aún no tiene imagen: se genera con esta luz.'),
+        h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } }, LUCES.filter((l) => l[0]).map((l) => h('button.chip', { onclick: () => {
+          sh.close(); s.luz = l[0]; save();
+          if (!foto) { s.seed = Math.floor(Math.random() * 2 ** 40); save(); toast(`Luz: ${l[1].toLowerCase()}.`); return generate(i); }
+          return qwenPlano(i, { etiqueta: 'luz: ' + l[1].toLowerCase(), prompt: `Relight this image: ${l[2].replace(/ in every shot$/, '')}. Keep everything else exactly the same: framing, people, faces, pose, clothes, place and objects. Change only the light, the shadows and the colour of the light.` });
+        } }, l[1]))));
+    });
+  }
   /** «Cambiar persona»: pone a alguien del reparto en el plano, en la misma postura y el mismo sitio. */
   function planoPersona(i) {
     const conFoto = D.chars.filter((c) => c.name && c.ref && c.refUp);
@@ -2710,13 +2744,13 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', margin: '0 0 8px' } }, ANG_PLANO.map((a) => h('button.chip', { disabled: s.state === 'running' || !!busy, onclick: () => { sh.close(); planoAngulo(i, a); } }, a[1]))),
         h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', margin: '0 0 8px' } },
           h('button.chip', { disabled: s.state === 'running' || !!busy, onclick: () => { sh.close(); planoFrase(i); } }, '✏️ Cambiar algo'),
-          D.chars.some((c) => c.ref && c.refUp) ? h('button.chip', { disabled: s.state === 'running' || !!busy, onclick: () => { sh.close(); planoPersona(i); } }, '👤 Cambiar persona') : null),
+          D.chars.some((c) => c.ref && c.refUp) ? h('button.chip', { disabled: s.state === 'running' || !!busy, onclick: () => { sh.close(); planoPersona(i); } }, '👤 Cambiar persona') : null,
+          h('button.chip', { disabled: s.state === 'running' || !!busy, onclick: () => { sh.close(); planoLuz(i); } }, '💡 Cambiar la luz'),
+          h('button.chip', { disabled: s.state === 'running' || !!busy, onclick: () => { sh.close(); planoSitio(i); } }, '📍 Cambiar el sitio')),
         s.own ? null : h('h3', 'Retoques rápidos'),
         s.own ? null : h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', margin: '0 0 8px' } },
           h('button.chip', { disabled: s.state === 'running', onclick: () => { const ang = ['general', 'medio', 'primer', 'contrapicado', 'picado', 'hombro', 'detalle', 'entero'].filter((x) => x !== (s.plano || '') && vocab(PLANOS)[x]); s.plano = ang[Math.floor(Math.random() * ang.length)] || s.plano; s.editado = true; s.seed = Math.floor(Math.random() * 2 ** 40); save(); sh.close(); toast(`Otro ángulo: ${(PLANOS.find((x) => x[0] === s.plano) || [])[1] || s.plano}.`); generate(i); } }, '🎥 Otro encuadre'),
-          h('button.chip', { disabled: s.state === 'running', onclick: () => { const movs = ['acercar', 'alejar', 'truck_izq', 'truck_der', 'grua', 'orbita', 'arco'].filter((x) => x !== (s.cam || '')); s.cam = movs[Math.floor(Math.random() * movs.length)]; s.editado = true; s.seed = Math.floor(Math.random() * 2 ** 40); save(); sh.close(); toast(`Mueve la cámara: ${(CAMARAS.find((x) => x[0] === s.cam) || [])[1]}.`); generate(i); } }, '↔️ Mover la cámara'),
-          h('button.chip', { disabled: s.state === 'running', onclick: () => { s.luz = s.luz === 'luna' ? 'dorada' : 'luna'; s.seed = Math.floor(Math.random() * 2 ** 40); save(); sh.close(); toast(s.luz === 'luna' ? 'Reiluminado de noche.' : 'Reiluminado a la hora dorada.'); generate(i); } }, s.luz === 'luna' ? '🌅 Hora dorada' : '🌙 De noche'),
-          (D.places || []).filter((x) => x.id && x.look.trim()).length > 1 ? h('button.chip', { disabled: s.state === 'running', onclick: () => { const sitios = D.places.filter((x) => x.id && x.look.trim() && x.id !== s.place); const nuevo = sitios[Math.floor(Math.random() * sitios.length)]; if (!nuevo) return; s.place = nuevo.id; s.editado = true; s.seed = Math.floor(Math.random() * 2 ** 40); save(); sh.close(); toast(`Cambia de sitio: ${nuevo.id}.`); generate(i); } }, '📍 Otro sitio') : null),
+          h('button.chip', { disabled: s.state === 'running', onclick: () => { const movs = ['acercar', 'alejar', 'truck_izq', 'truck_der', 'grua', 'orbita', 'arco'].filter((x) => x !== (s.cam || '')); s.cam = movs[Math.floor(Math.random() * movs.length)]; s.editado = true; s.seed = Math.floor(Math.random() * 2 ** 40); save(); sh.close(); toast(`Mueve la cámara: ${(CAMARAS.find((x) => x[0] === s.cam) || [])[1]}.`); generate(i); } }, '↔️ Mover la cámara')),
         file,
         h('button.btn', { disabled: s.state === 'running', onclick: () => { s.seed = Math.floor(Math.random() * 2 ** 40); sh.close(); generate(i); } }, s.state === 'done' ? 'Generar otra toma' : 'Generar este plano'),
         h('button.btn.ghost', { onclick: () => file.click() }, s.own ? 'Cambiar mi imagen' : 'Usar una imagen mía'),
