@@ -1,10 +1,10 @@
 // Calima: guarda la app para que abra aunque el pod esté apagado (la galería vive en el dispositivo).
-const CACHE = 'calima-web-3.76.0';
+const CACHE = 'calima-web-3.76.1';
 const SHELL = ['./', './app.css', './app.js', './data.js', './core.js', './runpod.js', './comic.js', './video.js', './voces.js', './historias.js', './visual.js', './asistente.js', './vigia.js', './manifest.webmanifest',
   './mona-sans.woff2', './icon-192.png', './icon-512.png', './marca.png'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));

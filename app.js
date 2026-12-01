@@ -940,10 +940,18 @@ function connSheet(done) {
 // ---------------------------------------------------------------- gasto: lo de hoy en la barra y el tope diario
 /** Contenido adulto (NSFW): se activa o se apaga desde Ajustes o desde la propia pantalla de crear imagen o vídeo. */
 function cambiaAdultos(v, luego) {
-  if (v && !confirm('¿Activar el contenido para adultos? Siempre con personajes adultos, y lo que parte de una foto subida sigue sin desnudos.')) return luego?.();
-  store.set('adultos', !!v); setAdultos(!!v); lookAdultos(!!v);
-  toast(v ? 'Contenido adulto activado: siempre con personajes adultos.' : 'Contenido adulto apagado: nada de desnudos ni sexo.');
-  luego?.();
+  const aplica = () => {
+    store.set('adultos', !!v); setAdultos(!!v); lookAdultos(!!v);
+    toast(v ? 'Contenido adulto activado: siempre con personajes adultos.' : 'Contenido adulto apagado: nada de desnudos ni sexo.');
+    luego?.();
+  };
+  if (!v || store.get('adultosOk', false)) return aplica();
+  // Sin confirm() del navegador: en algunas apps y pestañas ese diálogo no sale y el botón parecía no hacer nada.
+  sheet('Contenido adulto (NSFW)', (s) => s.body.append(
+    h('p', 'Se activan los estilos, guiones y modelos para adultos en imagen y vídeo.'),
+    h('p.note', 'Siempre con personajes adultos, y lo que parte de una foto subida sigue sin desnudos. Se apaga con este mismo botón cuando quieras. Solo te lo pregunto esta vez.'),
+    h('button.btn', { onclick: () => { store.set('adultosOk', true); s.close(); aplica(); } }, 'Activar'),
+    h('button.btn.ghost', { onclick: () => { s.close(); luego?.(); } }, 'Ahora no')));
 }
 const chipAdultos = (luego) => h('button.ver', { title: 'Contenido adulto (NSFW): toca para activarlo o apagarlo', 'aria-pressed': adultos() ? 'true' : 'false',
   style: adultos() ? { color: 'var(--calima)', fontWeight: 700 } : null, onclick: () => cambiaAdultos(!adultos(), luego) }, adultos() ? '🔞 NSFW' : 'NSFW');
@@ -1089,7 +1097,7 @@ async function refrescar(e) {
     if (window.caches) await Promise.all((await caches.keys()).map((k) => caches.delete(k)));
     const reg = await navigator.serviceWorker?.getRegistration();
     if (reg) await reg.update().catch(() => {});
-    await Promise.all(['./', './app.js', './app.css', './video.js', './data.js', './core.js', './runpod.js', './comic.js'].map((u) => fetch(u, { cache: 'reload' }).catch(() => {})));
+    await Promise.all(['./', './app.js', './app.css', './video.js', './data.js', './core.js', './runpod.js', './comic.js', './voces.js', './historias.js', './visual.js', './asistente.js', './vigia.js', './sw.js'].map((u) => fetch(u, { cache: 'reload' }).catch(() => {})));
   } catch { /* se recarga igual */ }
   setTimeout(() => location.reload(), 900);
 }
