@@ -1658,7 +1658,7 @@ export function initVideo(ctx) {
     return Object.values(f).every(Boolean) ? f : null;
   };
   /** Plantilla de plano con personajes de referencia: la imagen fija la pinta Qwen Edit copiando cara y ropa, y luego se anima igual. */
-  function plantillaRef(canta, cont) {
+  function plantillaRef(canta, cont, habla = false) {
     const q = qwenFiles();
     const cantaLtx = canta && labiosLtx();
     const anim = canta ? (cantaLtx ? ltxFiles() : s2vFiles()) : wanFiles();
@@ -1683,8 +1683,8 @@ export function initVideo(ctx) {
       q_k: { class_type: 'KSampler', inputs: { model: ['q_cn', 0], seed: 1, steps: 4, cfg: 1, sampler_name: 'euler', scheduler: 'simple', positive: ['q_posm', 0], negative: ['q_negm', 0], latent_image: ['q_lat', 0], denoise: 1 } },
       q_dec: { class_type: 'VAEDecode', inputs: { samples: ['q_k', 0], vae: ['q_vae', 0] } },
     };
-    if (cantaLtx) { const [lw, lh] = LTX_SIZES[D.ratio] || LTX_SIZES['16:9']; return addLtxA2V(g, ['q_dec', 0], { files: anim, positive: CANTA_LTX, w: lw, hh: lh, prefix: 'calima/CALIMA_TAG', audio: 'CALIMA_AUD' }); }
-    return canta ? addS2V(g, ['q_dec', 0], { files: anim, positive: 'CALIMA_IMG. CALIMA_MOV', w, hh, seed: 1, prefix: 'calima/CALIMA_TAG', audio: 'CALIMA_AUD' })
+    if (cantaLtx) { const [lw, lh] = LTX_SIZES[D.ratio] || LTX_SIZES['16:9']; return addLtxA2V(g, ['q_dec', 0], { files: anim, positive: habla ? HABLA_LTX : CANTA_LTX, w: lw, hh: lh, prefix: 'calima/CALIMA_TAG', audio: 'CALIMA_AUD' }); }
+    return canta ? addS2V(g, ['q_dec', 0], { files: anim, positive: habla ? HABLA_S2V : 'CALIMA_IMG. CALIMA_MOV', w, hh, seed: 1, prefix: 'calima/CALIMA_TAG', audio: 'CALIMA_AUD' })
       : addWan(g, ['q_dec', 0], { files: anim, positive: 'CALIMA_IMG. CALIMA_MOV', w, hh, seed: 1, prefix: 'calima/CALIMA_TAG' });
   }
 
@@ -1756,13 +1756,15 @@ Use one to three characters. All characters are adults.`;
 
   /** Igual que plantilla(), pero el plano canta: la imagen se anima con el trozo de canción que le toca. */
   const labiosLtx = () => conLtx() && D.lipsLtx !== false;
+  const HABLA_LTX = 'CALIMA_IMG. CALIMA_QUIEN says the line in a natural conversational way to the other person in the scene, the lips clearly articulating every word, natural expression and small gestures; the others in the shot listen without talking. Not singing. CALIMA_MOV';
+  const HABLA_S2V = 'CALIMA_IMG. CALIMA_QUIEN talks naturally to the other person in the scene. CALIMA_MOV';
   const CANTA_LTX = 'CALIMA_IMG. The person sings passionately straight to the camera, the mouth clearly articulating every word of the song, natural head movement, expressive eyes. CALIMA_MOV';
-  function plantillaVoz() {
+  function plantillaVoz(habla = false) {
     const files = labiosLtx() ? ltxFiles() : s2vFiles();
     const m = imgModel();
     if (!files || !m) return null;
     const [w, hh] = SIZES[D.ratio] || SIZES['16:9'];
-    const st = { id: 'video', name: 'Vídeo', kind: 'art', tags: 'CALIMA_LOOK, {prompt}', nl: 'CALIMA_LOOK. {prompt}. Style: CALIMA_LOOK.', neg: 'text, watermark, logo, split screen, collage, closed mouth, full body, wide shot, from behind, face far away, CALIMA_NEG' };
+    const st = { id: 'video', name: 'Vídeo', kind: 'art', tags: 'CALIMA_LOOK, {prompt}', nl: 'CALIMA_LOOK. {prompt}. Style: CALIMA_LOOK.', neg: habla ? 'text, watermark, logo, split screen, collage, from behind, CALIMA_NEG' : 'text, watermark, logo, split screen, collage, closed mouth, full body, wide shot, from behind, face far away, CALIMA_NEG' };
     const [iw, ih] = sizeFor(D.ratio, m.family);
     const made = ctx.prepare('CALIMA_IMG', st, m, { w: iw, h: ih, seed: 1, hasRef: false, prefix: 'calima/CALIMA_TAG-img' });
     if (made.stop) return null;
@@ -1771,8 +1773,8 @@ Use one to three characters. All characters are adults.`;
     if (!key) return null;
     const src = g[key].inputs.images;
     delete g[key];
-    if (labiosLtx()) { const [lw, lh] = LTX_SIZES[D.ratio] || LTX_SIZES['16:9']; return addLtxA2V(g, src, { files, positive: CANTA_LTX, w: lw, hh: lh, prefix: 'calima/CALIMA_TAG', audio: 'CALIMA_AUD' }); }
-    return addS2V(g, src, { files, positive: 'CALIMA_IMG. CALIMA_MOV', w, hh, seed: 1, prefix: 'calima/CALIMA_TAG', audio: 'CALIMA_AUD' });
+    if (labiosLtx()) { const [lw, lh] = LTX_SIZES[D.ratio] || LTX_SIZES['16:9']; return addLtxA2V(g, src, { files, positive: habla ? HABLA_LTX : CANTA_LTX, w: lw, hh: lh, prefix: 'calima/CALIMA_TAG', audio: 'CALIMA_AUD' }); }
+    return addS2V(g, src, { files, positive: habla ? HABLA_S2V : 'CALIMA_IMG. CALIMA_MOV', w, hh, seed: 1, prefix: 'calima/CALIMA_TAG', audio: 'CALIMA_AUD' });
   }
   /** Plantilla de un plano que baila con la música: imagen de cuerpo entero (del modelo de imagen o de la referencia) y Wan-Dancer. */
   const conLtx = () => D.motor === 'ltx' && !!ltxFiles();
@@ -2360,7 +2362,7 @@ ${resumen}`, 1100, null, true, true);
       plano_ref: conLtx() ? aLtx(plantillaRef(false)) : plantillaRef(false), plano_voz_ref: (D.song && D.lips !== 'no') || hayVoces() ? plantillaRef(true) : null,
       plano_baile: D.song && D.dance !== 'no' ? plantillaBaile(false) : null, plano_baile_ref: D.song && D.dance !== 'no' ? plantillaBaile(true) : null, fade: D.fade ? 0.6 : 0,
       kinds: KINDS, looks: looksFijos(), llm: llmGraph({ llm: llmName(), prompt: 'x', maxLength: 1200, seed: 1 }), plano: conLtx() ? aLtx(t.workflow) : t.workflow, motor: conLtx() ? 'LTX-2.5' : 'Wan 2.2',
-      plano_voz: (D.song && D.lips !== 'no') || hayVoces() ? plantillaVoz() : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), planos: vocab(PLANOS), camaras: vocab(CAMARAS), places: (D.places || []).filter((x) => x.look.trim() && x.id.trim()), props: (D.props || []).filter((x) => x.look.trim() && x.id.trim()), palette: (PALETAS.find((x) => x[0] === (D.paleta || '')) || [])[2] || D.palette || '', ...montaje(), shot: SHOT, revisar: !!D.rev, storyboard: !!D.guiado && D.storyOk !== D.ver, rebocetar: D.rebocetar || [], compas: !!D.beatOn && !!D.song, plano_mov: D.song && D.dance !== 'no' ? plantillaMov(false) : null, plano_mov_ref: D.song && D.dance !== 'no' ? plantillaMov(true) : null, supervisar: D.sup !== false, ancla: D.ancla !== 'no', voces: D.voz !== false, auto_ref: D.autoRef !== false && !!qwenFiles(), habla: !!D.habla, voces_pj: hayVoces() ? Object.fromEntries(D.chars.filter((c) => c.voz?.id).map((c) => [c.name, true])) : null, voces_listas: D.vocesOk === D.ver,
+      plano_voz: (D.song && D.lips !== 'no') || hayVoces() ? plantillaVoz() : null, plano_habla: hayVoces() ? plantillaVoz(true) : null, plano_habla_ref: hayVoces() ? plantillaRef(true, false, true) : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), planos: vocab(PLANOS), camaras: vocab(CAMARAS), places: (D.places || []).filter((x) => x.look.trim() && x.id.trim()), props: (D.props || []).filter((x) => x.look.trim() && x.id.trim()), palette: (PALETAS.find((x) => x[0] === (D.paleta || '')) || [])[2] || D.palette || '', ...montaje(), shot: SHOT, revisar: !!D.rev, storyboard: !!D.guiado && D.storyOk !== D.ver, rebocetar: D.rebocetar || [], compas: !!D.beatOn && !!D.song, plano_mov: D.song && D.dance !== 'no' ? plantillaMov(false) : null, plano_mov_ref: D.song && D.dance !== 'no' ? plantillaMov(true) : null, supervisar: D.sup !== false, ancla: D.ancla !== 'no', voces: D.voz !== false, auto_ref: D.autoRef !== false && !!qwenFiles(), habla: !!D.habla, voces_pj: hayVoces() ? Object.fromEntries(D.chars.filter((c) => c.voz?.id).map((c) => [c.name, true])) : null, voces_listas: D.vocesOk === D.ver,
     };
   }
 
