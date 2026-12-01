@@ -88,7 +88,7 @@ export const health = () => rp('/health');
 
 /** Trabajos cortos (bajar un trozo de vídeo): una sola petición que espera el resultado, sin la pausa fija de 2 s entre preguntas.
  *  Si la gráfica está arrancando, sigue esperando con status-sync; si eso no existiera, vuelve a preguntar como siempre. */
-export async function runJobRapido(input, limit = 8 * 60000) {
+async function runJobRapido_(input, limit = 8 * 60000) {
   const t0 = Date.now();
   const fin = ['COMPLETED', 'FAILED', 'CANCELLED', 'TIMED_OUT'];
   let st = await rp('/runsync?wait=60000', { input }, 75000);
@@ -102,6 +102,7 @@ export async function runJobRapido(input, limit = 8 * 60000) {
     await sleep(2000);
     st = await rp('/status/' + st.id, undefined, 20000);
   }
+  apuntaGasto(st);
   if (st?.status === 'COMPLETED') {
     if (st.output?.error) throw new Error(detailText(st.output));
     notaGpu(st.output?.gpu);
@@ -112,6 +113,54 @@ export async function runJobRapido(input, limit = 8 * 60000) {
 
 const gpusVistas = new Set();
 /** El trabajo lo hizo una gráfica de reserva (no la 4090 de siempre): se avisa una vez por sesión y gráfica. */
+// ---------------------------------------------------------------- cola única: los grafos de ComfyUI van de uno en uno
+// Mandados a la vez, RunPod despierta una gráfica para cada uno y cada arranque en frío (1–2 min cargando modelos) se cobra.
+// De uno en uno caen en la misma gráfica ya caliente. Las operaciones ligeras (estado, archivos…) no esperan.
+let turnoGpu = Promise.resolve();
+const pesado = (input) => input?.op === 'prompt' || !!input?.workflow;
+function enCola(fn, input) {
+  if (!pesado(input)) return fn();
+  const t = turnoGpu.then(fn, fn);
+  turnoGpu = t.catch(() => {});
+  return t;
+}
+export const runJob = (input, limit) => enCola(() => runJob_(input, limit), input);
+export const runJobRapido = (input, limit) => enCola(() => runJobRapido_(input, limit), input);
+
+// ---------------------------------------------------------------- lo que se gasta: segundos que cobra RunPod × precio de cada gráfica (aprox.)
+const PRECIO_H = [[/5090/, 1.89], [/4090/, 1.10], [/L40|6000 Ada/i, 1.89], [/A6000|A40\b/i, 1.22], [/A100/, 2.99], [/H100|H200/, 4.18], [/PRO 4500/i, 1.15], [/A5000|3090|\bL4\b|A4500|A4000/i, 0.69]];
+export const precioSeg = (gpu) => ((PRECIO_H.find(([r]) => r.test(String(gpu || ''))) || [0, 1.10])[1]) / 3600;
+const ESPERA_FINAL = 150;      // lo que sigue encendida (y cobrando) la gráfica tras el último trabajo
+const hoyUTC = () => new Date().toISOString().slice(0, 10);
+/** Apunta un trabajo acabado en el libro de gasto (una sola vez por trabajo). */
+export function apuntaGasto(st) {
+  try {
+    if (!st?.id || !['COMPLETED', 'FAILED', 'CANCELLED', 'TIMED_OUT'].includes(st.status)) return;
+    const libro = store.get('gasto', { dias: {}, ids: [] });
+    if (libro.ids.includes(st.id)) return;
+    const o = st.output && typeof st.output === 'object' ? st.output : {};
+    const seg = Number(o.facturable) || (Number(st.executionTime) || 0) / 1000;
+    libro.ids = [...libro.ids, st.id].slice(-500);
+    if (seg > 0) libro.dias[hoyUTC()] = Math.round(((libro.dias[hoyUTC()] || 0) + (seg + (o.primero ? ESPERA_FINAL : 0)) * precioSeg(o.gpu)) * 10000) / 10000;
+    if (o.volumen_gb) libro.volumen = o.volumen_gb;
+    store.set('gasto', libro);
+    window.dispatchEvent(new CustomEvent('calima-gasto'));
+  } catch { /* el libro es orientativo */ }
+}
+/** Gasto de hoy y del mes (con lo que cuesta tener el volumen) y el tope diario. */
+export function gastoResumen() {
+  const libro = store.get('gasto', { dias: {}, ids: [] });
+  const hoy = hoyUTC(); const mes = hoy.slice(0, 7);
+  const vol = (libro.volumen || 0) * 0.07 / 30;
+  const gpuMes = Object.entries(libro.dias).filter(([k]) => k.startsWith(mes)).reduce((a, [, v]) => a + v, 0);
+  return { hoy: (libro.dias[hoy] || 0) + vol, mes: gpuMes + vol * Number(hoy.slice(8, 10)), vol, tope: Number(store.get('topeDia', 0)) || 0 };
+}
+/** ¿Se ha pasado del tope de hoy? Devuelve el texto del aviso o ''. */
+export function pasaTope(extra = 0) {
+  const g = gastoResumen();
+  return g.tope && g.hoy + extra > g.tope ? `Hoy llevas ${g.hoy.toFixed(2)} $${extra ? ` y esto suma unos ${extra.toFixed(2)} $` : ''}: te pasas de tu tope de ${g.tope.toFixed(2)} $ al día.` : '';
+}
+
 export function notaGpu(nombre) {
   const g = String(nombre || '').replace(/NVIDIA|GeForce/gi, '').replace(/\s+/g, ' ').trim();
   if (!g || /4090/.test(g) || gpusVistas.has(g)) return;
@@ -133,12 +182,13 @@ function detailText(out) {
 }
 
 /** Lanza un trabajo y espera el resultado (para cosas cortas, como la lista de modelos). */
-export async function runJob(input, limit = 8 * 60000) {
+async function runJob_(input, limit = 8 * 60000) {
   const res = await rp('/run', { input }, 60000);
   const t0 = Date.now();
   while (Date.now() - t0 < limit) {
     await sleep(2000);
     const st = await rp('/status/' + res.id, undefined, 20000);
+    apuntaGasto(st);
     if (st.status === 'COMPLETED') {
       if (st.output?.error) throw new Error(detailText(st.output));
       notaGpu(st.output?.gpu);
@@ -462,6 +512,7 @@ export class Jobs {
           if (e.status === 404 && ++job.misses >= 3) this.fail(job, 'RunPod ya no tiene este trabajo. Lánzalo otra vez.');
           continue;
         }
+        apuntaGasto(st);
         if (st.status === 'COMPLETED') { notaGpu(st.output?.gpu); await this.finish(job, st.output || {}); continue; }
         if (['FAILED', 'TIMED_OUT'].includes(st.status) && await this.relanza(job, 'fallo')) continue;
         if (['FAILED', 'CANCELLED', 'TIMED_OUT'].includes(st.status)) {

@@ -9,7 +9,7 @@ import {
 import { $, h, sleep, toast, store, gallery, stamp, fmtBytes, isIOS, makeThumb, fitImage, toJpeg, saveFiles, loadBitmap } from './core.js';
 import { initComic, llmGraph } from './comic.js';
 import { initVideo, micBtn, ESTILOS_LORA } from './video.js';
-import { caps, loadCaps, runJob, listModels, encodersFor, short, buildGraph, analyzeWorkflow, prepareWorkflow, Jobs, uploadRef, explain, AuthError, conn, configured, setConn, health } from './runpod.js';
+import { gastoResumen, caps, loadCaps, runJob, listModels, encodersFor, short, buildGraph, analyzeWorkflow, prepareWorkflow, Jobs, uploadRef, explain, AuthError, conn, configured, setConn, health } from './runpod.js';
 
 const app = $('#app');
 const ICON = {
@@ -635,7 +635,7 @@ function paintComposer() {
 function showCreate() {
   view = 'create';
   app.replaceChildren(
-    h('header.bar', h('span.mark', { style: { display: 'inline-flex', alignItems: 'center', gap: '8px' } }, h('img', { src: './marca.png', alt: '', width: 26, height: 26 }), 'calima'), h('button.ver', { title: 'Buscar versión nueva y refrescar', 'aria-label': `Versión ${VERSION}. Tocar para refrescar la app`, onclick: refrescar }, `v${VERSION} ↻`), h('span.pod', h('i'), ''),
+    h('header.bar', h('span.mark', { style: { display: 'inline-flex', alignItems: 'center', gap: '8px' } }, h('img', { src: './marca.png', alt: '', width: 26, height: 26 }), 'calima'), h('button.ver', { title: 'Buscar versión nueva y refrescar', 'aria-label': `Versión ${VERSION}. Tocar para refrescar la app`, onclick: refrescar }, `v${VERSION} ↻`), h('span.pod', h('i'), ''), chipGasto(),
       icoBtn('film', 'Videoclip', () => video.show()), icoBtn('book', 'Cómic', () => comic.show()), icoBtn('grid', 'Galería', showGallery), icoBtn('gear', 'Ajustes', showSettings)),
     h('main', h('div.stage'), h('div.under'), h('div.composer')),
   );
@@ -935,6 +935,26 @@ function connSheet(done) {
   });
 }
 
+// ---------------------------------------------------------------- gasto: lo de hoy en la barra y el tope diario
+const chipGasto = () => {
+  const b = h('button.ver', { title: 'Lo que llevas gastado en RunPod', onclick: () => verGasto() });
+  const pinta = () => { const g = gastoResumen(); b.textContent = `${g.hoy.toFixed(2)} $`; b.style.color = g.tope && g.hoy > g.tope ? 'var(--oxido)' : ''; };
+  pinta(); window.addEventListener('calima-gasto', pinta);
+  return b;
+};
+function verGasto(again) {
+  sheet('Gasto en RunPod', (s) => {
+    const g = gastoResumen();
+    const tope = h('input.inp', { type: 'number', min: 0, step: 0.5, value: g.tope || '', placeholder: 'Sin tope', style: { maxWidth: '140px' } });
+    s.body.append(
+      h('p', `Hoy: ${g.hoy.toFixed(2)} $ · Este mes: ${g.mes.toFixed(2)} $`),
+      h('p.note', `Cuenta los segundos que RunPod cobra a cada gráfica (también el arranque y los ${150} s que sigue encendida al acabar) al precio de cada modelo${g.vol ? `, más el volumen de modelos (≈${g.vol.toFixed(2)} $ al día)` : ''}. Es orientativo: el saldo exacto lo ves en RunPod.`),
+      h('label', { style: { display: 'flex', gap: '8px', alignItems: 'center' } }, 'Tope al día ($)', tope),
+      h('p.note', 'Al pasarlo, Calima te pregunta antes de rodar o entrenar algo nuevo.'),
+      h('button.btn', { onclick: () => { const v = Math.max(0, Number(tope.value) || 0); store.set('topeDia', v); s.close(); toast(v ? `Tope de ${v.toFixed(2)} $ al día.` : 'Sin tope de gasto.'); window.dispatchEvent(new CustomEvent('calima-gasto')); again?.(); } }, 'Guardar'));
+  });
+}
+
 async function showSettings() {
   view = 'settings';
   let used = '';
@@ -949,6 +969,7 @@ async function showSettings() {
       try { await loadCaps(true); muestras(); toast(`${models().usable.length} modelos disponibles`); again(); } catch (e) { toast(explain(e), 6000); }
     } }, h('span', 'Actualizar la lista de modelos', h('small', caps.ready ? `${models().usable.length} modelos` : 'Aún sin cargar'))) : null,
     h('p.note', 'La gráfica se enciende sola al generar y se suelta al terminar. Solo pagas los segundos que trabaja.'),
+    h('button.row', { onclick: () => verGasto(again) }, h('span', 'Gasto y tope diario', h('small', (() => { const g = gastoResumen(); return `Hoy ${g.hoy.toFixed(2)} $ · mes ${g.mes.toFixed(2)} $${g.tope ? ` · tope ${g.tope.toFixed(2)} $/día` : ''}`; })())), h('em', 'Ver')),
     h('h3', 'Producción'),
     h('button.row', { onclick: () => video.opciones(again) }, h('span', 'Opciones de producción', h('small', 'Perfil, formato, estilo, paleta, transiciones, color y calidad con los que empieza cada proyecto de vídeo')), h('em', 'Abrir')),
     h('h3', 'Contenido adulto'),

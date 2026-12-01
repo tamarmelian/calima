@@ -3,7 +3,7 @@
 // une los planos con la canción y el resultado baja a trozos a este dispositivo.
 import { $, h, toast, store, gallery, trozos, makeThumb, toJpeg, fitImage, saveFiles, loadBitmap, plegar, sleep } from './core.js';
 import { sizeFor } from './data.js';
-import { caps, short, runJob, runJobRapido, rp, uploadRef, explain, loadCaps, notaGpu } from './runpod.js';
+import { caps, short, runJob, runJobRapido, rp, uploadRef, explain, loadCaps, notaGpu, apuntaGasto, pasaTope, precioSeg } from './runpod.js';
 import { llmGraph, parseJson, COMIC_STYLES } from './comic.js';
 import { initHistorias, TIPOS, GENEROS } from './historias.js';
 import { gustosTexto } from './asistente.js';
@@ -918,7 +918,7 @@ export function initVideo(ctx) {
     const e = Object.entries(g || {});
     if (!e.length) return '';
     const seg = e.reduce((a, [, v]) => a + v, 0);
-    const usd = e.reduce((a, [k, v]) => a + (v / 3600) * (/4090/.test(k) ? 1.34 : 0.75), 0);
+    const usd = e.reduce((a, [k, v]) => a + v * precioSeg(k), 0);
     return `${Math.max(1, Math.round(seg / 60))} min de gráfica (${e.map(([k]) => k.replace(/^NVIDIA\s+/i, '')).join(', ')}), unos ${usd.toFixed(2)} $`;
   };
 
@@ -1181,14 +1181,18 @@ export function initVideo(ctx) {
     const f = idArchivos();
     if (!f) return toast('Faltan Qwen Image Edit o Qwen-Image en el volumen. Actualiza la lista de modelos en Ajustes.', 7000);
     if (!String(c.name || '').trim()) return toast('Ponle nombre antes de entrenarlo.');
-    ctx.sheet(`Entrenar el ID de ${c.name}`, (sh) => {
+    const otra = !!c.lora;
+    ctx.sheet(otra ? `Reentrenar el ID de ${c.name}` : `Entrenar el ID de ${c.name}`, (sh) => {
       sh.body.append(
-        h('p', 'Calima saca unas 20 imágenes suyas a partir de su foto (ángulos, gestos, sitios y ropas), tira las que no se parezcan y entrena un LoRA solo para él. Luego, en los planos donde sale solo, su cara la pone su propio LoRA: aguanta perfiles, planos generales y caras pequeñas.'),
-        h('p.note', 'Tarda unos 30–60 min de gráfica (≈1 $). Puedes cerrar la app: sigue entrenando en RunPod y lo recoges al volver. Se guarda en «Mis personajes» y sirve para todos tus proyectos.'),
-        h('button.btn', { onclick: async () => { sh.close(); await lanzaId(c, f); } }, 'Entrenar'));
+        h('p', otra ? 'Vuelve a entrenar su LoRA con las mismas imágenes que ya sacó (no las repite) y más pasos, para que se parezca más.'
+          : 'Calima saca unas 20 imágenes suyas a partir de su foto (ángulos, gestos, sitios y ropas), tira las que no se parezcan y entrena un LoRA solo para él. Luego, en sus planos, su cara la pone su propio LoRA: aguanta perfiles, planos generales y caras pequeñas.'),
+        h('p.note', 'Puedes cerrar la app: sigue entrenando en RunPod y lo recoges al volver. Se guarda en «Mis personajes» y sirve para todos tus proyectos.'),
+        h('button.btn', { onclick: async () => { sh.close(); await lanzaId(c, f, false, otra); } }, otra ? 'Reentrenar (≈0,85 $, unos 45 min)' : 'Protagonista: máximo parecido (≈0,95 $, unos 50 min)'),
+        otra ? null : h('button.btn.ghost', { onclick: async () => { sh.close(); await lanzaId(c, f, true); } }, 'Secundario: más barato (≈0,50 $, unos 30 min)'));
     });
   }
-  async function lanzaId(c, f) {
+  async function lanzaId(c, f, ligero, reusar) {
+    if (!await sigueGasto(ligero ? 0.5 : 0.95)) return;
     try {
       if (!c.pj) await pjSave(c);      // el ID va con el personaje guardado
       if (!c.pj) return;
@@ -1197,8 +1201,9 @@ export function initVideo(ctx) {
       const ref = (await uploadRef(await fitImage(blob, 1280, 1280), 'pj.jpg')).file.data;
       const t = `${c.look} ${c.ficha?.kind || ''}`;
       const clase = /\b(woman|girl|female|mujer|chica|señora|niña)\b/i.test(t) ? 'woman' : /\b(man|boy|male|hombre|chico|señor)\b/i.test(t) ? 'man' : (c.ficha?.kind && !/human|person/i.test(c.ficha.kind) ? String(c.ficha.kind).toLowerCase().replace(/[^a-z ]/g, '').slice(0, 20) : 'person');
-      const slug = (String(c.name).toLowerCase().normalize('NFD').replace(/[^a-z0-9]/g, '').slice(0, 12) || 'pj') + Date.now().toString(36).slice(-4);
-      const res = await rp('/run', { input: { op: 'entrena', nombre: c.name, clase, slug, dibujo: esDibujo(D.look), ref, ...f } }, 60000);
+      const previo = reusar && /^calima-pj\/([a-z0-9]+)\.safetensors$/.exec(c.lora || '');
+      const slug = previo ? previo[1] : (String(c.name).toLowerCase().normalize('NFD').replace(/[^a-z0-9]/g, '').slice(0, 12) || 'pj') + Date.now().toString(36).slice(-4);
+      const res = await rp('/run', { input: { op: 'entrena', nombre: c.name, clase, slug, dibujo: esDibujo(D.look), ref, ...(ligero ? { ligero: true } : {}), ...(previo ? { reusar: true, pasos: 1100 } : {}), ...f } }, 60000);
       await pjPatch(c.pj, { entreno: { id: res.id, t0: Date.now(), slug, clase } });
       toast(`🧬 Entrenando el ID de ${c.name}. Te aviso cuando esté.`, 6000);
       sigueId(c.pj);
@@ -1214,7 +1219,7 @@ export function initVideo(ctx) {
       for (;;) {
         await sleep(15000);
         let st = null;
-        try { st = await rp('/status/' + e.id, undefined, 20000); } catch { st = null; }
+        try { st = await rp('/status/' + e.id, undefined, 20000); apuntaGasto(st); } catch { st = null; }
         if (st && (st.status === 'IN_QUEUE' || st.status === 'IN_PROGRESS')) {
           fallos = 0;
           const m = st.output?.msg || (st.status === 'IN_QUEUE' ? 'En cola, esperando gráfica…' : 'Arrancando…');
@@ -1256,8 +1261,9 @@ export function initVideo(ctx) {
   function botonId(c, working) {
     if (!idArchivos()) return null;
     if (c.pj && idMsg.has(c.pj)) return h('p.note', { style: { color: 'var(--calima)' } }, `🧬 Entrenando su ID: ${idMsg.get(c.pj)}`);
-    if (c.lora) return h('button.row', { disabled: working, onclick: () => { c.idOff = !c.idOff; save(); paint(); } },
-      h('span', `🧬 ID entrenado${c.idPar != null ? ` · se parece un ${c.idPar} %` : ''}`, h('small', 'En los planos donde sale solo, su cara la pone su propio LoRA, sin copiar la foto.')), h('em', c.idOff ? 'No usarlo' : 'Usarlo'));
+    if (c.lora) return h('div', h('button.row', { disabled: working, onclick: () => { c.idOff = !c.idOff; save(); paint(); } },
+      h('span', `🧬 ID entrenado${c.idPar != null ? ` · se parece un ${c.idPar} %` : ''}`, h('small', 'En sus planos (también con otro personaje con ID) su cara la pone su propio LoRA, sin copiar la foto.')), h('em', c.idOff ? 'No usarlo' : 'Usarlo')),
+      c.pj && c.ref && (refs.has(c.ref) || c.pj) ? h('button.link', { disabled: working, onclick: () => entrenaId(c) }, 'Reentrenar para que se parezca más') : null);
     return c.ref && (refs.has(c.ref) || c.pj) ? h('button.btn.ghost', { disabled: working, onclick: () => entrenaId(c) }, '🧬 Entrenar su ID (≈1 $, 30–60 min)') : null;
   }
   async function pjSave(c) {
@@ -1305,7 +1311,7 @@ export function initVideo(ctx) {
     ['cerca', '🔍 Más cerca', 'Move the camera closer, a close-up of the main subject.', 'front view eye-level shot', 'close-up'], ['lejos', '🔭 Más lejos', 'Pull the camera back to a wide shot of the whole place.', 'front view eye-level shot', 'wide shot']];
   /** Rehace el fotograma de un plano con Qwen Edit (ángulo nuevo, un cambio pedido con palabras o la cara de alguien del reparto) y lo anima.
    *  Parte de la imagen propia, del boceto del guion gráfico o del primer fotograma del clip ya hecho. */
-  async function qwenPlano(i, { prompt, angulos = false, ref2 = null, etiqueta = 'cambio' }) {
+  async function qwenPlano(i, { prompt, angulos = false, ref2 = null, etiqueta = 'cambio', solo = false }) {
     const s = D.shots[i]; const q = qwenFiles();
     if (!q) return toast('Falta Qwen Image Edit en el volumen. Actualiza la lista de modelos en Ajustes.', 7000);
     const [w, hh] = SIZES[D.ratio] || SIZES['16:9'];
@@ -1356,13 +1362,14 @@ export function initVideo(ctx) {
       const img = (out.images || []).find((x) => /^image\//.test(x.mime));
       if (!img) throw new Error(out.detail?.message || 'La gráfica no devolvió la imagen.');
       const fit = await fitImage(b64Blob(img.data, img.mime), w * 2, hh * 2);
+      if (solo) { busy = ''; paint(); return fit; }
       owns.set(i, await uploadRef(fit, `plano-${D.id}-${pad(i + 1)}-ed.jpg`));
       thumbs.set(i, URL.createObjectURL(fit));
       s.own = true; s.retoque = etiqueta; s.state = 'new'; save();
       busy = ''; paint();
       toast(`Plano ${i + 1}: ${etiqueta}. Animándolo…`, 5000);
       generate(i);
-    } catch (e) { busy = ''; paint(); toast(e.message || explain(e), 7000); }
+    } catch (e) { busy = ''; paint(); toast(e.message || explain(e), 7000); if (solo) return null; }
   }
   const planoAngulo = (i, ang) => {
     const s = D.shots[i];
@@ -1855,7 +1862,17 @@ Use one to three characters. All characters are adults.`;
     bucle: esCanvas() ? 8 : 0, letra_pos: esCanvas() ? '' : (D.lyr || ''), letra_modo: D.lyrStyle || '', norm: D.norm !== false, sonido_planos: D.sonidoLtx === 'si' || (D.sonidoLtx !== 'no' && (!D.song || !!foleyPass())), ia: esCanvas() ? null : [foleyPass(), efectoLtx(), mejoraIA()].filter(Boolean) });
 
   /** Lo que tarda y cuesta, a ojo: un plano son unos dos minutos de gráfica de 24 GB. */
-  const estimate = (n) => { const min = Math.round(n * 2 + 4); return `unos ${min < 60 ? min + ' min' : (Math.round(min / 6) / 10) + ' h'} de gráfica, alrededor de ${(min * 0.0125).toFixed(2)} $`; };
+  const usdMin = () => precioSeg('RTX 4090') * 60;
+  const estimadoUsd = (n) => Math.round(n * 2 + 4) * usdMin();
+  const estimate = (n) => { const min = Math.round(n * 2 + 4); return `unos ${min < 60 ? min + ' min' : (Math.round(min / 6) / 10) + ' h'} de gráfica, alrededor de ${(min * usdMin()).toFixed(2)} $`; };
+  /** Si hoy ya se pasa del tope de gasto, pregunta antes de gastar más. */
+  const sigueGasto = (extra) => new Promise((ok) => {
+    const aviso = pasaTope(extra);
+    if (!aviso) return ok(true);
+    ctx.sheet('Tope de gasto', (sh) => sh.body.append(h('p', aviso),
+      h('button.btn', { onclick: () => { sh.close(); ok(true); } }, 'Seguir igualmente'),
+      h('button.btn.ghost', { onclick: () => { sh.close(); ok(false); } }, 'Mejor no')));
+  });
 
   function applyEstado(est) {
     if (!est) return;
@@ -1869,6 +1886,80 @@ Use one to three characters. All characters are adults.`;
       if (c.palette && !D.palette) D.palette = c.palette; }
     if (est.shots?.length) D.shots = est.shots.map((x, i) => ({ image: x.image, motion: x.motion, seed: x.seed, act: x.act || 'none', plano: x.plano || '', cam: x.cam || '', place: x.place || '', state: x.state === 'done' ? 'done' : x.state === 'blocked' ? 'blocked' : x.state === 'error' ? 'error' : 'new', note: x.note || '', motor: x.motor || '', rev: x.rev || null, retoma: x.retoma || 0, boceto: x.boceto || '', own: D.shots[i]?.own, ...(D.shots[i]?.luz ? { luz: D.shots[i].luz } : {}), ...(D.shots[i]?.cam2 ? { cam2: D.shots[i].cam2 } : {}), ...(D.shots[i]?.editado && D.shots[i]?.image ? { editado: true, image: D.shots[i].image, motion: D.shots[i].motion, plano: D.shots[i].plano || '', cam: D.shots[i].cam || '' } : {}) }));
     save();
+  }
+
+  // ---------------------------------------------------------------- publicar: vertical, subtítulos, fluidez con IA y paquete SEO
+  /** Pasa el vídeo montado por una operación del servidor y trae el resultado a la galería. */
+  async function postFinal(op, extra, etiqueta, nombre) {
+    if (busy) return;
+    busy = etiqueta; paint();
+    try {
+      const out = await runJob({ op, pid: D.id, file: 'final.mp4', ...extra }, 75 * 60000);
+      if (out.error || !out.file) throw new Error(out.detail?.message || 'La gráfica no devolvió el vídeo.');
+      busy = 'Trayendo el vídeo'; paint();
+      await fetchFinal({ name: out.file, size: out.size, clips: D.final?.clips }, D.id, { name: `${nombre}`, prompt: `${D.idea || 'Videoclip'} · ${nombre}` });
+      return out;
+    } catch (e) { toast(e.message || explain(e), 8000); return null; }
+    finally { busy = ''; paint(); }
+  }
+  function verticalSheet() {
+    ctx.sheet('Versión vertical 9:16', (sh) => sh.body.append(
+      h('p.note', 'Para Reels, TikTok y Shorts. Sale en la galería al lado del original.'),
+      h('button.btn', { onclick: () => { sh.close(); postFinal('vertical', { modo: 'cara' }, 'Reencuadrando en vertical (sigue las caras)…', 'vertical'); } }, '🎯 Seguir a la gente'),
+      h('p.note', 'Recorta el plano y el encuadre se mueve con las caras, suave y con saltos limpios en los cortes.'),
+      h('button.btn.ghost', { onclick: () => { sh.close(); postFinal('vertical', { modo: 'fondo' }, 'Montando la versión vertical…', 'vertical'); } }, '🖼️ Plano entero con fondo desenfocado'),
+      h('p.note', 'No se pierde nada del encuadre: va en medio y arriba y abajo el mismo plano desenfocado.')));
+  }
+  function subtitulosSheet() {
+    ctx.sheet('Subtítulos', (sh) => sh.body.append(
+      h('p.note', 'Whisper escucha lo que se dice en el vídeo y lo pone en pantalla con sus tiempos. Te deja también el .srt para YouTube.'),
+      h('button.btn', { onclick: () => { sh.close(); subtitula('frase'); } }, '💬 Frase a frase (clásico)'),
+      h('button.btn.ghost', { onclick: () => { sh.close(); subtitula('palabra'); } }, '⚡ Palabra a palabra, grande (estilo Reels)'),
+      h('p.note', D.song ? 'En los videoclips la letra también puede ir en el montaje (opción «Letra en pantalla»); esto sirve sobre todo para diálogos y voces.' : '')));
+  }
+  async function subtitula(modo) {
+    const out = await postFinal('subtitula', { modo, musica: !!D.song }, 'Poniendo subtítulos (Whisper)…', modo === 'palabra' ? 'subtítulos Reels' : 'subtítulos');
+    if (!out?.srt) return;
+    try {
+      const st = await runJob({ op: 'get', pid: D.id, name: out.srt, offset: 0, length: 2000000 });
+      const txt = st.data ? new TextDecoder().decode(Uint8Array.from(atob(st.data), (c) => c.charCodeAt(0))) : '';
+      if (txt) ctx.sheet('Subtítulos listos', (sh) => sh.body.append(h('p.note', `${out.frases} frases. El vídeo con subtítulos está en la galería.`),
+        h('button.btn', { onclick: () => saveFiles([new File([txt], `${(D.idea || 'video').slice(0, 30).replace(/[^\w-]+/g, '-')}.srt`, { type: 'text/plain' })]) }, 'Descargar el .srt')));
+    } catch { /* el vídeo ya está */ }
+  }
+  async function paquetePublicar() {
+    if (busy) return;
+    busy = 'Escribiendo títulos y descripción…'; paint();
+    try {
+      const resumen = [D.idea, D.lyrics ? 'Letra: ' + D.lyrics.slice(0, 700) : '', 'Planos: ' + D.shots.slice(0, 10).map((x) => x.image).filter(Boolean).join(' / ').slice(0, 1200)].filter(Boolean).join('\n');
+      const raw = await ask(`Eres un experto en SEO de YouTube, TikTok e Instagram en España. Prepara la publicación de este vídeo en español de España, con gancho y sin exagerar.
+Devuelve SOLO un JSON con: "titulos" (3 títulos de 60 caracteres como mucho, con la palabra clave al principio), "descripcion" (120 a 180 palabras, palabras clave en la primera frase, una llamada a la acción al final), "etiquetas" (15 etiquetas de YouTube, de general a concreta), "hashtags" (6), "redes" (texto corto para TikTok o Reels con 3 hashtags) y "miniatura" (2 a 4 palabras en mayúsculas para la miniatura, que despierten curiosidad).
+
+Vídeo:
+${resumen}`, 1100, null, true, true);
+      const j = JSON.parse((raw.match(/\{[\s\S]*\}/) || ['{}'])[0]);
+      const mejores = D.shots.map((x, i) => [x, i]).filter(([x]) => x.state === 'done').sort((a, b2) => (b2[0].rev?.nota || 0) - (a[0].rev?.nota || 0)).slice(0, 2).map(([, i]) => i);
+      const minis = [];
+      for (const i of mejores) {
+        const texto = String(j.miniatura || '').replace(/["«»]/g, '').slice(0, 40);
+        const b = await qwenPlano(i, { etiqueta: 'miniatura', solo: true, prompt: `Turn this film frame into an eye-catching YouTube thumbnail: keep the people and the scene, make it more dramatic with stronger contrast, vivid color and a subtle glow around the subject${texto ? `, and add the big bold title text "${texto}" in a heavy sans-serif font with a thick dark outline, placed where it does not cover any face` : ''}.` });
+        if (b) {
+          const t = await makeThumb(b, 480);
+          const item = { id: `mini-${D.id}-${Date.now().toString(36)}-${i}`, created: Date.now(), name: `miniatura-${i + 1}.jpg`, prompt: `Miniatura · ${D.idea || ''}`, styleName: 'Miniatura', mime: b.type || 'image/jpeg', kind: 'image', thumb: t.thumb, pw: t.w, ph: t.h };
+          await gallery.put(item, b);
+          minis.push(URL.createObjectURL(b));
+        }
+      }
+      ctx.onGallery?.();
+      const copia = (txt) => h('button.link', { onclick: () => { navigator.clipboard?.writeText(txt).then(() => toast('Copiado.')).catch(() => toast('No pude copiarlo.')); } }, 'Copiar');
+      const bloque = (titulo, txt) => txt ? h('div', { style: { margin: '8px 0' } }, h('h3', titulo), h('p', { style: { whiteSpace: 'pre-wrap', userSelect: 'text' } }, txt), copia(txt)) : null;
+      ctx.sheet('Paquete para publicar', (sh) => sh.body.append(
+        minis.length ? h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' } }, minis.map((u) => h('img', { src: u, alt: 'Miniatura', style: { width: '100%', borderRadius: '10px' } }))) : null,
+        minis.length ? h('p.note', 'Las miniaturas están en la galería.') : null,
+        ...(j.titulos || []).slice(0, 3).map((t, k) => bloque(`Título ${k + 1}`, t)),
+        bloque('Descripción', j.descripcion), bloque('Etiquetas', (j.etiquetas || []).join(', ')), bloque('Hashtags', (j.hashtags || []).join(' ')), bloque('Para TikTok y Reels', j.redes)));
+    } catch (e) { toast(e.message || explain(e), 8000); }
+    finally { busy = ''; paint(); }
   }
 
   async function fetchFinal(fin, pid, meta) {
@@ -1977,6 +2068,8 @@ Use one to three characters. All characters are adults.`;
         try { st = await rp('/status/' + D.job, undefined, 20000); } catch (e) {
           if (e.status === 404) { st = { status: 'GONE' }; } else { await new Promise((r) => setTimeout(r, 6000)); continue; }
         }
+        apuntaGasto(st);
+        if (!['IN_QUEUE', 'IN_PROGRESS'].includes(st.status)) for (const a of D.apoyo || []) rp('/status/' + (a.id || a), undefined, 15000).then(apuntaGasto).catch(() => {});      // lo que gastaron las gráficas de apoyo
         if (st.status === 'IN_QUEUE') { prog = { msg: 'Esperando una gráfica libre', hechos: 0, total: shotCount() }; }
         else if (st.status === 'IN_PROGRESS') {
           if (st.output?.msg) prog = st.output;
@@ -2089,6 +2182,7 @@ Use one to three characters. All characters are adults.`;
     if (!llmName()) return toast('Falta el modelo de texto en el volumen.', 6000);
     if (!D.song && !D.idea.trim() && !D.lyrics.trim()) return toast('Sube la canción o cuenta de qué va.');
     if (D.song && !D.asked && !keep) return preguntas(() => autopilot(false));
+    if (!await sigueGasto(keep ? 0 : estimadoUsd(shotCount()))) return;
     try {
       if (!keep || !D.ver) { D.ver = (D.ver || 0) + 1; D.shots = []; D.final = null; D.beat = null; D.gasto = null; hoja = null; thumbs.clear(); owns.clear(); }
       const input = lastInput();
@@ -2305,6 +2399,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       for (const a of D.apoyo || []) {      // las que siguen trabajando se quedan; solo se lanzan las que falten
         const id = typeof a === 'string' ? a : a.id; const k = typeof a === 'string' ? 0 : a.k;
         const st = await rp('/status/' + id, undefined, 15000).catch(() => null);
+        if (st) apuntaGasto(st);
         if (st && ['IN_QUEUE', 'IN_PROGRESS'].includes(st.status) && k) vivas.push({ id, k });
       }
       const usadas = new Set(vivas.map((a) => a.k)); const nuevas = [];
@@ -2878,7 +2973,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     return a ? Math.max(5, a - P.start) : 60;
   };
   const podCount = () => Math.min(720, Math.ceil(podDur() / SHOT));
-  const podEstimate = (n) => { const min = Math.round(n * 2.6 + 3); return `unos ${min < 60 ? min + ' min' : (Math.round(min / 6) / 10) + ' h'} de gráfica, alrededor de ${(min * 0.0125).toFixed(2)} $`; };
+  const podEstimate = (n) => { const min = Math.round(n * 2.6 + 3); return `unos ${min < 60 ? min + ' min' : (Math.round(min / 6) / 10) + ' h'} de gráfica, alrededor de ${(min * usdMin()).toFixed(2)} $`; };
   const podAudioName = () => 'audio' + (/\.\w{2,4}$/.exec(P.audio?.name || '')?.[0].toLowerCase() || '.mp3');
 
   function podInput() {
@@ -3367,7 +3462,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       h('button.row', { disabled: working, onclick: () => { P.cams = !P.cams; saveP(); paint(); } }, h('span', 'Cambios de cámara', h('small', 'Alterna plano general y primeros planos cada diez o quince segundos')), h('em', P.cams ? 'Sí' : 'No')),
       h('div.row', h('span', 'Efecto'), sel(FX, P.fx, (v) => { P.fx = v; })),
       h('div.row', h('span', 'Calidad'), sel(QUAL, P.q, (v) => { P.q = Number(v); })),
-      h('button.row', { disabled: working, onclick: () => { P.smooth = !P.smooth; saveP(); paint(); } }, h('span', 'Movimiento fluido (32 fps)', h('small', 'El montaje tarda bastante más')), h('em', P.smooth ? 'Sí' : 'No')),
+      h('button.row', { disabled: working, onclick: () => { P.smooth = !P.smooth; saveP(); paint(); } }, h('span', 'Movimiento fluido con IA (RIFE)', h('small', 'El montaje tarda algo más')), h('em', P.smooth ? 'Sí' : 'No')),
       podFollowing || podProg ? h('div.card', { style: { margin: '12px 0', padding: '14px', borderRadius: '14px', background: 'var(--picon)' } },
         h('strong', podProg?.msg || busy || 'En marcha'),
         h('div', { style: { height: '6px', borderRadius: '3px', background: 'var(--linea)', margin: '10px 0 8px', overflow: 'hidden' } },
@@ -3537,7 +3632,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       D.ia && seedFiles() ? h('div.row', h('span', 'Motor de mejora', h('small', 'SeedVR2 restaura mirando varios fotogramas a la vez (caras y texturas más limpias, sin parpadeo). Real-ESRGAN va fotograma a fotograma.')), sel([['', 'SeedVR2 (vídeo)'], ['esrgan', 'Real-ESRGAN'], ...(ltxFiles() && lora(/ic-lora-refine-details/i) ? [['refine', 'Refine Details (LTX)']] : [])], D.iaEng || '', (v) => { D.iaEng = v; })) : null,
       D.ia && D.iaEng === 'refine' ? h('p.note', 'Refine Details rehace el detalle fino con el propio LTX y deja el plano en Full HD a 24 fps. Es el más lento de los tres.') : null,
       D.ia ? null : h('div.row', h('span', 'Calidad', h('small', 'Escalado nítido al montar')), sel(QUAL, D.q, (v) => { D.q = Number(v); })),
-      D.ia ? null : h('button.row', { disabled: working, onclick: () => { D.smooth = !D.smooth; save(); paint(); } }, h('span', 'Movimiento fluido (32 fps)', h('small', 'Calcula fotogramas intermedios. El montaje tarda bastante más.')), h('em', D.smooth ? 'Sí' : 'No')),
+      D.ia ? null : h('button.row', { disabled: working, onclick: () => { D.smooth = !D.smooth; save(); paint(); } }, h('span', 'Movimiento fluido con IA (RIFE)', h('small', 'Dobla los fotogramas calculando los intermedios con IA. El montaje tarda algo más.')), h('em', D.smooth ? 'Sí' : 'No')),
       h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
         h('button.btn.ghost', { style: { flex: 1, margin: 0 }, disabled: working, onclick: () => { const g = prod(); for (const k of CLAVES_PROD) if (k !== 'look' || !D.auto.look) g[k] = D[k]; if (D.auto.look) delete g.look; store.set('produccion', g); toast('Guardado: los proyectos nuevos empiezan con estas opciones.', 5000); } }, 'Guardar como mis opciones'),
         h('button.btn.ghost', { style: { flex: 1, margin: 0 }, disabled: working, onclick: () => opciones() }, 'Opciones de producción')),
@@ -3595,6 +3690,11 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         done > 1 ? h('button.btn.ghost', { disabled: working, onclick: variantes }, 'Probar 4 montajes distintos') : null,
         h('button.btn', { disabled: working || !done, onclick: editor }, 'Editor: reordenar, recortar y rótulos'),
         D.final ? h('p.note', `Montado con ${D.final.clips} planos. Está en la galería.`) : null,
+        D.final ? h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', margin: '4px 0 8px' } },
+          h('button.chip', { disabled: !!busy, onclick: verticalSheet }, '📱 Vertical 9:16'),
+          h('button.chip', { disabled: !!busy, onclick: subtitulosSheet }, '💬 Subtítulos'),
+          D.smooth ? null : h('button.chip', { disabled: !!busy, onclick: () => postFinal('fluido', {}, 'Fluidez con IA: calculando los fotogramas intermedios…', 'fluido') }, '✨ Fluidez IA'),
+          h('button.chip', { disabled: !!busy, onclick: paquetePublicar }, '📦 Paquete para publicar')) : null,
         D.final && ctx.votar ? h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap', margin: '4px 0 8px' } },
           h('span', { style: { fontSize: '14px' } }, '¿Qué tal el vídeo entero?'),
           ...[[1, '👍 Bien'], [-1, '👎 Mal']].map(([v, t]) => h('button', { class: D.voto === v ? 'chip on' : 'chip', onclick: () => {
