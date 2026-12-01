@@ -8,7 +8,7 @@ import {
 } from './data.js';
 import { $, h, sleep, toast, store, gallery, stamp, fmtBytes, isIOS, makeThumb, fitImage, toJpeg, saveFiles, loadBitmap } from './core.js';
 import { initComic, llmGraph } from './comic.js';
-import { initVideo, micBtn, ESTILOS_LORA } from './video.js';
+import { initVideo, micBtn, ESTILOS_LORA, lookAdultos } from './video.js';
 import * as voces from './voces.js';
 import { gastoResumen, caps, loadCaps, runJob, listModels, encodersFor, short, buildGraph, analyzeWorkflow, prepareWorkflow, Jobs, uploadRef, explain, AuthError, conn, configured, setConn, health } from './runpod.js';
 
@@ -176,7 +176,7 @@ function prepare(text, st, m, o) {
 }
 
 const video = initVideo({
-  app, prepare, model, models: () => models().usable, icoBtn, sheet: (t, b) => sheet(t, b), aComic: (d) => comic.deVideo(d),
+  app, prepare, model, models: () => models().usable, icoBtn, sheet: (t, b) => sheet(t, b), aComic: (d) => comic.deVideo(d), chipAdultos: (luego) => chipAdultos(luego),
   limits: (text, hasRef) => checkLimits({ positive: text, negative: '', hasRef }),
   memoria: () => memoriaEnvio(), votar: (id, v, t, motivos) => votarTexto(id, v, t, motivos), motivos: () => MOTIVOS,
   onGallery: () => { if (view === 'gallery') showGallery(); },
@@ -626,6 +626,7 @@ function paintComposer() {
       typeof micBtn === 'function' ? (() => { const b = micBtn(() => $('#prompt')); b.className = 'tool'; return b; })() : null,
       h('button.tool', { 'aria-pressed': S.improve ? 'true' : 'false', style: S.improve ? { color: 'var(--calima)' } : null, onclick: () => { S.improve = !S.improve; persist(); paintComposer(); toast(S.improve ? 'La IA convertirá lo que escribas en un prompt profesional.' : 'Se envía lo que escribas, solo traducido si está en español.', 4000); } }, S.improve ? 'Mejorar: sí' : 'Mejorar'),
       h('button.tool', { onclick: tuneSheet, 'aria-label': 'Modelo y ajustes' }, wf ? wf.name : (m ? `${short(m.name).replace(/[_-]?v?\d[\w.]*$/i, '').slice(0, 18)}${modelInfo(m.name)?.adult ? ' · NSFW' : ''}` : 'Elegir modelo')),
+      h('button.tool', { 'aria-pressed': adultos() ? 'true' : 'false', title: 'Contenido adulto (NSFW)', style: adultos() ? { color: 'var(--calima)', fontWeight: 700 } : null, onclick: () => cambiaAdultos(!adultos(), paintComposer) }, adultos() ? '🔞 NSFW' : 'NSFW'),
       h('button.go', { onclick: () => generate() }, 'Generar')),
   );
   const chip = $('.chip.on', box);
@@ -937,6 +938,15 @@ function connSheet(done) {
 }
 
 // ---------------------------------------------------------------- gasto: lo de hoy en la barra y el tope diario
+/** Contenido adulto (NSFW): se activa o se apaga desde Ajustes o desde la propia pantalla de crear imagen o vídeo. */
+function cambiaAdultos(v, luego) {
+  if (v && !confirm('¿Activar el contenido para adultos? Siempre con personajes adultos, y lo que parte de una foto subida sigue sin desnudos.')) return luego?.();
+  store.set('adultos', !!v); setAdultos(!!v); lookAdultos(!!v);
+  toast(v ? 'Contenido adulto activado: siempre con personajes adultos.' : 'Contenido adulto apagado: nada de desnudos ni sexo.');
+  luego?.();
+}
+const chipAdultos = (luego) => h('button.ver', { title: 'Contenido adulto (NSFW): toca para activarlo o apagarlo', 'aria-pressed': adultos() ? 'true' : 'false',
+  style: adultos() ? { color: 'var(--calima)', fontWeight: 700 } : null, onclick: () => cambiaAdultos(!adultos(), luego) }, adultos() ? '🔞 NSFW' : 'NSFW');
 const chipGasto = () => {
   const b = h('button.ver', { title: 'Lo que llevas gastado en RunPod', onclick: () => verGasto() });
   const pinta = () => { const g = gastoResumen(); b.textContent = `${g.hoy.toFixed(2)} $`; b.style.color = g.tope && g.hoy > g.tope ? 'var(--oxido)' : ''; };
@@ -1005,8 +1015,7 @@ async function showSettings() {
     h('button.row', { onclick: () => video.opciones(again) }, h('span', 'Opciones de producción', h('small', 'Perfil, formato, estilo, paleta, transiciones, color y calidad con los que empieza cada proyecto de vídeo')), h('em', 'Abrir')),
     h('h3', 'Contenido adulto'),
     row('Contenido adulto (NSFW)', toggle(adultos(), (v) => {
-      if (v && !confirm('¿Activar el contenido para adultos? Siempre con personajes adultos, y lo que parte de una foto subida sigue sin desnudos.')) { again(); return; }
-      store.set('adultos', v); setAdultos(v); toast(v ? 'Contenido adulto activado.' : 'Contenido adulto apagado.'); setTimeout(() => location.reload(), 800);
+      cambiaAdultos(v, again);
     }), adultos() ? 'Activado: estilos, guiones y modelos para adultos disponibles' : 'Apagado: nada de desnudos ni sexo y los estilos para adultos no aparecen'),
     h('h3', 'Dónde acaban las imágenes'),
     isIOS ? h('p.note', 'En iPhone, pulsa Guardar en cada imagen para mandarla a Fotos. Aquí en la galería se quedan siempre.')

@@ -46,7 +46,7 @@ const CAMARAS = [['', 'Como diga el guion', ''], ['fija', 'Cámara fija', 'stati
 const vocab = (list) => Object.fromEntries(list.filter((x) => x[0]).map((x) => [x[0], x[2]]));
 const LOOKS = ['Cine', 'Neón', 'Plastilina', 'Pop', 'Anime', 'Foto realista', 'Blanco y negro', 'Años 80', 'Animación 3D', 'Cómic', 'Acuarela', 'Cyberpunk', 'Terror gótico', 'Western', 'Documental', 'Onírico', 'Urbano', 'Tropical',
   'Anime de acción', 'Anime años 90', 'Anime pastoral', 'Anime oscuro', 'Chibi', 'Manga', 'Rotoscopia', 'Papel recortado', 'Fieltro', 'Pixel art', 'Low poly', 'Tinta china', 'Tiza', 'Dibujo años 30', 'Óleo', 'Collage', 'Vaporwave', 'Boceto a lápiz',
-  'Cine negro', 'Super 8', 'Analógico 35 mm', 'Hora dorada', 'Simétrico pastel', 'Cámara encontrada', 'Ciencia ficción retro', 'Fantasía épica', 'Videoclip 2000', 'Giallo', 'Dron épico', 'Miniatura', 'Stop motion', 'Glitch digital', 'Vidriera', 'Grabado antiguo',
+  'Cine negro', 'Super 8', 'Analógico 35 mm', 'Hora dorada', 'Simétrico pastel', 'Cámara encontrada', 'Ciencia ficción retro', 'Fantasía épica', 'Dark fantasy 1984', 'Videoclip 2000', 'Giallo', 'Dron épico', 'Miniatura', 'Stop motion', 'Glitch digital', 'Vidriera', 'Grabado antiguo',
   'Cinematográfico', 'Pop art', 'Dibujos animados', 'Cartoon cuqui', 'Garabato', 'Libro para colorear', 'Isométrico', 'Impresionista', 'Puntillismo', 'Anime acuarela', 'Globo de helio', 'Origami', 'Ganchillo', 'Juguetes de vinilo', 'Bloques de juguete', 'Cristal', 'Ukiyo-e', 'Art déco', 'Art nouveau', 'Steampunk', 'Synthwave', 'Videojuego PS1', 'Tecnicolor', 'Cine mudo', 'Años 70', 'Sombras chinescas', 'Cartel', 'Pixel moderno', 'Game Boy'];
 const LOOK_EN = {
   Cine: 'cinematic film still, anamorphic lens, dramatic lighting, shallow depth of field, film grain',
@@ -93,6 +93,7 @@ const LOOK_EN = {
   'Cámara encontrada': 'found footage, consumer camcorder, shaky handheld, on-camera light, digital noise, night vision moments, raw and unsettling',
   'Ciencia ficción retro': '1970s retro science fiction film, analog control panels, practical miniatures, soft anamorphic flares, muted orange and teal',
   'Fantasía épica': 'epic fantasy film, vast landscapes, volumetric god rays, ornate costumes and armor, painterly matte backgrounds, rich colors',
+  'Dark fantasy 1984': 'dark fantasy film from 1984, 35mm anamorphic film still, heavy grain and halation, practical creature effects and animatronics, glass-shot matte backdrops, thick fog and backlit smoke, cold moonlight shafts and warm torchlight, deep teal shadows with amber highlights, gothic ruins and twisted misty forests, weathered armor, capes and robes, soft vintage lens flares, eerie dreamlike mood',
   'Videoclip 2000': 'early 2000s music video, fisheye lens, glossy high-key lighting, chrome and white sets, saturated colors, lens flares',
   Giallo: '1970s Italian giallo thriller, saturated red and blue gel lighting, deep blacks, vintage film grain, stylized and lurid',
   'Dron épico': 'epic aerial cinematography, sweeping wide vistas, tiny figures in huge landscapes, crisp detail, dramatic clouds',
@@ -135,6 +136,8 @@ const LOOK_EN = {
 // El estilo para adultos solo aparece con el contenido adulto activado en Ajustes (y nunca lo elige la IA por su cuenta)
 if (store.get('adultos', false)) LOOKS.push('Hentai (adultos)');
 const LOOKS_IA = () => LOOKS.filter((l) => !/adultos/i.test(l));
+/** Al activar o apagar el contenido adulto desde cualquier pantalla: el estilo para adultos entra o sale de la lista sin recargar. */
+export function lookAdultos(v) { const x = 'Hentai (adultos)', i = LOOKS.indexOf(x); if (v && i < 0) LOOKS.push(x); if (!v && i >= 0) LOOKS.splice(i, 1); }
 /** LoRA de estilo que instala Calima: archivo, palabra clave de su ficha, fuerza, estilo del proyecto que lo usa (look), nombre corto y en inglés para las mezclas. */
 export const ESTILOS_LORA = [
   { rx: /redmond-filmstill/i, trig: 'CINEMATIC, FILM STILL', f: 0.8, look: /^cine$|cinematogr|anal[oó]gico/i, n: 'Cine', en: 'cinematic film still' },
@@ -372,7 +375,7 @@ export function ltxLibreFiles() {
   return unet && te ? { unet, te } : null;
 }
 export function ltxFiles() {
-  const libre = store.get('ltxLibre', false) ? ltxLibreFiles() : null;
+  const libre = store.get('ltxLibre', false) && store.get('adultos', false) ? ltxLibreFiles() : null;
   const f = { unet: libre?.unet || pick(caps.unets, /ltx-2\.5.*distilled.*int8/i), te: libre?.te || pick(caps.clipsSingle, /gemma4-12b.*ltx-2\.5/i), vv: pick(caps.vaes, /ltx-2\.5-video-vae-bf16/i), va: pick(caps.vaes, /ltx-2\.5-audio-vae/i) };
   return Object.values(f).every(Boolean) ? f : null;
 }
@@ -794,6 +797,7 @@ export function initVideo(ctx) {
     ['anime', '⚔️ Anime épico', { look: 'Anime', paleta: 'crepusculo', luz: 'dorada', tempo: 'nervioso', genero: 'fantasia', kind: 'historia' }, 'Una guerrera guanche defiende su isla de una tormenta que tiene voluntad propia.'],
     ['terror', '🩸 Terror', { look: 'Terror gótico', paleta: 'niebla', luz: 'fluor', cuerpo: '16mm', lente: 'tele', tempo: 'pausado', genero: 'terror', kind: 'historia' }, 'Un vigilante nocturno oye pasos en un hotel vacío fuera de temporada.'],
     ['western', '🤠 Western volcánico', { look: 'Western', paleta: 'volcan', luz: 'dorada', cuerpo: '35mm', lente: 'anamorfica', epoca: '20s', genero: 'western', kind: 'historia' }, 'Dos hermanos se juegan un pozo de agua en un pueblo entre volcanes.'],
+    ['darkfantasy', '🗡️ Dark fantasy 1984', { look: 'Dark fantasy 1984', paleta: 'niebla', luz: 'clave_baja', cuerpo: '35mm', lente: 'anamorfica', epoca: '80s', tempo: 'pausado', genero: 'fantasia', kind: 'historia' }, 'Una hechicera guanche cruza un malpaís encantado para recuperar la luz que le robó un rey de obsidiana.'],
     ['scifi', '🚀 Ciencia ficción retro', { look: 'Cine', paleta: 'lluvia_neon', luz: 'practica', cuerpo: 'digital', lente: 'anamorfica', epoca: '80s', genero: 'scifi', kind: 'historia' }, 'Una mecánica encuentra en el desguace un robot que recuerda el futuro.'],
     ['documental', '🌋 Documental', { look: 'Documental', paleta: 'tierra', luz: 'suave', cuerpo: 'digital', lente: 'tele', apert: 'f4', tempo: 'pausado', genero: 'drama', kind: 'visual' }, 'Un día en la vida de un pastor de cabras en las montañas de la isla.'],
     ['anuncio', '🛍️ Anuncio', { look: 'Cine', paleta: 'contraste', luz: 'estudio', cuerpo: 'digital', lente: 'nitida', apert: 'f14', tempo: 'nervioso', genero: 'comedia', kind: 'anuncio' }, 'Anuncio de un queso majorero: del pastor a la mesa, con una sola frase al final.'],
@@ -2229,6 +2233,88 @@ ${resumen}`, 1100, null, true, true);
     store.set('cola', [{ tipo: 'portada' }, { tipo: 'short' }, { tipo: 'canvas' }]);
     D.rev = false; save();
     autopilot(false);
+    if (audio) tramosFuertes(audio, 15, 1).then(([st]) => { const q = cola(); const it = q.find((x) => x.tipo === 'short'); if (it && st != null) { it.start = st; store.set('cola', q); } }).catch(() => {});
+  }
+
+  // ---------------------------------------------------------------- Auto Shorts
+  /** Las partes más potentes de la canción (estribillo, subidón): ventanas de «len» segundos con más energía, sin pisarse, arrancando en el golpe. */
+  async function tramosFuertes(file, len, n = 1) {
+    const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    const buf = await new OAC(1, 2, 22050).decodeAudioData(await file.arrayBuffer());
+    const dur = buf.duration;
+    if (dur <= len + 1) return [0];
+    const paso = 0.5, sr = buf.sampleRate, ch = buf.getChannelData(0), e = [];
+    for (let t = 0; t + paso <= dur; t += paso) {
+      const a = Math.floor(t * sr), b = Math.floor((t + paso) * sr); let q = 0, k = 0;
+      for (let i = a; i < b; i += 8) { q += ch[i] * ch[i]; k += 1; }
+      e.push(Math.sqrt(q / Math.max(1, k)));
+    }
+    const w = Math.min(e.length, Math.round(len / paso)), pre = [0];
+    for (const x of e) pre.push(pre[pre.length - 1] + x);
+    const cand = [];
+    for (let i = 0; i + w <= e.length; i++) cand.push([(pre[i + w] - pre[i]) / w, i]);
+    cand.sort((x, y) => y[0] - x[0]);
+    const elegidos = [];
+    for (const [, i] of cand) { if (elegidos.every((j) => Math.abs(j - i) >= w)) elegidos.push(i); if (elegidos.length >= n) break; }
+    return elegidos.map((i) => {        // que empiece justo donde entra el golpe: el mayor salto de energía cerca del arranque
+      let mejor = i, salto = -Infinity;
+      for (let j = Math.max(1, i - 20); j <= Math.min(e.length - w, i + 4); j++) { const d = e[j] - e[j - 1]; if (d > salto) { salto = d; mejor = j; } }
+      return Math.round(mejor * paso * 10) / 10;
+    });
+  }
+  let autoSong = null;          // { file, name, duration } solo para Auto Shorts
+  const autoCfg = () => ({ look: 'Dark fantasy 1984', len: 30, n: 1, lyr: '', idea: '', ...store.get('autoShorts', {}) });
+  const cancionAuto = () => autoSong || (audio && D.song ? { file: audio, name: D.song.name, duration: D.song.duration } : null);
+  function cargaAuto(file) {
+    if (!file) return;
+    const url = URL.createObjectURL(file); const a = new Audio(); a.preload = 'metadata';
+    a.onloadedmetadata = () => { autoSong = { file, name: file.name, duration: Math.round(a.duration * 10) / 10 }; URL.revokeObjectURL(url); pinta(); };
+    a.onerror = () => { URL.revokeObjectURL(url); toast('No pude leer ese audio. Prueba con MP3, M4A o WAV.', 5000); };
+    a.src = url;
+  }
+  function paintAuto(body) {
+    const A = autoCfg(), c = cancionAuto(), working = !!busy || running > 0 || piloting || !!D.job;
+    const set = (k, v) => { store.set('autoShorts', { ...autoCfg(), [k]: v }); pinta(); };
+    const segA = (list, value, k, label) => h('div.seg', list.map((x) => h('button', { class: x === value ? 'on' : '', disabled: working, onclick: () => set(k, x) }, label(x))));
+    const songIn = h('input', { type: 'file', accept: 'audio/*', hidden: true, onchange: () => cargaAuto(songIn.files[0]) });
+    const planos = Math.ceil(Math.min(A.len, c?.duration || A.len) / 5.0625) * A.n;
+    body.replaceChildren(
+      h('p.note', 'Sube tu música y Calima hace los shorts solo: busca la parte más potente de la canción (el estribillo o el subidón), se inventa la idea, rueda en vertical al compás y te lo deja montado para subir.'),
+      songIn,
+      h('button.row', { disabled: working, onclick: () => songIn.click() }, h('span', c ? c.name : 'Subir la canción', h('small', c ? `${Math.round(c.duration)} s${autoSong ? '' : ' · la del videoclip'}` : 'MP3, M4A o WAV')), h('em', c ? 'Cambiar' : 'Elegir')),
+      h('h3', 'Estilo'),
+      h('select', { disabled: working, 'aria-label': 'Estilo', onchange: (e) => set('look', e.target.value) }, [['auto', 'Lo elige la IA'], ...LOOKS_IA().map((l) => [l, l])].map(([v, t]) => h('option', { value: v, selected: v === A.look }, t))),
+      h('h3', 'Duración de cada short'),
+      segA([15, 30, 45, 60], A.len, 'len', (x) => x + ' s'),
+      h('h3', 'Cuántos shorts'),
+      segA([1, 2, 3], A.n, 'n', String),
+      h('p.note', A.n > 1 ? 'Cada uno sale de una parte distinta de la canción y con su propia idea. Se ruedan uno detrás de otro, sin tocar nada.' : 'Sale de la parte más potente de la canción.'),
+      h('h3', 'Letra en pantalla'),
+      segA(['', 'abajo', 'centro'], A.lyr, 'lyr', (x) => ({ '': 'No', abajo: 'Abajo', centro: 'En el centro' })[x]),
+      h('h3', 'De qué va (opcional)'),
+      h('textarea.inp', { disabled: working, placeholder: 'Si lo dejas vacío, la IA se inventa la historia escuchando la letra y la música.', value: A.idea, oninput: (e) => store.set('autoShorts', { ...autoCfg(), idea: e.target.value }) }),
+      h('button.btn', { disabled: working || !c, onclick: lanzaAuto }, A.n > 1 ? `⚡ Crear ${A.n} shorts` : '⚡ Crear el short'),
+      h('p.note', working && D.job ? 'Hay algo rodándose: espera a que acabe.' : `En total ${estimate(planos + 2 * A.n)}.`),
+      busy ? h('p.note', busy + '…') : null);
+  }
+  async function lanzaAuto() {
+    const A = autoCfg(), c = cancionAuto();
+    if (!c) return toast('Sube antes la canción.');
+    if (D.job || piloting || running > 0) return toast('Espera a que acabe lo que se está rodando.');
+    busy = 'Buscando la parte más potente de la canción'; pinta();
+    let starts = [Math.max(0, Math.min((c.duration || 0) * 0.3, (c.duration || 0) - A.len))];
+    try { const r = await tramosFuertes(c.file, A.len, A.n); if (r.length) starts = r; } catch { /* sin análisis: el primer tercio */ }
+    busy = '';
+    const len = Math.max(5, Math.min(A.len, Math.floor(c.duration || A.len))), nombre = c.name.replace(/\.\w{2,4}$/, ''), autoLook = A.look === 'auto';
+    audio = c.file; autoSong = null;
+    D = Object.assign(blank(), { graficas: D.graficas || store.get('graficas', 1) }, {
+      song: { name: c.name, size: c.file.size, duration: c.duration, uploaded: false }, ratio: '9:16', span: 'custom', custom: len, start: starts[0] || 0,
+      kind: 'short', auto: { kind: false, look: autoLook }, ...(autoLook ? {} : { look: A.look }), idea: A.idea || '', lyr: A.lyr || '', asked: true, rev: false,
+      nombre: nombre + (starts.length > 1 ? ' · short 1' : ' · short') });
+    thumbs.clear(); owns.clear(); hoja = null;
+    store.set('cola', starts.slice(1).map((st, k) => ({ tipo: 'short', start: st, custom: len, n: k + 2, idea: A.idea || '', autoLook })));
+    save(); mode = 'clip'; store.set('videoMode', 'clip'); show();
+    autopilot(false);
   }
   async function siguiente() {
     const q = cola();
@@ -2248,9 +2334,9 @@ ${resumen}`, 1100, null, true, true);
         return siguiente();
       }
       const base = JSON.parse(JSON.stringify(D));
-      const nombre = (base.nombre || (base.song?.name || 'single').replace(/\.\w{2,4}$/, '')).replace(/ · (short|Canvas)$/, '');
+      const nombre = (base.nombre || (base.song?.name || 'single').replace(/\.\w{2,4}$/, '')).replace(/ · (short( \d+)?|Canvas)$/, '');
       D = Object.assign(blank(), base, { id: 'v' + Date.now().toString(36), ver: 0, shots: [], final: null, job: null, beat: null, gasto: null, asked: true, rev: false, auto: { kind: false, look: false }, ratio: '9:16', span: 'custom' },
-        it.tipo === 'short' ? { kind: 'short', custom: 15, nombre: nombre + ' · short' } : { kind: 'canvas', custom: 10, lips: 'no', dance: 'no', nombre: nombre + ' · Canvas' });
+        it.tipo === 'short' ? { kind: 'short', custom: it.custom || 15, nombre: nombre + (it.n ? ` · short ${it.n}` : ' · short'), ...(it.start != null ? { start: it.start } : {}), ...(it.idea != null ? { idea: it.idea } : {}), ...(it.autoLook ? { auto: { kind: false, look: true } } : {}) } : { kind: 'canvas', custom: 10, lips: 'no', dance: 'no', nombre: nombre + ' · Canvas' });
       if (D.song) D.song.uploaded = false;
       D.chars.forEach((c) => { if (c.ref) { if (refs.has(c.ref)) c.refUp = false; else { delete c.ref; delete c.refUp; } } });
       thumbs.clear(); owns.clear(); hoja = null; save(); paint();
@@ -3482,7 +3568,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
   function paintSuelto(body) {
     const working = !!sBusy;
     const con = !!ltxFiles();
-    const libre = con && store.get('ltxLibre', false) && ltxLibreFiles();
+    const libre = con && store.get('ltxLibre', false) && store.get('adultos', false) && ltxLibreFiles();
     const imgIn = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: () => { if (imgIn.files[0]) { if (sImg) URL.revokeObjectURL(sImg.url); sImg = { blob: imgIn.files[0], url: URL.createObjectURL(imgIn.files[0]) }; sTracks = []; paint(); } } });
     const finIn = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: () => { if (finIn.files[0]) { if (sFin) URL.revokeObjectURL(sFin.url); sFin = { blob: finIn.files[0], url: URL.createObjectURL(finIn.files[0]) }; paint(); } } });
     const vidIn = h('input', { type: 'file', accept: 'video/*', hidden: true, onchange: () => { if (vidIn.files[0]) { sVid = vidIn.files[0]; paint(); } } });
@@ -3501,7 +3587,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       h('h3', 'Formato'),
       h('div.seg', ['16:9', '9:16', '1:1'].map((x) => h('button', { class: x === L.ratio ? 'on' : '', disabled: working, onclick: () => { L.ratio = x; saveS(); paint(); } }, { '16:9': 'Horizontal', '9:16': 'Vertical', '1:1': 'Cuadrado' }[x]))),
       h('button.row', { disabled: working, onclick: () => { L.mejorar = L.mejorar === false; saveS(); paint(); } }, h('span', 'Que la IA mejore lo que escribo', h('small', 'Lo traduce al inglés y lo convierte en una descripción de cine. Apágalo para que se use tal cual.')), h('em', L.mejorar === false ? 'No' : 'Sí')),
-      con && ltxLibreFiles() ? h('button.row', { disabled: working, onclick: () => { store.set('ltxLibre', !store.get('ltxLibre', false)); paint(); } }, h('span', 'NSFW (contenido adulto)', h('small', 'Activado: se rueda con la versión sin censura de LTX.')), h('em', { style: libre ? { color: 'var(--calima)', fontWeight: 700 } : null }, libre ? 'ACTIVADO' : 'Desactivado')) : null,
+      con && store.get('adultos', false) && ltxLibreFiles() ? h('button.row', { disabled: working, onclick: () => { store.set('ltxLibre', !store.get('ltxLibre', false)); paint(); } }, h('span', 'LTX sin censura', h('small', 'Activado: se rueda con la versión sin censura de LTX.')), h('em', { style: libre ? { color: 'var(--calima)', fontWeight: 700 } : null }, libre ? 'ACTIVADO' : 'Desactivado')) : null,
       conAlfa() ? h('button.row', { disabled: working, onclick: () => { L.alfa = !L.alfa; saveS(); paint(); } }, h('span', 'Fondo transparente (para juegos)', h('small', 'Además del vídeo, recorta al sujeto y te deja una hoja de sprites PNG, los fotogramas sueltos y un WebM con transparencia. Suma unos 3 minutos.')), h('em', { style: L.alfa ? { color: 'var(--calima)', fontWeight: 700 } : null }, L.alfa ? 'Sí' : 'No')) : null,
       L.alfa && conAlfa() ? [
         h('button.row', { disabled: working, onclick: () => { L.cenital = L.cenital === false; saveS(); paint(); } }, h('span', 'Vista cenital', h('small', 'Visto desde arriba, como en tus juegos. Solo afecta cuando la imagen se crea desde el texto.')), h('em', L.cenital === false ? 'No' : 'Sí')),
@@ -3602,6 +3688,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     if (!body) return;
     if (mode === 'podcast') return paintPod(body);
     if (mode === 'suelto') return paintSuelto(body);
+    if (mode === 'auto') return paintAuto(body);
     if (TIPOS[mode]) return historias.paint(body, mode);
     const working = !!busy || running > 0 || piloting;
     const m = imgModel();
@@ -3850,8 +3937,8 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     refsDeGuardados(); pjCarga(); minisCarga(); avisaDescargas(); reanudaIds();
     const tab = (id, label, sub) => h('button', { class: mode === id ? 'on' : '', 'aria-pressed': mode === id ? 'true' : 'false', onclick: () => { mode = id; store.set('videoMode', id); show(); } }, h('b', label), h('small', sub));
     ctx.app.replaceChildren(
-      h('header.bar', ctx.icoBtn('back', 'Volver', ctx.showCreate), h('h1', 'Vídeo')),
-      h('main', h('div.modos', tab('clip', 'Videoclip', 'Con tu canción'), tab('serie', 'Serie', 'Capítulos y giros'), tab('peli', 'Película', 'Tres actos'), tab('short', 'Short', 'Vertical y rápido'), tab('suelto', 'Vídeo suelto', 'Un clip de 5 s'), tab('podcast', 'Podcast', 'Voz con imagen')),
+      h('header.bar', ctx.icoBtn('back', 'Volver', ctx.showCreate), h('h1', 'Vídeo'), ctx.chipAdultos?.(() => show())),
+      h('main', h('div.modos', tab('clip', 'Videoclip', 'Con tu canción'), tab('serie', 'Serie', 'Capítulos y giros'), tab('peli', 'Película', 'Tres actos'), tab('short', 'Short', 'Vertical y rápido'), tab('auto', 'Auto Shorts', 'Tu música en vertical'), tab('suelto', 'Vídeo suelto', 'Un clip de 5 s'), tab('podcast', 'Podcast', 'Voz con imagen')),
         h('button.proy', { onclick: proyectos }, h('b', 'Mis proyectos'), h('small', 'Ver, descargar o seguir editando'), h('em', '›')),
         h('div.scroll', { id: 'videoBody', style: { flex: 1, marginTop: '10px', borderTop: '1px solid var(--linea)', paddingTop: '6px' } })));
     paint();

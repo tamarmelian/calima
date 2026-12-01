@@ -1,7 +1,7 @@
 // Calima: estilos, familias de modelos, tamaños y límites de contenido.
 // Todo lo de este archivo son datos y funciones puras (sin DOM ni red).
 
-export const VERSION = '3.75.0';
+export const VERSION = '3.76.0';
 
 // ---------------------------------------------------------------- familias
 // mode: 'tags' = etiquetas separadas por comas, 'nl' = frases en lenguaje natural.
@@ -208,6 +208,17 @@ export const DEFAULT_STYLES = [
       'a detective in a trench coat under a flickering streetlight, rain',
       'a woman driving a convertible through the desert at golden hour',
       'two boxers resting in opposite corners of a dim gym',
+    ],
+  },
+  {
+    id: 'darkfantasy84', name: 'Dark fantasy 1984', kind: 'photo',
+    tags: 'dark fantasy film still from 1984 of {prompt}, 35mm anamorphic film, heavy grain and halation, practical creature effects, glass-shot matte backdrops, thick fog and backlit smoke, cold moonlight shafts and warm torchlight, deep teal shadows with amber highlights, soft vintage lens flares, eerie dreamlike mood',
+    nl: 'A dark fantasy film still from 1984 of {prompt}. Shot on 35mm anamorphic film with heavy grain and halation, practical creature effects and glass-shot matte backdrops, thick fog and backlit smoke, cold moonlight shafts against warm torchlight, deep teal shadows with amber highlights and soft vintage lens flares. Eerie and dreamlike.',
+    neg: NEG_PHOTO + ', clean modern digital look, CGI, oversaturated',
+    ideas: [
+      'a hooded sorceress raising a glowing staff in misty volcanic ruins',
+      'a knight in battered armor facing a horned beast in a foggy forest',
+      'a candlelit throne room carved in black volcanic rock',
     ],
   },
   {
