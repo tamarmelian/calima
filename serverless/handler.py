@@ -1612,23 +1612,93 @@ def _json_from(text):
     raise ValueError("JSON cortado")
 
 
+_NUBE = [None]        # cerebro en la nube de este trabajo: {"prov": "gemini"|"claude", "modelo": "...", "clave": "..."}; None = modelo local
+_NUBE_SIS = ("You are the creative brain of Calima, the private film studio of an artist from the Canary Islands (music videos, shorts, series, ads, comics). "
+             "You think like an award-winning film director, screenwriter, editor and prompt engineer at once: strong hooks, clear stakes, concrete visual actions, "
+             "real camera language, consistent characters, wardrobe and places. Follow the requested output format exactly.")
+
+
+def _nube_llm(prompt, max_len, imagen=None, es_json=False):
+    """Pide el texto a Gemini o Claude con la clave del artista. Si falla, lanza la excepción y se sigue con el modelo local."""
+    n = _NUBE[0] or {}
+    prov, modelo, clave = n.get("prov"), str(n.get("modelo") or ""), str(n.get("clave") or "")
+    if prov not in ("gemini", "claude") or not modelo or not clave:
+        raise RuntimeError("sin cerebro en la nube")
+    for pre in (_LIBRE_ADULTO, _LIBRE_TODOS):
+        prompt = prompt.replace(pre, "")
+    img = mime = None
+    ruta = os.path.join(COMFY, "input", imagen) if imagen else ""
+    if ruta and os.path.isfile(ruta):
+        with open(ruta, "rb") as f:
+            img = base64.b64encode(f.read()).decode()
+        mime = "image/png" if ruta.lower().endswith(".png") else "image/webp" if ruta.lower().endswith(".webp") else "image/jpeg"
+    if prov == "gemini":
+        partes = [{"text": prompt}] + ([{"inline_data": {"mime_type": mime, "data": img}}] if img else [])
+        cfg = {"maxOutputTokens": int(max_len) + 8192}
+        if es_json:
+            cfg["responseMimeType"] = "application/json"
+        cuerpo = {"system_instruction": {"parts": [{"text": _NUBE_SIS}]}, "contents": [{"role": "user", "parts": partes}], "generationConfig": cfg}
+        url = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent" % urllib.parse.quote(modelo.replace("models/", ""))
+        cab = {"Content-Type": "application/json", "x-goog-api-key": clave}
+    else:
+        cont = ([{"type": "image", "source": {"type": "base64", "media_type": mime, "data": img}}] if img else []) + [{"type": "text", "text": prompt}]
+        cuerpo = {"model": modelo, "max_tokens": int(max_len) + 2048, "system": _NUBE_SIS, "messages": [{"role": "user", "content": cont}]}
+        url = "https://api.anthropic.com/v1/messages"
+        cab = {"Content-Type": "application/json", "x-api-key": clave, "anthropic-version": "2023-06-01"}
+    ultimo = None
+    for intento in range(3):
+        try:
+            req = urllib.request.Request(url, data=json.dumps(cuerpo).encode(), headers=cab, method="POST")
+            with urllib.request.urlopen(req, timeout=240) as r:
+                j = json.loads(r.read().decode())
+            if prov == "gemini":
+                texto = "".join(p.get("text", "") for c_ in (j.get("candidates") or [])[:1] for p in (c_.get("content") or {}).get("parts") or [] if not p.get("thought"))
+            else:
+                texto = "".join(b.get("text", "") for b in j.get("content") or [] if b.get("type") == "text")
+            if texto.strip():
+                return texto.strip()
+            ultimo = "respuesta vacía"
+        except urllib.error.HTTPError as e:
+            ultimo = "HTTP %s" % e.code
+            if e.code in (400, 401, 403, 404):
+                break
+        except Exception as e:
+            ultimo = type(e).__name__
+        time.sleep(3 * (intento + 1))
+    raise RuntimeError("cerebro en la nube: %s" % ultimo)
+
+
+def _texto_llm(tpl, prompt, max_len, imagen=None, es_json=False, nube=True):
+    """El texto del cerebro del director: el de la nube si el artista lo ha puesto; si no, o si falla, el modelo local de la gráfica."""
+    if nube and _NUBE[0]:
+        try:
+            return _nube_llm(prompt, max_len, imagen, es_json)
+        except Exception as exc:
+            print("[calima] el cerebro en la nube falló (%s): sigo con el modelo local" % exc, flush=True)
+            _NUBE[0] = None
+    if not isinstance(tpl, dict):
+        raise RuntimeError("Falta el modelo de texto en el volumen.")
+    wf = json.loads(json.dumps(tpl))
+    for node in list(wf.values()):
+        if node.get("class_type") == "TextGenerate":
+            node["inputs"].update({"prompt": prompt, "max_length": max_len,
+                                   "sampling_mode.seed": int.from_bytes(os.urandom(4), "little") >> 1})
+            if imagen:                      # el modelo de texto también ve: se le pasa una imagen de la carpeta de entrada
+                wf["ojo"] = {"class_type": "LoadImage", "inputs": {"image": imagen}}
+                node["inputs"]["image"] = ["ojo", 0]
+    out = run_prompt({"workflow": wf, "timeout": 600})
+    if out.get("error"):
+        raise RuntimeError("El modelo de texto falló: " + json.dumps(out.get("detail"), ensure_ascii=False)[:300])
+    return "\n".join(out.get("text") or [])
+
+
 def _llm_json(tpl, prompt, max_len, imagen=None, valida=None):
     """Pide un JSON al modelo de texto. Si no es JSON o no cumple lo pedido (valida devuelve el fallo), repite diciéndole qué hizo mal; al final se queda con el mejor."""
     last, mejor, nota = None, None, ""
-    for _ in range(3):
-        wf = json.loads(json.dumps(tpl))
-        for node in list(wf.values()):
-            if node.get("class_type") == "TextGenerate":
-                node["inputs"].update({"prompt": prompt + nota, "max_length": max_len,
-                                       "sampling_mode.seed": int.from_bytes(os.urandom(4), "little") >> 1})
-                if imagen:                      # el modelo de texto también ve: se le pasa una imagen de la carpeta de entrada
-                    wf["ojo"] = {"class_type": "LoadImage", "inputs": {"image": imagen}}
-                    node["inputs"]["image"] = ["ojo", 0]
-        out = run_prompt({"workflow": wf, "timeout": 600})
-        if out.get("error"):
-            raise RuntimeError("El modelo de texto falló: " + json.dumps(out.get("detail"), ensure_ascii=False)[:300])
+    for intento in range(3):
+        texto = _texto_llm(tpl, prompt + nota, max_len, imagen, es_json=True, nube=intento < 2)      # el último intento, con el local
         try:
-            r = _json_from("\n".join(out.get("text") or []))
+            r = _json_from(texto)
         except Exception as exc:
             last = exc
             nota = "\n\nYour previous answer was not valid JSON (%s). Answer again with ONLY the JSON object, nothing before or after it." % str(exc)[:60]
@@ -1644,13 +1714,7 @@ def _llm_json(tpl, prompt, max_len, imagen=None, valida=None):
 
 
 def _llm_text(tpl, prompt, max_len):
-    wf = json.loads(json.dumps(tpl))
-    for node in wf.values():
-        if node.get("class_type") == "TextGenerate":
-            node["inputs"].update({"prompt": prompt, "max_length": max_len,
-                                   "sampling_mode.seed": int.from_bytes(os.urandom(4), "little") >> 1})
-    out = run_prompt({"workflow": wf, "timeout": 600})
-    return "\n".join(out.get("text") or []).strip()
+    return _texto_llm(tpl, prompt, max_len).strip()
 
 
 _LIBRE = ("You are the creative brain of Calima, a private studio that makes music videos, lyric videos, shorts, ads, podcasts with talking presenters, "
@@ -2142,6 +2206,8 @@ def _p_planos(c, frm, count, total, sung, notes, antes, act=None, mem="", voc=No
                  '- "motion": what moves during the 5 seconds and one camera move (slow push in, pan left, orbit, handheld, static...).\n'
                  "- Vary framing between shots: wide, medium, close-up, detail. Keep places and characters consistent along the video.\n"
                  "- The story advances from shot to shot and follows the lyrics; never repeat the same picture.\n"
+                 "- Every shot is ONE concrete story beat: who does what, to whom and why it matters. With the sound off, a viewer must still understand what is happening and how it changes from the previous shot.\n"
+                 "- Each character keeps exactly the same face, hair, clothes and props in every shot unless the story changes them on purpose; always write them with their full look.\n"
                  "- Name characters exactly as listed above. One simple picture per shot: no split screens, no reflections of other people, no merging bodies, no visual metaphors that need text.\n"
                  "- The director notes and the artist's standing wishes are ORDERS: follow them literally (what happens, who appears, clothes, places, framing, number of people) and never add what they forbid.\n"
                  "- The whole frame has ONE visual style, the project's: characters, objects and background alike. Never write style words (photo, anime, cartoon, 3D render, painting...) in \"image\": the style is added later.\n"
@@ -4489,6 +4555,8 @@ def _handler(job):
     inp = job.get("input") or {}
     op = inp.get("op", "prompt")
     _ADULTOS = bool(inp.pop("_adultos", False))          # apagado salvo que la app diga lo contrario (Ajustes → Contenido adulto)
+    nube = inp.pop("nube", None)                          # cerebro en la nube del artista; con contenido adulto, siempre el local
+    _NUBE[0] = nube if isinstance(nube, dict) and not _ADULTOS else None
     _LIBRE = _LIBRE_ADULTO if _ADULTOS else _LIBRE_TODOS
     try:
         _archiva(inp.pop("_opiniones", None))
