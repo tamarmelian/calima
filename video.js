@@ -1232,6 +1232,17 @@ export function initVideo(ctx) {
       q_k: { class_type: 'KSampler', inputs: { model: ['q_cn', 0], seed: Math.floor(Math.random() * 2 ** 40), steps: 4, cfg: 1, sampler_name: 'euler', scheduler: 'simple', positive: ['q_posm', 0], negative: ['q_negm', 0], latent_image: ['q_lat', 0], denoise: 1 } },
       q_dec: { class_type: 'VAEDecode', inputs: { samples: ['q_k', 0], vae: ['q_vae', 0] } },
       q_sv: { class_type: 'SaveImage', inputs: { images: ['q_dec', 0], filename_prefix: 'calima/edp-' + Date.now().toString(36) } } });
+    if (ref2) {      // primero un retrato limpio de la persona (sin su postura ni su fondo): así no se cuela la pose de la foto de referencia
+      Object.assign(g, {
+        f_pos: { class_type: 'TextEncodeQwenImageEditPlus', inputs: { clip: ['q_te', 0], vae: ['q_vae', 0], image1: ['q_in2', 0], prompt: 'Close-up portrait photo of this same person: face and hair only, looking at the camera, neutral expression, plain grey background, soft light.' } },
+        f_neg: { class_type: 'TextEncodeQwenImageEditPlus', inputs: { clip: ['q_te', 0], vae: ['q_vae', 0], image1: ['q_in2', 0], prompt: '' } },
+        f_posm: { class_type: 'FluxKontextMultiReferenceLatentMethod', inputs: { conditioning: ['f_pos', 0], reference_latents_method: 'index_timestep_zero' } },
+        f_negm: { class_type: 'FluxKontextMultiReferenceLatentMethod', inputs: { conditioning: ['f_neg', 0], reference_latents_method: 'index_timestep_zero' } },
+        f_lat: { class_type: 'EmptySD3LatentImage', inputs: { width: 768, height: 768, batch_size: 1 } },
+        f_k: { class_type: 'KSampler', inputs: { model: ['q_cn', 0], seed: Math.floor(Math.random() * 2 ** 40), steps: 4, cfg: 1, sampler_name: 'euler', scheduler: 'simple', positive: ['f_posm', 0], negative: ['f_negm', 0], latent_image: ['f_lat', 0], denoise: 1 } },
+        f_dec: { class_type: 'VAEDecode', inputs: { samples: ['f_k', 0], vae: ['q_vae', 0] } } });
+      g.q_pos.inputs.image2 = ['f_dec', 0]; g.q_neg.inputs.image2 = ['f_dec', 0];
+    }
     if (!input.copias.length) delete input.copias;
     input.workflow = g;
     busy = `Plano ${i + 1}: ${etiqueta}…`; paint();
@@ -1274,7 +1285,7 @@ export function initVideo(ctx) {
     ctx.sheet('¿Quién sale en este plano?', (sh) => {
       sh.body.append(h('p.note', 'Se cambia la persona principal del plano por esta, con la misma postura, el mismo sitio y la misma luz.'),
         ...conFoto.map((c) => h('button.btn.ghost', { onclick: () => { sh.close(); qwenPlano(i, { ref2: c.ref, etiqueta: `ahora sale ${c.name}`,
-          prompt: 'Replace the main person in image 1 with the person from image 2: same face, hair and build as image 2. Keep the pose, the framing, the place, the clothes style and the light of image 1.' }); } }, c.name)));
+          prompt: 'Edit the first image. Keep its exact background, place, lighting, camera angle, composition and the exact pose, position and size of the person. Replace the person with the person from the second image: same face, hair and skin as in the second image. Keep the clothes of the first image.' }); } }, c.name)));
     });
   }
   async function pjAngulo(p, ang) {
