@@ -142,7 +142,7 @@ export function apuntaGasto(st) {
     const seg = Number(o.facturable) || (Number(st.executionTime) || 0) / 1000;
     libro.ids = [...libro.ids, st.id].slice(-500);
     if (seg > 0) libro.dias[hoyUTC()] = Math.round(((libro.dias[hoyUTC()] || 0) + (seg + (o.primero ? ESPERA_FINAL : 0)) * precioSeg(o.gpu)) * 10000) / 10000;
-    if (o.volumen_gb) libro.volumen = o.volumen_gb;
+    if (o.volumen_gb > 0 && o.volumen_gb < 5000) libro.volumen = o.volumen_gb;
     store.set('gasto', libro);
     window.dispatchEvent(new CustomEvent('calima-gasto'));
   } catch { /* el libro es orientativo */ }
@@ -151,9 +151,10 @@ export function apuntaGasto(st) {
 export function gastoResumen() {
   const libro = store.get('gasto', { dias: {}, ids: [] });
   const hoy = hoyUTC(); const mes = hoy.slice(0, 7);
-  const vol = (libro.volumen || 0) * 0.07 / 30;
+  const gb = Number(store.get('volGB', 0)) || (libro.volumen < 5000 ? libro.volumen : 0) || 0;
+  const vol = gb * 0.07 / 30;
   const gpuMes = Object.entries(libro.dias).filter(([k]) => k.startsWith(mes)).reduce((a, [, v]) => a + v, 0);
-  return { hoy: (libro.dias[hoy] || 0) + vol, mes: gpuMes + vol * Number(hoy.slice(8, 10)), vol, tope: Number(store.get('topeDia', 0)) || 0 };
+  return { hoy: (libro.dias[hoy] || 0) + vol, mes: gpuMes + vol * Number(hoy.slice(8, 10)), vol, gb, tope: Number(store.get('topeDia', 0)) || 0 };
 }
 /** ¿Se ha pasado del tope de hoy? Devuelve el texto del aviso o ''. */
 export function pasaTope(extra = 0) {

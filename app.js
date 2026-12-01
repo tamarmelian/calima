@@ -946,12 +946,15 @@ function verGasto(again) {
   sheet('Gasto en RunPod', (s) => {
     const g = gastoResumen();
     const tope = h('input.inp', { type: 'number', min: 0, step: 0.5, value: g.tope || '', placeholder: 'Sin tope', style: { maxWidth: '140px' } });
+    const vol = h('input.inp', { type: 'number', min: 0, step: 10, value: g.gb || '', placeholder: 'GB', style: { maxWidth: '140px' } });
     s.body.append(
       h('p', `Hoy: ${g.hoy.toFixed(2)} $ · Este mes: ${g.mes.toFixed(2)} $`),
       h('p.note', `Cuenta los segundos que RunPod cobra a cada gráfica (también el arranque y los ${150} s que sigue encendida al acabar) al precio de cada modelo${g.vol ? `, más el volumen de modelos (≈${g.vol.toFixed(2)} $ al día)` : ''}. Es orientativo: el saldo exacto lo ves en RunPod.`),
       h('label', { style: { display: 'flex', gap: '8px', alignItems: 'center' } }, 'Tope al día ($)', tope),
       h('p.note', 'Al pasarlo, Calima te pregunta antes de rodar o entrenar algo nuevo.'),
-      h('button.btn', { onclick: () => { const v = Math.max(0, Number(tope.value) || 0); store.set('topeDia', v); s.close(); toast(v ? `Tope de ${v.toFixed(2)} $ al día.` : 'Sin tope de gasto.'); window.dispatchEvent(new CustomEvent('calima-gasto')); again?.(); } }, 'Guardar'));
+      h('label', { style: { display: 'flex', gap: '8px', alignItems: 'center' } }, 'Volumen de modelos (GB)', vol),
+      h('p.note', 'El tamaño de tu volumen de RunPod (lo ves en Storage). Se cobra cada día, a unos 0,07 $ por GB al mes. Si lo dejas vacío, se calcula lo que ocupa.'),
+      h('button.btn', { onclick: () => { const v = Math.max(0, Number(tope.value) || 0); store.set('topeDia', v); store.set('volGB', Math.max(0, Number(vol.value) || 0)); s.close(); toast(v ? `Tope de ${v.toFixed(2)} $ al día.` : 'Sin tope de gasto.'); window.dispatchEvent(new CustomEvent('calima-gasto')); again?.(); } }, 'Guardar'));
   });
 }
 
