@@ -1004,8 +1004,7 @@ def op_montar(inp):
     for parte in list(dict.fromkeys(str(inp.get("efecto") or "").split("+")))[:3]:
         if _EFECTOS.get(parte):
             post.append(_EFECTOS[parte])
-    if inp.get("fluido"):                       # el doble de fotogramas, calculando los intermedios
-        post.append("minterpolate=fps=32:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1")
+    rife = bool(inp.get("fluido")) and not inp.get("proxy")       # el doble de fotogramas: con IA (RIFE) al acabar el montaje
     alto = int(inp.get("calidad") or 0)
     if alto in (720, 1080):
         post.append("scale=-2:%d:flags=lanczos,unsharp=5:5:0.7:5:5:0.0" % alto if not inp.get("vertical") else "scale=%d:-2:flags=lanczos,unsharp=5:5:0.7:5:5:0.0" % alto)
@@ -1124,6 +1123,12 @@ def op_montar(inp):
     if res.returncode != 0 or not os.path.isfile(out + ".tmp.mp4"):
         return {"error": "execution", "detail": {"message": ("ffmpeg: " + (res.stderr or "falló")).strip()[-600:]}}
     os.replace(out + ".tmp.mp4", out)
+    if rife and not _rife(out):                  # sin RIFE: el de ffmpeg, que es más tosco
+        r2 = subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-i", out, "-vf", "minterpolate=fps=32:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1",
+                             "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", out + ".mi.mp4"],
+                            capture_output=True, text=True, timeout=5400)
+        if r2.returncode == 0 and os.path.isfile(out + ".mi.mp4"):
+            os.replace(out + ".mi.mp4", out)
     poster = ""
     try:      # fotograma para la miniatura de la galería
         pj = out + ".jpg"
@@ -1137,6 +1142,122 @@ def op_montar(inp):
     if pasadas:
         fin["ia"] = ("fallo: " + ia_nota) if ia_nota else "ok"
     return fin
+
+
+_RIFE_PESOS = ("https://github.com/styler00dollar/VSGAN-tensorrt-docker/releases/download/models/rife47.pth",
+               "https://github.com/Fannovel16/ComfyUI-Frame-Interpolation/releases/download/models/rife47.pth")
+
+
+def _rife(path):
+    """Movimiento fluido con IA: dobla los fotogramas del vídeo con RIFE 4.7 en la gráfica. En los cortes no inventa nada
+    (repite el fotograma) para no mezclar un plano con el siguiente. Devuelve True si lo consigue."""
+    t0 = time.time()
+    try:
+        import importlib.util
+        import torch
+        cara = _caras()
+        if not cara or not torch.cuda.is_available():
+            return False
+        cv2 = cara[0]
+        codigo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rife_arch.py")
+        if not os.path.isfile(codigo) or os.path.getsize(codigo) < 5000:
+            urllib.request.urlretrieve("https://raw.githubusercontent.com/tamarmelian/calima/main/serverless/rife_arch.py?%d" % int(time.time()), codigo)
+        pesos = os.path.join(os.path.dirname(PROJ.rstrip("/")), "calima_modelos", "rife", "rife47.pth")
+        os.makedirs(os.path.dirname(pesos), exist_ok=True)
+        for u in _RIFE_PESOS:
+            if os.path.isfile(pesos) and os.path.getsize(pesos) > 1_000_000:
+                break
+            try:
+                with urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "calima"}), timeout=120) as r, open(pesos + ".part", "wb") as fh:
+                    shutil.copyfileobj(r, fh)
+                if os.path.getsize(pesos + ".part") > 1_000_000:
+                    os.replace(pesos + ".part", pesos)
+            except Exception as exc:
+                print("[calima] RIFE no bajó", u, exc)
+        spec = importlib.util.spec_from_file_location("calima_rife", codigo)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        try:
+            rq("/free", {"unload_models": True, "free_memory": True})
+        except Exception:
+            pass
+        dev = torch.device("cuda")
+        net = mod.IFNet(arch_ver="4.7")
+        net.load_state_dict(torch.load(pesos, map_location="cpu", weights_only=False))
+        net = net.half().eval().to(dev)
+        cap = cv2.VideoCapture(path)
+        W, H = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 24) or 24
+        if not W or not H:
+            cap.release()
+            return False
+        dst = path + ".rife.mp4"
+        enc = subprocess.Popen([_ffmpeg(), "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", "%dx%d" % (W, H), "-r", "%.3f" % (fps * 2), "-i", "-",
+                                "-i", path, "-map", "0:v", "-map", "1:a?", "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+                                "-c:a", "copy", "-shortest", "-movflags", "+faststart", dst], stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+
+        def ten(fr):
+            return torch.from_numpy(fr[:, :, ::-1].copy()).to(dev).permute(2, 0, 1).unsqueeze(0).half() / 255.0
+
+        def gris(fr):
+            return cv2.cvtColor(cv2.resize(fr, (160, 90), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        ok, prev = cap.read()
+        if not ok:
+            cap.release()
+            return False
+        prev_t, prev_g, n = ten(prev), gris(prev), 0
+        try:
+            with torch.inference_mode():
+                while True:
+                    ok, cur = cap.read()
+                    enc.stdin.write(prev.tobytes())
+                    if not ok:
+                        enc.stdin.write(prev.tobytes())
+                        break
+                    cur_t, cur_g = ten(cur), gris(cur)
+                    if float(cv2.absdiff(cur_g, prev_g).mean()) > 28:
+                        medio = prev
+                    else:
+                        m = net(prev_t, cur_t, 0.5, [8, 4, 2, 1])
+                        medio = (m[0].permute(1, 2, 0).float().clamp(0, 1) * 255).round().byte().cpu().numpy()[:, :, ::-1]
+                    enc.stdin.write(medio.tobytes())
+                    prev, prev_t, prev_g = cur, cur_t, cur_g
+                    n += 1
+        finally:
+            cap.release()
+            try:
+                enc.stdin.close()
+            except Exception:
+                pass
+            enc.wait(timeout=1800)
+            del net
+            torch.cuda.empty_cache()
+        if enc.returncode != 0 or not os.path.isfile(dst) or os.path.getsize(dst) < 1000:
+            return False
+        os.replace(dst, path)
+        print("[calima] RIFE: %d fotogramas en %.0fs" % (n * 2, time.time() - t0))
+        return True
+    except Exception as exc:
+        print("[calima] RIFE falló:", exc)
+        return False
+
+
+def op_fluido(inp):
+    """Movimiento fluido con IA (RIFE) para un vídeo ya montado del proyecto: deja una copia con el doble de fotogramas."""
+    t0 = time.time()
+    pid, name = inp["pid"], inp.get("file") or "final.mp4"
+    src = _pfile(pid, name)
+    if not os.path.isfile(src):
+        return {"error": "missing", "detail": {"message": "No encuentro el vídeo"}}
+    dst = _pfile(pid, os.path.splitext(name)[0] + "-fluido.mp4")
+    shutil.copyfile(src, dst)
+    if not _rife(dst):
+        try:
+            os.remove(dst)
+        except OSError:
+            pass
+        return {"error": "execution", "detail": {"message": "No pude calcular los fotogramas intermedios"}}
+    return {"file": os.path.basename(dst), "size": os.path.getsize(dst), "seconds": round(time.time() - t0, 1)}
 
 
 def _voz(pid, audio):
@@ -2426,7 +2547,8 @@ def op_entrena(inp, avisa):
     dibujo = bool(inp.get("dibujo"))
     prueba = inp.get("prueba") or {}
     lado = int(inp.get("lado") or 1024)
-    pasos = int(prueba.get("pasos") or inp.get("pasos") or 900)
+    ligero = bool(inp.get("ligero"))
+    pasos = int(prueba.get("pasos") or inp.get("pasos") or (450 if ligero else 900))
     total = 3 + len(_PJ_DATASET)
 
     def aviso(fase, msg, hechos=0):
@@ -2468,7 +2590,10 @@ def op_entrena(inp, avisa):
     carpeta = "pjds-" + slug
     ds = os.path.join(COMFY, "input", carpeta)
     reusa = bool(inp.get("solo_entreno")) and os.path.isdir(ds) and len([f for f in os.listdir(ds) if f.endswith(".txt")]) >= 6
-    for k, (orden, pie, ang, cara) in enumerate([] if reusa else lista):
+    previas = [] if reusa or not inp.get("reusar") else [k for k in range(len(lista)) if os.path.isfile(_pfile(pid, "d%03d.png" % (k + 1)))]
+    if len(previas) >= 10:                                # se vuelve a entrenar: valen las imágenes que ya se sacaron
+        hechas = [{"f": _pfile(pid, "d%03d.png" % (k + 1)), "pie": lista[k][1], "cara": lista[k][3]} for k in previas]
+    for k, (orden, pie, ang, cara) in enumerate([] if (reusa or len(previas) >= 10) else lista):
         aviso("dataset", "Sacando a %s en otros ángulos y sitios: %d de %d" % (nombre, k + 1, len(lista)), k)
         if ang and q.get("angulos"):
             texto = orden
@@ -2520,7 +2645,7 @@ def op_entrena(inp, avisa):
     destino = "calima-pj/%s.safetensors" % slug
     n = lambda c, i: {"class_type": c, "inputs": i}
     tr = {"model": ["t_ms", 0], "latents": ["t_mk", 0], "positive": ["t_mk", 1], "batch_size": 1, "grad_accumulation_steps": 1, "steps": pasos,
-          "learning_rate": float(inp.get("lr") or 2.5e-4), "rank": int(inp.get("rango") or 16), "optimizer": "AdamW", "loss_function": "MSE", "seed": 42,
+          "learning_rate": float(inp.get("lr") or (3e-4 if ligero else 2.5e-4)), "rank": int(inp.get("rango") or 16), "optimizer": "AdamW", "loss_function": "MSE", "seed": 42,
           "training_dtype": "bf16", "lora_dtype": "bf16", "algorithm": "LoRA", "gradient_checkpointing": True, "checkpoint_depth": int(inp.get("profundidad") or 2),
           "existing_lora": "[None]", "bucket_mode": False, "bypass_mode": bool(inp.get("bypass")), "offloading": bool(inp.get("offloading", True)), "quantized_backward": bool(inp.get("q_bwd", True))}
     wf = {"t_un": n("UNETLoader", {"unet_name": qi["unet"], "weight_dtype": "default"}),
@@ -2606,25 +2731,31 @@ def op_entrena(inp, avisa):
             "images": fotos, "seconds_entreno": t_entreno, "pasos": pasos, "perdida": perdida, "seconds": round(time.time() - t0, 1)}
 
 
-def _con_id(base, chars, pj):
-    """Como _con_aspecto, pero el personaje con ID entrenado se nombra por su palabra clave: la cara la pone su LoRA."""
-    nombre = re.sub(r"^(?:the|el|la|los|las)\s+", "", (pj.get("name") or "").strip(), flags=re.I)
-    hecho = [False]
+def _con_id(base, chars, pjs):
+    """Como _con_aspecto, pero los personajes con ID entrenado se nombran por su palabra clave: la cara la pone su LoRA."""
+    pjs = pjs if isinstance(pjs, list) else [pjs]
+    texto = base
+    for pj in pjs:
+        nombre = re.sub(r"^(?:the|el|la|los|las)\s+", "", (pj.get("name") or "").strip(), flags=re.I)
+        hecho = [False]
 
-    def cambia(m):
-        pos = "'s" if m.group(0).endswith("'s") else ""
-        if hecho[0]:
-            return pj["trig"] + pos
-        hecho[0] = True
-        return "%s, a %s%s" % (pj["trig"], pj.get("clase") or "person", pos)
-    texto = re.sub(r"(?:\b(?:the|el|la)\s+)?\b" + re.escape(nombre) + r"\b(?:'s)?", cambia, base, flags=re.I) if len(nombre) >= 2 else base
-    if not hecho[0]:                                     # el plano no lo nombra (sale por ser el protagonista): va delante
-        texto = "%s, a %s. %s" % (pj["trig"], pj.get("clase") or "person", texto)
-    return _con_aspecto(texto, [x for x in chars if x is not pj])
+        def cambia(m, pj=pj, hecho=hecho):
+            pos = "'s" if m.group(0).endswith("'s") else ""
+            if hecho[0]:
+                return pj["trig"] + pos
+            hecho[0] = True
+            return "%s, a %s%s" % (pj["trig"], pj.get("clase") or "person", pos)
+        if len(nombre) >= 2:
+            texto = re.sub(r"(?:\b(?:the|el|la)\s+)?\b" + re.escape(nombre) + r"\b(?:'s)?", cambia, texto, flags=re.I)
+        if not hecho[0]:                                 # el plano no lo nombra (sale por ser el protagonista): va delante
+            texto = "%s, a %s. %s" % (pj["trig"], pj.get("clase") or "person", texto)
+    return _con_aspecto(texto, [x for x in chars if not any(x is p for p in pjs)])
 
 
-def _plano_pj(tpl, pj, texto):
-    """El plano con el ID entrenado del personaje: Qwen-Image con su LoRA encima y su palabra clave en la descripción de la imagen."""
+def _plano_pj(tpl, pjs, texto):
+    """El plano con el ID entrenado de sus personajes: Qwen-Image con sus LoRA encima y sus palabras clave en la descripción de la imagen.
+    Con dos, cada LoRA va algo más flojo para que no se mezclen las caras."""
+    pjs = pjs if isinstance(pjs, list) else [pjs]
     wf = json.loads(json.dumps(tpl))
     un = next((k for k, v in wf.items() if v.get("class_type") == "UNETLoader" and re.search(r"qwen.?image", str(v.get("inputs", {}).get("unet_name")), re.I)
                and not re.search(r"edit", str(v.get("inputs", {}).get("unet_name")), re.I)), None)
@@ -2633,11 +2764,201 @@ def _plano_pj(tpl, pj, texto):
     for v in wf.values():
         for k, x in list(v.get("inputs", {}).items()):
             if isinstance(x, list) and len(x) == 2 and x[0] == un and x[1] == 0:
-                v["inputs"][k] = ["pj_lora", 0]
+                v["inputs"][k] = ["pj_lora%d" % (len(pjs) - 1), 0]
             elif isinstance(x, str) and "CALIMA_PJ" in x:
                 v["inputs"][k] = x.replace("CALIMA_PJ", texto)
-    wf["pj_lora"] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": [un, 0], "lora_name": pj["lora"], "strength_model": float(pj.get("fuerza") or 1.0)}}
+    previo = [un, 0]
+    for i, pj in enumerate(pjs):
+        wf["pj_lora%d" % i] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": previo, "lora_name": pj["lora"],
+                                                                                "strength_model": float(pj.get("fuerza") or (1.0 if len(pjs) == 1 else 0.85))}}
+        previo = ["pj_lora%d" % i, 0]
     return wf
+
+
+def op_subtitula(inp):
+    """Subtítulos de cualquier vídeo del proyecto (diálogos de una serie, un podcast, un anuncio…): Whisper saca lo que se dice
+    con sus tiempos y se queman en una copia, frase a frase o palabra a palabra (estilo Reels). Deja también el .srt."""
+    t0 = time.time()
+    pid, name = inp["pid"], inp.get("file") or "final.mp4"
+    src = _pfile(pid, name)
+    if not os.path.isfile(src):
+        return {"error": "missing", "detail": {"message": "No encuentro el vídeo"}}
+    tr = op_letra({"pid": pid, "name": name, "lang": inp.get("lang"), "voces": bool(inp.get("musica"))})
+    if tr.get("error"):
+        return tr
+    segs = [x for x in tr.get("segments") or [] if str(x.get("text") or "").strip()]
+    if not segs:
+        return {"error": "execution", "detail": {"message": "No se oye a nadie hablar en el vídeo"}}
+    base = os.path.splitext(name)[0]
+
+    def ts(t):
+        t = max(0.0, float(t))
+        return "%02d:%02d:%02d,%03d" % (int(t // 3600), int(t % 3600 // 60), int(t % 60), int(round((t - int(t)) * 1000)) % 1000)
+    with open(_pfile(pid, base + ".srt"), "w", encoding="utf-8") as fh:
+        for k, x in enumerate(segs, 1):
+            fh.write("%d\n%s --> %s\n%s\n\n" % (k, ts(x["start"]), ts(x["end"]), str(x["text"]).strip()))
+    fuente = _fuente()
+    if not fuente:
+        return {"error": "execution", "detail": {"message": "No hay tipografía para los subtítulos"}, "srt": base + ".srt"}
+    folder = os.path.join(COMFY, "temp", "sub-%s" % uuid.uuid4().hex[:8])
+    os.makedirs(folder, exist_ok=True)
+    ypos = {"centro": "(h-text_h)/2", "arriba": "h*0.12"}.get(str(inp.get("pos")), "h*0.80-text_h/2")
+    filtros, k = [], 0
+    if str(inp.get("modo")) == "palabra":           # estilo Reels: cada palabra sola y grande justo cuando se dice
+        sueltas = []
+        for x in segs[:600]:
+            trozos = str(x["text"]).split()
+            w = x.get("words") if isinstance(x.get("words"), list) and len(x["words"]) == len(trozos) else None
+            for j, pal in enumerate(trozos):
+                if w:
+                    a, b = float(w[j][1]), float(w[j][2])
+                else:
+                    paso_w = (float(x["end"]) - float(x["start"])) / max(1, len(trozos))
+                    a, b = float(x["start"]) + j * paso_w, float(x["start"]) + (j + 1) * paso_w
+                sueltas.append([re.sub(r"^[¿¡\"'(]+|[.,;:!?\"')]+$", "", pal).upper(), a, b])
+        for j, (pal, a, b) in enumerate(sueltas[:1500]):
+            fin = min(sueltas[j + 1][1], b + 0.6) if j + 1 < len(sueltas) else b + 0.4
+            if not pal:
+                continue
+            tf = os.path.join(folder, "s%05d.txt" % j)
+            with open(tf, "w", encoding="utf-8") as fh:
+                fh.write(pal)
+            filtros.append("drawtext=fontfile='%s':textfile='%s':fontsize='min(h/9\\,w/%.2f)':fontcolor=%s:borderw=5:bordercolor=black@0.9:shadowcolor=black@0.6:shadowx=3:shadowy=3:"
+                           "x=(w-text_w)/2:y=%s:enable='between(t,%.2f,%.2f)'" % (fuente, tf, max(3, len(pal)) * 0.72, "yellow" if j % 2 else "white", ypos, max(0.0, a), max(fin, a + 0.12)))
+    else:                                             # clásico: la frase entera en una o dos líneas
+        for k, x in enumerate(segs[:600]):
+            palabras, lineas, linea = str(x["text"]).strip().split(), [], ""
+            for w in palabras:
+                if len(linea) + len(w) + 1 > 38 and linea:
+                    lineas.append(linea)
+                    linea = w
+                else:
+                    linea = (linea + " " + w).strip()
+            lineas.append(linea)
+            tf = os.path.join(folder, "s%05d.txt" % k)
+            with open(tf, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lineas[:2]))
+            filtros.append("drawtext=fontfile='%s':textfile='%s':fontsize=h/18:fontcolor=white:borderw=3:bordercolor=black@0.85:shadowcolor=black@0.6:shadowx=2:shadowy=2:"
+                           "line_spacing=6:text_align=C:x=(w-text_w)/2:y=%s:enable='between(t,%.2f,%.2f)'" % (fuente, tf, ypos, max(0.0, float(x["start"])), float(x["end"]) + 0.15))
+    dst = _pfile(pid, base + "-sub.mp4")
+    guion = os.path.join(folder, "filtros.txt")
+    with open(guion, "w", encoding="utf-8") as fh:
+        fh.write(",\n".join(filtros))
+    r = subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-i", src, "-filter_script:v", guion, "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+                        "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", dst], capture_output=True, text=True, timeout=3600)
+    if r.returncode != 0:          # ffmpeg nuevo: el guion de filtros va con -/vf
+        r = subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-i", src, "-/vf", guion, "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+                            "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", dst], capture_output=True, text=True, timeout=3600)
+    shutil.rmtree(folder, ignore_errors=True)
+    if r.returncode != 0 or not os.path.isfile(dst):
+        return {"error": "execution", "detail": {"message": "No pude quemar los subtítulos: " + (r.stderr or "")[-300:]}, "srt": base + ".srt"}
+    return {"file": base + "-sub.mp4", "size": os.path.getsize(dst), "srt": base + ".srt", "frases": len(segs), "texto": str(tr.get("text") or "")[:4000],
+            "seconds": round(time.time() - t0, 1)}
+
+
+def op_vertical(inp):
+    """Versión 9:16 de un vídeo para Reels, TikTok y Shorts. «cara»: el encuadre sigue a la gente (detector de caras), suave dentro
+    de cada plano y con salto limpio en los cortes. «fondo»: el plano entero en medio con el mismo plano desenfocado detrás."""
+    t0 = time.time()
+    pid, name = inp["pid"], inp.get("file") or "final.mp4"
+    src = _pfile(pid, name)
+    if not os.path.isfile(src):
+        return {"error": "missing", "detail": {"message": "No encuentro el vídeo"}}
+    dst = _pfile(pid, os.path.splitext(name)[0] + "-vertical.mp4")
+    cara = _caras()
+    if not cara:
+        return {"error": "execution", "detail": {"message": "Falta OpenCV en la gráfica"}}
+    cv2 = cara[0]
+    cap = cv2.VideoCapture(src)
+    W, H = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+    fps = float(cap.get(cv2.CAP_PROP_FPS) or 24) or 24
+    if not W or not H:
+        cap.release()
+        return {"error": "execution", "detail": {"message": "No pude leer el vídeo"}}
+    oh = 1920 if H >= 1000 else 1280
+    ow = oh * 9 // 16
+    modo = "fondo" if str(inp.get("modo")) == "fondo" else "cara"
+    if W / H <= 9 / 16 + 0.01:                          # ya es vertical
+        cap.release()
+        shutil.copyfile(src, dst)
+        return {"file": os.path.basename(dst), "size": os.path.getsize(dst), "seconds": round(time.time() - t0, 1)}
+    if modo == "fondo":
+        cap.release()
+        vf = ("[0:v]split[a][b];[a]scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d,boxblur=28:2,eq=brightness=-0.06[bg];"
+              "[b]scale=%d:-2:flags=lanczos[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,format=yuv420p" % (ow, oh, ow, oh, ow))
+        r = subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-i", src, "-filter_complex", vf, "-map", "0:a?", "-c:v", "libx264", "-preset", "veryfast",
+                            "-crf", "18", "-c:a", "copy", "-movflags", "+faststart", dst], capture_output=True, text=True, timeout=3600)
+        if r.returncode != 0:
+            return {"error": "execution", "detail": {"message": (r.stderr or "")[-300:]}}
+        return {"file": os.path.basename(dst), "size": os.path.getsize(dst), "modo": modo, "seconds": round(time.time() - t0, 1)}
+    # 1) dónde está la gente en cada fotograma (y dónde hay un corte)
+    cw = int(round(H * 9 / 16)) // 2 * 2
+    det = cara[1]
+    k = 480.0 / W
+    sw, sh = int(W * k), int(H * k)
+    det.setInputSize((sw, sh))
+    centros, cortes, prev, n = [], [], None, 0
+    while True:
+        ok, fr = cap.read()
+        if not ok:
+            break
+        pq = cv2.resize(fr, (sw, sh), interpolation=cv2.INTER_AREA)
+        gris = cv2.cvtColor(pq, cv2.COLOR_BGR2GRAY)
+        if prev is not None and float(cv2.absdiff(gris, prev).mean()) > 28:
+            cortes.append(n)
+        prev = gris
+        cx = None
+        if n % 2 == 0:
+            _, fs = det.detect(pq)
+            if fs is not None and len(fs):
+                peso = sum(float(f[2] * f[3]) for f in fs[:4])
+                cx = sum(float(f[0] + f[2] / 2) * float(f[2] * f[3]) for f in fs[:4]) / max(1.0, peso) / k
+        centros.append(cx)
+        n += 1
+    cap.release()
+    if not n:
+        return {"error": "execution", "detail": {"message": "El vídeo no tiene fotogramas"}}
+    # 2) por plano: se rellenan los huecos y se suaviza hacia delante y hacia atrás (sin arrastrar el encuadre de un plano al siguiente)
+    xs = [W / 2.0] * n
+    limites = [0] + cortes + [n]
+    for i in range(len(limites) - 1):
+        a, b = limites[i], limites[i + 1]
+        vals = [c for c in centros[a:b] if c is not None]
+        ultimo = vals[0] if vals else W / 2.0
+        tramo = []
+        for c in centros[a:b]:
+            ultimo = c if c is not None else ultimo
+            tramo.append(ultimo)
+        for _ in range(2):
+            for j in range(1, len(tramo)):
+                tramo[j] = tramo[j - 1] + (tramo[j] - tramo[j - 1]) * 0.12
+            for j in range(len(tramo) - 2, -1, -1):
+                tramo[j] = tramo[j + 1] + (tramo[j] - tramo[j + 1]) * 0.12
+        xs[a:b] = tramo
+    # 3) recorte y codificado (el audio se copia del original)
+    enc = subprocess.Popen([_ffmpeg(), "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", "%dx%d" % (cw, H), "-r", "%.3f" % fps, "-i", "-",
+                            "-i", src, "-map", "0:v", "-map", "1:a?", "-vf", "scale=%d:%d:flags=lanczos,format=yuv420p" % (ow, oh), "-c:v", "libx264",
+                            "-preset", "veryfast", "-crf", "18", "-c:a", "copy", "-shortest", "-movflags", "+faststart", dst], stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    cap = cv2.VideoCapture(src)
+    j = 0
+    try:
+        while True:
+            ok, fr = cap.read()
+            if not ok:
+                break
+            x0 = int(min(max(0, xs[min(j, n - 1)] - cw / 2), W - cw))
+            enc.stdin.write(fr[:, x0:x0 + cw].tobytes())
+            j += 1
+    finally:
+        cap.release()
+        try:
+            enc.stdin.close()
+        except Exception:
+            pass
+        enc.wait(timeout=1800)
+    if enc.returncode != 0 or not os.path.isfile(dst):
+        return {"error": "execution", "detail": {"message": "No pude codificar la versión vertical: " + (enc.stderr.read().decode("utf-8", "ignore") if enc.stderr else "")[-300:]}}
+    return {"file": os.path.basename(dst), "size": os.path.getsize(dst), "modo": modo, "fotogramas": j, "cortes": len(cortes), "seconds": round(time.time() - t0, 1)}
 
 
 def _mejor_toma(pid, est, name, c):
@@ -2737,6 +3058,8 @@ def _supervisa(pid, est, inp, name, c):
                 os.remove(_pfile(pid, name(i)))
         except OSError:
             pass
+        if str(s.get("motor") or "").startswith("ID entrenado"):
+            s["sin_pj"] = "retoma"                       # la segunda toma sale por el camino de la foto: se queda la que más se parezca
         s.update(state="new", retoma=1, seed=int.from_bytes(os.urandom(5), "little"), antes=s.pop("rev", None))
     return malos
 
@@ -3066,14 +3389,14 @@ def op_director(inp, avisa=lambda d: None):
                 con_ref = [c["chars"][0]]
             # un solo personaje en el plano y con ID entrenado: su cara la pone su LoRA (Qwen-Image), sin copiar la foto
             tpl_pj = None
-            if len(con_ref) == 1 and con_ref[0].get("lora") and con_ref[0].get("trig") and os.path.isfile(_ruta_lora(con_ref[0]["lora"])) \
+            if con_ref and all(x.get("lora") and x.get("trig") and os.path.isfile(_ruta_lora(x["lora"])) for x in con_ref) \
                     and isinstance(inp.get("plano_pj"), dict) and not s.get("sin_pj"):
-                image_pj = _con_id(base, c["chars"], con_ref[0]) + (", adult" if sexual else "")
+                image_pj = _con_id(base, c["chars"], con_ref) + (", adult" if sexual else "")
                 if s.get("estilo_fuerte") and look_en:
                     image_pj = "%s. %s" % (look_en.rstrip("."), image_pj)
                 if look_en:
                     image_pj = "%s. %s" % (image_pj.rstrip(". "), _unidad(c.get("look"), look_en))
-                tpl_pj = _plano_pj(inp["plano_pj"], con_ref[0], image_pj)
+                tpl_pj = _plano_pj(inp["plano_pj"], list(con_ref), image_pj)
 
             def prepara(tpl, refs=(), mas=0):
                 wf = json.loads(json.dumps(tpl))
@@ -4008,7 +4331,7 @@ def op_leer_guion(inp):
     return {"texto": texto[:400000], "chars": len(texto), "formato": ext.lstrip(".") or "txt"}
 
 
-OPS = {"parecido": op_parecido, "leer_guion": op_leer_guion, "muestras": op_muestras, "unir": op_unir, "copiar": op_copiar, "bajar": op_bajar, "voz": op_voz, "portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "nodos": op_nodos, "hoja_ref": op_hoja_ref, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra, "alfa": op_alfa, "minis": op_minis, "mejora": op_mejora}
+OPS = {"fluido": op_fluido, "subtitula": op_subtitula, "vertical": op_vertical, "parecido": op_parecido, "leer_guion": op_leer_guion, "muestras": op_muestras, "unir": op_unir, "copiar": op_copiar, "bajar": op_bajar, "voz": op_voz, "portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "nodos": op_nodos, "hoja_ref": op_hoja_ref, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra, "alfa": op_alfa, "minis": op_minis, "mejora": op_mejora}
 
 
 _viejo = {"t": 0.0, "si": False}
@@ -4057,12 +4380,24 @@ def _comfy_vivo():
         return False
 
 
+_RELOJ = {"boot": time.time(), "fin": None}
+
+
 def handler(job):
     vivo = _comfy_vivo()
     out = _handler(job)
     if isinstance(out, dict) and "gpu" not in out:
         try:
             out["gpu"] = _gpu_nombre()
+        except Exception:
+            pass
+    if isinstance(out, dict):     # lo que RunPod cobra de este trabajador por este trabajo: desde que acabó el anterior (o desde que arrancó)
+        ahora = time.time()
+        out["facturable"] = round(ahora - (_RELOJ["fin"] or _RELOJ["boot"]), 1)
+        out["primero"] = _RELOJ["fin"] is None
+        _RELOJ["fin"] = ahora
+        try:
+            out["volumen_gb"] = round(shutil.disk_usage("/runpod-volume").total / 1e9)
         except Exception:
             pass
     if not vivo and isinstance(out, dict):        # este trabajador no levanta: que RunPod lo retire y el siguiente trabajo caiga en otro
