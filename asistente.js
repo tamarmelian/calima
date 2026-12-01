@@ -4,6 +4,7 @@
 import { h, toast, store } from './core.js';
 import { caps, runJobRapido, explain } from './runpod.js';
 import { llmGraph, parseJson } from './comic.js';
+import * as cerebro from './cerebro.js';
 import { vigiaTexto, vigiaResumen } from './vigia.js';
 
 // Referencias por género: qué se le puede coger a cada una (ritmo, estructura, imagen), nunca la trama.
@@ -37,8 +38,11 @@ function guardaGustos(nuevos) {
 }
 
 export function initAsistente({ sheet, pantalla }) {
-  const llm = () => (caps.clipsSingle || []).find((n) => /qwen3\.?5.*(4b|9b)/i.test(n)) || (caps.clipsSingle || []).find((n) => /qwen3\.?5|gemma4/i.test(n));
+  const llm = () => (caps.clipsSingle || []).find((n) => /qwen3\.?5.*9b/i.test(n)) || (caps.clipsSingle || []).find((n) => /qwen3\.?5.*(4b|9b)/i.test(n)) || (caps.clipsSingle || []).find((n) => /qwen3\.?5|gemma4/i.test(n));
   async function pregunta(prompt, max = 1400) {
+    if (cerebro.enUso()) {
+      try { return await cerebro.pide(prompt, { max }); } catch (e) { if (e.status === 401 || e.status === 403) toast(e.message, 6000); }
+    }
     const m = llm();
     if (!m) throw new Error('Falta el modelo de texto en el volumen, o la lista de modelos está sin actualizar (Ajustes).');
     const out = await runJobRapido({ op: 'prompt', workflow: llmGraph({ llm: m, prompt, maxLength: max, seed: Math.floor(Math.random() * 2 ** 31) }) }, 10 * 60000);

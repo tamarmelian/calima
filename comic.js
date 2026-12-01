@@ -4,6 +4,7 @@ import { sizeFor, ratioOf, FAMILIES, composePrompt, checkLimits, adultos } from 
 import { gustosTexto } from './asistente.js';
 import { $, h, toast, store, gallery, loadBitmap, makeThumb, toJpeg, fitImage, saveFiles, plegar } from './core.js';
 import { caps, uploadRef, short, explain } from './runpod.js';
+import * as cerebro from './cerebro.js';
 
 const PAGE_W = 1240;
 const PAGE_H = 1754;
@@ -294,6 +295,9 @@ export function initComic(ctx) {
   const estilo = () => { const st = libre() || COMIC_STYLES.find((s) => s.id === D.styleId) || COMIC_STYLES[0]; return D.adulto ? st : { ...st, neg: st.neg + ', nsfw, nude, nudity, explicit, cleavage' }; };
 
   async function ask(prompt, opts = {}) {
+    if (cerebro.enUso() && !opts.image) {
+      try { return await cerebro.pide(prompt, { max: opts.max || 1200 }); } catch (e) { if (e.status === 401 || e.status === 403) toast(e.message, 6000); }
+    }
     const llm = llmName();
     if (!llm) throw new Error('Falta el modelo de texto en el pod (qwen3.5 en models/text_encoders).');
     const graph = llmGraph({ llm, prompt, image: opts.image, maxLength: opts.max || 1200, seed: Math.floor(Math.random() * 2 ** 31) });

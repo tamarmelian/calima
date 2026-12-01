@@ -10,6 +10,7 @@ import { $, h, sleep, toast, store, gallery, stamp, fmtBytes, isIOS, makeThumb, 
 import { initComic, llmGraph } from './comic.js';
 import { initVideo, micBtn, ESTILOS_LORA, lookAdultos } from './video.js';
 import * as voces from './voces.js';
+import * as cerebro from './cerebro.js';
 import { gastoResumen, caps, loadCaps, runJob, listModels, encodersFor, short, buildGraph, analyzeWorkflow, prepareWorkflow, Jobs, uploadRef, explain, AuthError, conn, configured, setConn, health } from './runpod.js';
 
 const app = $('#app');
@@ -176,7 +177,7 @@ function prepare(text, st, m, o) {
 }
 
 const video = initVideo({
-  app, prepare, model, models: () => models().usable, icoBtn, sheet: (t, b) => sheet(t, b), aComic: (d) => comic.deVideo(d), chipAdultos: (luego) => chipAdultos(luego),
+  app, prepare, model, models: () => models().usable, icoBtn, sheet: (t, b) => sheet(t, b), aComic: (d) => comic.deVideo(d), chipAdultos: (luego) => chipAdultos(luego), chipCerebro: (luego) => chipCerebro(luego),
   limits: (text, hasRef) => checkLimits({ positive: text, negative: '', hasRef }),
   memoria: () => memoriaEnvio(), votar: (id, v, t, motivos) => votarTexto(id, v, t, motivos), motivos: () => MOTIVOS,
   onGallery: () => { if (view === 'gallery') showGallery(); },
@@ -977,6 +978,41 @@ function verGasto(again) {
   });
 }
 
+// ---------------------------------------------------------------- cerebro del director (nube)
+function cerebroSheet(again) {
+  sheet('Cerebro del director', (s) => {
+    const c = cerebro.conf();
+    const prov = h('select', cerebro.PROVS.map(([v, t]) => h('option', { value: v, selected: v === c.prov }, t)));
+    const nivel = h('select', cerebro.NIVELES.map(([v, t]) => h('option', { value: v, selected: v === c.nivel }, t)));
+    const k = h('input.inp', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'Clave de API', value: c.clave });
+    const info = h('p.note', '');
+    const fila = (t, el) => h('label', { style: { display: 'flex', gap: '8px', alignItems: 'center', margin: '8px 0' } }, t, el);
+    s.body.append(
+      h('p.note', 'Con un cerebro en la nube, el director escribe las ideas, los guiones, los diálogos y los planos como un guionista de verdad, y el asistente responde al momento. Las imágenes y los vídeos se siguen haciendo en tu gráfica. Usa siempre el modelo más nuevo de tu cuenta.'),
+      fila('Proveedor', prov), fila('Nivel', nivel), k,
+      h('button.btn', { onclick: async () => {
+        cerebro.guarda({ prov: prov.value, nivel: nivel.value, clave: k.value.trim(), usar: true });
+        if (!cerebro.listo()) { info.textContent = 'Sin clave: el director usa el modelo local de tu gráfica.'; return again?.(); }
+        info.textContent = 'Probando…';
+        try { const r = await cerebro.pide('Responde solo con dos palabras: «Listo, chacho».', { max: 40 }); info.textContent = `Funciona con ${await cerebro.modelo()}: «${r.slice(0, 60)}»`; }
+        catch (e) { info.textContent = e.message; }
+        again?.();
+      } }, 'Guardar y probar'),
+      info,
+      c.clave ? h('button.link', { onclick: () => { cerebro.guarda({ clave: '' }); s.close(); toast('Clave quitada: el director vuelve al modelo local.'); again?.(); } }, 'Quitar la clave') : null,
+      h('p.note', 'Gemini: la clave se saca gratis en aistudio.google.com (tiene un cupo gratis al día). Claude: en console.anthropic.com, pagando por uso. La clave se guarda solo en este dispositivo. Los textos del guion viajan a Google o Anthropic; con el contenido adulto activado el director usa siempre el modelo local, que no sale de tu gráfica.'));
+  });
+}
+const chipCerebro = (luego) => {
+  const nube = cerebro.enUso();
+  return h('button.ver', { title: 'Cerebro del director: en la nube o en tu gráfica', style: nube ? { color: 'var(--calima)', fontWeight: 700 } : null,
+    onclick: () => {
+      if (!cerebro.listo()) return cerebroSheet(luego);
+      if (store.get('adultos', false)) return toast('Con el contenido adulto activado, el director piensa siempre en tu gráfica.', 5000);
+      cerebro.guarda({ usar: !nube }); toast(!nube ? `Cerebro en la nube: ${cerebro.nombreProv()}.` : 'Cerebro local: el de tu gráfica.'); luego?.();
+    } }, nube ? '🧠 Nube' : '🧠 Local');
+};
+
 // ---------------------------------------------------------------- voces (ElevenLabs)
 function vocesSheet(again) {
   sheet('Voces (ElevenLabs)', (s) => {
@@ -1017,6 +1053,7 @@ async function showSettings() {
       try { await loadCaps(true); muestras(); toast(`${models().usable.length} modelos disponibles`); again(); } catch (e) { toast(explain(e), 6000); }
     } }, h('span', 'Actualizar la lista de modelos', h('small', caps.ready ? `${models().usable.length} modelos` : 'Aún sin cargar'))) : null,
     h('p.note', 'La gráfica se enciende sola al generar y se suelta al terminar. Solo pagas los segundos que trabaja.'),
+    h('button.row', { onclick: () => cerebroSheet(again) }, h('span', 'Cerebro del director', h('small', cerebro.listo() ? `${cerebro.nombreProv()} · ${cerebro.enUso() ? 'en uso' : 'apagado: usa el local'}` : 'Local (Qwen en tu gráfica). Pon Gemini o Claude para guiones de verdad')), h('em', cerebro.listo() ? 'Ver' : 'Poner')),
     h('button.row', { onclick: () => vocesSheet(again) }, h('span', 'Voces (ElevenLabs)', h('small', voces.conVoces() ? 'Conectado: los personajes pueden tener voz propia' : 'Sin conectar')), h('em', voces.conVoces() ? 'Ver' : 'Conectar')),
     h('button.row', { onclick: () => verGasto(again) }, h('span', 'Gasto y tope diario', h('small', (() => { const g = gastoResumen(); return `Hoy ${g.hoy.toFixed(2)} $ · mes ${g.mes.toFixed(2)} $${g.tope ? ` · tope ${g.tope.toFixed(2)} $/día` : ''}`; })())), h('em', 'Ver')),
     h('h3', 'Producción'),

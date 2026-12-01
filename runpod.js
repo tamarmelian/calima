@@ -2,6 +2,7 @@
 // se manda el grafo de ComfyUI al endpoint y las imágenes vuelven dentro de la respuesta.
 import { FAMILIES, guessFamily, isVPred, VERSION } from './data.js';
 import { sleep, store, toast } from './core.js';
+import * as cerebro from './cerebro.js';
 
 export class AuthError extends Error {}
 
@@ -55,6 +56,9 @@ function extras(path, body) {
 }
 export async function rp(path, body, timeout = 30000) {
   const enviadas = extras(path, body);
+  if (body?.input && (path === '/run' || path.startsWith('/runsync')) && (body.input.llm || body.input.texto || body.input.op === 'director')) {
+    const n = await cerebro.paraServidor(); if (n) body.input.nube = n; else delete body.input.nube;
+  }
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeout);
   let res;

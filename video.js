@@ -7,6 +7,7 @@ import { caps, short, runJob, runJobRapido, rp, uploadRef, explain, loadCaps, no
 import { llmGraph, parseJson, COMIC_STYLES } from './comic.js';
 import { initHistorias, TIPOS, GENEROS } from './historias.js';
 import * as voces from './voces.js';
+import * as cerebro from './cerebro.js';
 import { gustosTexto } from './asistente.js';
 
 const FPS = 16;
@@ -936,10 +937,14 @@ export function initVideo(ctx) {
   };
   const shotCount = () => Math.min(120, Math.ceil(duration() / SHOT));
   const llmName = () => caps.clipsSingle.find((n) => /qwen3\.?5.*(4b|9b)/i.test(n)) || caps.clipsSingle.find((n) => /qwen3\.?5|gemma4/i.test(n));
+  const llmGrande = () => caps.clipsSingle.find((n) => /qwen3\.?5.*9b/i.test(n)) || llmName();      // el director y los guiones, con el modelo local grande si está
   const doneCount = () => D.shots.filter((s) => s.state === 'done').length;
 
   async function ask(prompt, max, image, grande, sabio) {      // sabio: preguntas de cultura (títulos reales, años): el 9B se inventa mucho menos que el 4B
-    const llm = ((sabio || (grande && store.get('guionGrande', false))) && caps.clipsSingle.find((n) => /qwen3\.?5.*9b/i.test(n))) || llmName();
+    if (cerebro.enUso()) {        // con el cerebro en la nube no hace falta la gráfica para pensar
+      try { return await cerebro.pide(prompt, { max, imagen: image?.file || null }); } catch (e) { if (e.status === 401 || e.status === 403) toast(e.message, 6000); }
+    }
+    const llm = sabio || grande ? llmGrande() : llmName();
     if (!llm) throw new Error('Falta el modelo de texto en el volumen (qwen3.5 en models/text_encoders).');
     const input = { op: 'prompt', workflow: llmGraph({ llm, prompt, image: image?.image, maxLength: max, seed: Math.floor(Math.random() * 2 ** 31) }) };
     if (image) input.images = [image.file];
@@ -2361,7 +2366,7 @@ ${resumen}`, 1100, null, true, true);
       plano_cont: D.cont && !esCanvas() ? (conLtx() ? aLtx(plantillaRef(false, true)) : plantillaRef(false, true)) : null, continuidad: !!D.cont, candidatos: D.cand ? 2 : 0,
       plano_ref: conLtx() ? aLtx(plantillaRef(false)) : plantillaRef(false), plano_voz_ref: (D.song && D.lips !== 'no') || hayVoces() ? plantillaRef(true) : null,
       plano_baile: D.song && D.dance !== 'no' ? plantillaBaile(false) : null, plano_baile_ref: D.song && D.dance !== 'no' ? plantillaBaile(true) : null, fade: D.fade ? 0.6 : 0,
-      kinds: KINDS, looks: looksFijos(), llm: llmGraph({ llm: llmName(), prompt: 'x', maxLength: 1200, seed: 1 }), plano: conLtx() ? aLtx(t.workflow) : t.workflow, motor: conLtx() ? 'LTX-2.5' : 'Wan 2.2',
+      kinds: KINDS, looks: looksFijos(), llm: llmGraph({ llm: llmGrande(), prompt: 'x', maxLength: 1200, seed: 1 }), plano: conLtx() ? aLtx(t.workflow) : t.workflow, motor: conLtx() ? 'LTX-2.5' : 'Wan 2.2',
       plano_voz: (D.song && D.lips !== 'no') || hayVoces() ? plantillaVoz() : null, plano_habla: hayVoces() ? plantillaVoz(true) : null, plano_habla_ref: hayVoces() ? plantillaRef(true, false, true) : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), planos: vocab(PLANOS), camaras: vocab(CAMARAS), places: (D.places || []).filter((x) => x.look.trim() && x.id.trim()), props: (D.props || []).filter((x) => x.look.trim() && x.id.trim()), palette: (PALETAS.find((x) => x[0] === (D.paleta || '')) || [])[2] || D.palette || '', ...montaje(), shot: SHOT, revisar: !!D.rev, storyboard: !!D.guiado && D.storyOk !== D.ver, rebocetar: D.rebocetar || [], compas: !!D.beatOn && !!D.song, plano_mov: D.song && D.dance !== 'no' ? plantillaMov(false) : null, plano_mov_ref: D.song && D.dance !== 'no' ? plantillaMov(true) : null, supervisar: D.sup !== false, ancla: D.ancla !== 'no', voces: D.voz !== false, auto_ref: D.autoRef !== false && !!qwenFiles(), habla: !!D.habla, voces_pj: hayVoces() ? Object.fromEntries(D.chars.filter((c) => c.voz?.id).map((c) => [c.name, true])) : null, voces_listas: D.vocesOk === D.ver,
     };
   }
@@ -3939,7 +3944,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     refsDeGuardados(); pjCarga(); minisCarga(); avisaDescargas(); reanudaIds();
     const tab = (id, label, sub) => h('button', { class: mode === id ? 'on' : '', 'aria-pressed': mode === id ? 'true' : 'false', onclick: () => { mode = id; store.set('videoMode', id); show(); } }, h('b', label), h('small', sub));
     ctx.app.replaceChildren(
-      h('header.bar', ctx.icoBtn('back', 'Volver', ctx.showCreate), h('h1', 'Vídeo'), ctx.chipAdultos?.(() => show())),
+      h('header.bar', ctx.icoBtn('back', 'Volver', ctx.showCreate), h('h1', 'Vídeo'), ctx.chipCerebro?.(() => show()), ctx.chipAdultos?.(() => show())),
       h('main', h('div.modos', tab('clip', 'Videoclip', 'Con tu canción'), tab('serie', 'Serie', 'Capítulos y giros'), tab('peli', 'Película', 'Tres actos'), tab('short', 'Short', 'Vertical y rápido'), tab('auto', 'Auto Shorts', 'Tu música en vertical'), tab('suelto', 'Vídeo suelto', 'Un clip de 5 s'), tab('podcast', 'Podcast', 'Voz con imagen')),
         h('button.proy', { onclick: proyectos }, h('b', 'Mis proyectos'), h('small', 'Ver, descargar o seguir editando'), h('em', '›')),
         h('div.scroll', { id: 'videoBody', style: { flex: 1, marginTop: '10px', borderTop: '1px solid var(--linea)', paddingTop: '6px' } })));
