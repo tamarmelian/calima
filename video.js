@@ -1214,15 +1214,17 @@ export function initVideo(ctx) {
       for (;;) {
         await sleep(15000);
         let st = null;
-        try { st = await rp('/status/' + e.id, undefined, 20000); fallos = 0; } catch { fallos += 1; }
+        try { st = await rp('/status/' + e.id, undefined, 20000); } catch { st = null; }
         if (st && (st.status === 'IN_QUEUE' || st.status === 'IN_PROGRESS')) {
+          fallos = 0;
           const m = st.output?.msg || (st.status === 'IN_QUEUE' ? 'En cola, esperando gráfica…' : 'Arrancando…');
           if (m !== idMsg.get(id)) { idMsg.set(id, m); paint(); }
           continue;
         }
         if (!st || !['COMPLETED', 'FAILED', 'CANCELLED', 'TIMED_OUT'].includes(st.status)) {      // RunPod ya no guarda el trabajo: se mira si el LoRA está en el volumen
-          if (fallos < 4 && st) continue;
-          if (fallos && fallos < 4) continue;
+          fallos += 1;
+          if (fallos < 4) continue;
+          fallos = 0;
           await loadCaps(true);
           const f = `calima-pj/${e.slug}.safetensors`;
           if (caps.loras.some((x) => x.replace(/\\/g, '/') === f)) { await pjPatch(id, { lora: f, trig: 'clm' + e.slug, clase: e.clase, entreno: undefined }); toast(`🧬 ID de ${p.name} listo.`, 8000); }
@@ -2065,7 +2067,7 @@ Use one to three characters. All characters are adults.`;
     return {
       op: 'director', motor_voz: labiosLtx() ? 'LTX-2.5 (canta)' : '', plano_ing: conLtx() && D.hojaRef !== false && lora(/ic-lora-ingredients/i) ? ltxIngGraph({ files: ltxFiles(), lora: lora(/ic-lora-ingredients/i), ratio: D.ratio }) : null, ckpt_estilo: { anime: pick(caps.ckpts, /noob/i) || pick(caps.ckpts, /illustrious/i) || undefined }, pid: D.id, ver: D.ver, audio: D.song ? audioName() : null, start: D.start, duration: duration(),
       idea: D.idea, notes: [D.director, notasFijas(), gustosTexto(), D.epoca ? `Era: the story is ${fotoDe(EPOCAS, D.epoca)}; everything on screen belongs to that time.` : '', fotoDe(TEMPOS, D.tempo), D.genero ? `Genre conventions to follow: ${(GENEROS.find((g) => g[0] === D.genero) || [])[2] || D.genero}.` : ''].filter(Boolean).join('\n'), retoques: retoques(), kind: D.auto.kind ? '' : D.kind, look: D.auto.look ? '' : D.look, lyrics: D.lyrics, segs: D.segs || [],
-      chars: D.chars.filter((c) => c.look.trim()).map((c) => ({ name: c.name, look: c.look, ...(c.ficha?.kind ? { ser: c.ficha.kind } : {}), ...(c.ref && c.refUp ? { ref: c.ref } : {}), ...(c.lora && !c.idOff ? { lora: c.lora, trig: c.trig, clase: c.clase || 'person' } : {}) })), ...(D.chars.some((c) => c.lora && !c.idOff && c.refUp) ? { plano_pj: plantillaPj() } : {}), has_ref: D.chars.some((c) => c.upload),
+      chars: D.chars.filter((c) => c.look.trim()).map((c) => ({ name: c.name, look: c.look, ...(c.ficha?.kind ? { ser: c.ficha.kind } : {}), ...(c.ref && c.refUp ? { ref: c.ref } : {}), ...(c.lora && !c.idOff ? { lora: c.lora, trig: c.trig, clase: c.clase || 'person' } : {}) })), ...(D.chars.some((c) => c.lora && !c.idOff) ? { plano_pj: plantillaPj() } : {}), has_ref: D.chars.some((c) => c.upload),
       plano_msr: conLtx() && D.refs === 'msr' && lora(/Licon-MSR/i) && caps.nodes.has('ComfyUILTX25MSRMultiReferenceGuide') ? ltxMsrGraph({ files: ltxFiles(), lora: lora(/Licon-MSR/i), ratio: D.ratio }) : null,
       parte: [0, Math.max(1, Math.min(3, D.graficas || 1))],      // la principal siempre reparte: si a mitad de rodaje se suben las gráficas, las nuevas cogen planos libres
       plano_cont: D.cont && !esCanvas() ? (conLtx() ? aLtx(plantillaRef(false, true)) : plantillaRef(false, true)) : null, continuidad: !!D.cont, candidatos: D.cand ? 2 : 0,
