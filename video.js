@@ -2732,6 +2732,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
           } catch (err) { e.target.disabled = false; e.target.textContent = 'Ver el clip'; toast(err.message || explain(err), 6000); }
         } }, 'Ver el clip') : null,
         s.note ? h('p.note', { style: { color: 'var(--calima)' } }, s.note) : null,
+        typeof (s.rev?.cara ?? s.cara) === 'number' ? h('p.note', `Parecido con la foto de referencia: ${s.rev?.cara ?? s.cara} %${(s.rev?.cara ?? s.cara) < 30 ? '. No parece la misma persona: prueba «👤 Cambiar persona» o genera otra toma.' : ''}`) : null,
         s.own ? h('p.note', 'Este plano parte de una imagen tuya: se anima tal cual, sin desnudos ni contenido sexual.') : h('h3', 'Imagen'),
         s.own ? null : h('textarea.inp', { value: s.image, style: { minHeight: '90px' }, 'aria-label': 'Descripción de la imagen', oninput: (e) => { s.image = e.target.value; s.editado = true; save(); } }),
         h('h3', 'Movimiento'),
@@ -3500,7 +3501,9 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
           if (!r.length) return null;
           const media = (r.reduce((a, s) => a + (Number(s.rev.nota) || 0), 0) / r.length).toFixed(1);
           const fuera = r.filter((s) => s.rev.estilo === false).length; const rep = D.shots.filter((s) => s.retoma).length;
-          return h('p.note', `Supervisor: ${r.length} de ${D.shots.length} planos revisados · nota media ${media}${fuera ? ` · ${fuera} fuera de estilo` : ''}${rep ? ` · ${rep} repetidos` : ''}`);
+          const caras = D.shots.map((s) => s.rev?.cara ?? s.cara).filter((x) => typeof x === 'number');
+          const parecido = caras.length ? ` · parecido de caras ${Math.round(caras.reduce((a, x) => a + x, 0) / caras.length)} %` : '';
+          return h('p.note', `Supervisor: ${r.length} de ${D.shots.length} planos revisados · nota media ${media}${parecido}${fuera ? ` · ${fuera} fuera de estilo` : ''}${rep ? ` · ${rep} repetidos` : ''}`);
         })(),
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '10px', margin: '6px 0 12px' } }, D.shots.map((s, i) => h('button', { onclick: () => shotSheet(i),
           style: { textAlign: 'left', color: 'inherit', background: 'var(--ceniza)', border: '1px solid var(--linea)', borderRadius: '12px', overflow: 'hidden', padding: 0 } },
@@ -3512,8 +3515,9 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
           h('div', { style: { padding: '7px 9px 9px' } },
             h('small', { style: { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', fontSize: '12px', lineHeight: 1.35, color: 'var(--cal)' } }, s.own ? 'Imagen tuya' : s.image),
             h('small', { style: { display: 'block', marginTop: '3px', fontSize: '11px', color: s.state === 'error' || s.state === 'blocked' ? 'var(--oxido)' : 'var(--polvo)' } }, [state[s.state] || s.state, s.motor, PLANOS.find((x) => x[0] === s.plano && x[0])?.[1]].filter(Boolean).join(' · ')),
-            (s.rev?.estilo === false || s.retoma || s.voto || s.say || s.ancla) ? h('div', { style: { display: 'flex', gap: '4px', flexWrap: 'wrap', marginTop: '5px' } },
-              [s.rev?.estilo === false && ['🎨 fuera de estilo', 'var(--oxido)'], s.retoma && ['↻ repetido', ''], s.ancla && ['⚓ anclado', ''], s.say && ['💬 habla', ''], s.voto === 1 && ['👍', ''], s.voto === -1 && ['👎', 'var(--oxido)']].filter(Boolean)
+            (s.rev?.estilo === false || s.retoma || s.voto || s.say || s.ancla || typeof (s.rev?.cara ?? s.cara) === 'number') ? h('div', { style: { display: 'flex', gap: '4px', flexWrap: 'wrap', marginTop: '5px' } },
+              [typeof (s.rev?.cara ?? s.cara) === 'number' && [`🙂 ${s.rev?.cara ?? s.cara} %`, (s.rev?.cara ?? s.cara) < 30 ? 'var(--oxido)' : (s.rev?.cara ?? s.cara) < 45 ? '#ffb347' : '#9fe870'],
+                s.rev?.estilo === false && ['🎨 fuera de estilo', 'var(--oxido)'], s.retoma && [s.toma === 1 ? '↻ repetido (mejor la 1.ª)' : '↻ repetido', ''], s.ancla && ['⚓ anclado', ''], s.say && ['💬 habla', ''], s.voto === 1 && ['👍', ''], s.voto === -1 && ['👎', 'var(--oxido)']].filter(Boolean)
                 .map(([t, c]) => h('span', { style: { fontSize: '10.5px', padding: '1px 6px', borderRadius: '8px', background: 'var(--picon)', color: c || 'var(--cal)' } }, t))) : null)))),
         h('button.btn.ghost', { disabled: working, onclick: sync }, 'Comprobar planos ya hechos'),
         h('button.btn.ghost', { disabled: working, onclick: wipe }, 'Borrar el proyecto de RunPod'),
