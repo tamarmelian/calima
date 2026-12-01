@@ -592,12 +592,34 @@ def op_mejora(inp):
                 if res.returncode != 0:
                     return {"error": "ffmpeg", "detail": {"message": "No pude trocear el vídeo: " + (res.stderr or "")[-200:]}}
             tag = "%s%s%03d" % (re.sub(r"[^a-z0-9]", "", base.lower())[:20], pasada, k)
+            copias = [{"pid": pid, "name": pieza, "as": tag + ".mp4"}]
+            if isinstance(inp.get("aspecto"), dict):        # De maqueta a película: Qwen Edit pinta antes el primer fotograma con el aspecto final
+                look = "%s-%s-t%03d-look.png" % (base, pasada, k)
+                if not os.path.isfile(_pfile(pid, look)):
+                    f0 = "%s-t%03d-f0.png" % (base, k)
+                    subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-i", _pfile(pid, pieza), "-frames:v", "1", _pfile(pid, f0)], capture_output=True, timeout=120)
+                    wa = json.loads(json.dumps(inp["aspecto"]))
+                    for node in wa.values():
+                        for kk, v in list(node.get("inputs", {}).items()):
+                            if isinstance(v, str) and "CALIMA_" in v:
+                                node["inputs"][kk] = v.replace("CALIMA_FOTO", tag + "-f0.png").replace("CALIMA_DESC", desc).replace("CALIMA_TAG", tag + "lk")
+                    ra = run_prompt({"workflow": wa, "timeout": 900, "copias": [{"pid": pid, "name": f0, "as": tag + "-f0.png"}]})
+                    img = next((x for x in ra.get("images") or [] if str(x.get("mime", "")).startswith("image/")), None)
+                    try:
+                        os.remove(_pfile(pid, f0))
+                    except OSError:
+                        pass
+                    if not img:
+                        return {"error": "ia", "detail": {"message": "No pude pintar el primer fotograma del trozo %d. %s" % (k + 1, json.dumps(ra.get("detail") or ra.get("error") or "", ensure_ascii=False)[:200])}}
+                    with open(_pfile(pid, look), "wb") as fh:
+                        fh.write(base64.b64decode(img["data"]))
+                copias.append({"pid": pid, "name": look, "as": tag + "-look.png"})
             wf = json.loads(json.dumps(inp["wf"]))
             for node in wf.values():
                 for kk, v in list(node.get("inputs", {}).items()):
                     if isinstance(v, str) and "CALIMA_" in v:
-                        node["inputs"][kk] = v.replace("CALIMA_VID", tag + ".mp4").replace("CALIMA_TAG", tag).replace("CALIMA_DESC", desc)
-            res = run_prompt({"workflow": wf, "timeout": 2400, "save": {"pid": pid, "name": salida}, "solo_guardar": True, "copias": [{"pid": pid, "name": pieza, "as": tag + ".mp4"}]})
+                        node["inputs"][kk] = v.replace("CALIMA_VID", tag + ".mp4").replace("CALIMA_TAG", tag).replace("CALIMA_DESC", desc).replace("CALIMA_LOOK", tag + "-look.png")
+            res = run_prompt({"workflow": wf, "timeout": 2400, "save": {"pid": pid, "name": salida}, "solo_guardar": True, "copias": copias})
             if not res.get("saved"):
                 return {"error": "ia", "detail": {"message": "Falló el trozo %d de %d (los anteriores quedan hechos: vuelve a lanzarlo y sigue desde ahí). %s" % (k + 1, n, json.dumps(res.get("detail") or "", ensure_ascii=False)[:160])}, "hechos": len(hechos), "total": n}
         hechos.append(_pfile(pid, salida))
@@ -616,7 +638,7 @@ def op_mejora(inp):
         return {"error": "ffmpeg", "detail": {"message": "No pude unir los trozos: " + (res.stderr or "")[-200:]}}
     os.replace(out + ".tmp.mp4", out)
     for k in range(n):                                  # los trozos de trabajo ya no hacen falta
-        for nm in ("%s-t%03d.mp4" % (base, k), "%s-%s-t%03d.mp4" % (base, pasada, k)):
+        for nm in ("%s-t%03d.mp4" % (base, k), "%s-%s-t%03d.mp4" % (base, pasada, k), "%s-%s-t%03d-look.png" % (base, pasada, k)):
             try:
                 os.remove(_pfile(pid, nm))
             except OSError:
