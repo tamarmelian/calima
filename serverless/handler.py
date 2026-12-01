@@ -879,16 +879,29 @@ def op_montar(inp):
         descs = []
     for ia in pasadas:                          # cada plano pasa por la pasada (efecto de LTX, escalador…) y se guarda para no repetirla
         mejores = []
+        lineas = ia.get("lineas") if isinstance(ia.get("lineas"), dict) else None      # doblaje: solo los planos con frase, cada uno con la suya
         for p in clips:
             base = os.path.basename(p)
-            nombre = "ia%s-%s" % (re.sub(r"[^0-9a-z]", "", str(ia.get("id") or "hd")), base)
+            m = re.search(r"p(\d{3})", base)
+            k = int(m.group(1)) - 1 if m else -1
+            texto = str(lineas.get(str(k + 1)) or "").strip()[:900] if lineas is not None else ""
+            if lineas is not None and not texto:
+                mejores.append(p)                   # plano sin frase: se queda tal cual
+                continue
+            sello = "%x" % (sum((i + 1) * ord(ch) for i, ch in enumerate(texto)) % 0xFFFFFF) if texto else ""      # otra frase, otro archivo
+            nombre = "ia%s%s-%s" % (re.sub(r"[^0-9a-z]", "", str(ia.get("id") or "hd")), sello, base)
             dst = _pfile(inp["pid"], nombre)
             if not (os.path.isfile(dst) and os.path.getsize(dst) > 0):
                 tag = "ia-" + uuid.uuid4().hex[:10]
-                m = re.search(r"p(\d{3})", base)
-                k = int(m.group(1)) - 1 if m else -1
-                desc = re.sub(r"\s+", " ", descs[k] if 0 <= k < len(descs) else "").strip()[:500] or "the scene of the source video"
+                desc = texto or re.sub(r"\s+", " ", descs[k] if 0 <= k < len(descs) else "").strip()[:500] or "the scene of the source video"
                 wf = json.loads(json.dumps(ia["wf"]))
+                if lineas is not None:              # el doblaje dura lo mismo que el plano
+                    fr, fps_p = _cuadros(p)
+                    for node in wf.values():
+                        if node.get("class_type") == "EmptyLTXVLatentVideo":
+                            node["inputs"]["length"] = fr
+                        elif node.get("class_type") == "LTXVEmptyLatentAudio":
+                            node["inputs"].update({"frames_number": fr, "frame_rate": int(round(fps_p))})
                 for node in wf.values():
                     for kk, v in list(node.get("inputs", {}).items()):
                         if isinstance(v, str) and "CALIMA_" in v:
@@ -2379,6 +2392,17 @@ def _hoja(pid, nombres, salida="hoja.jpg"):
             return base64.b64encode(fh.read()).decode("ascii")
     except OSError:
         return ""
+
+
+def _cuadros(path):
+    """Fotogramas (en la cuenta que admite LTX: 8·n+1) y fotogramas por segundo de un vídeo."""
+    try:
+        err = subprocess.run([_ffmpeg(), "-i", path], capture_output=True, text=True, timeout=30).stderr
+        fps = float((re.search(r"(\d+(?:\.\d+)?) fps", err) or re.search(r"(\d+(?:\.\d+)?) tbr", err)).group(1))
+    except Exception:
+        fps = 24.0
+    n = int(round(_dur(path) * fps)) or 121
+    return max(9, min(257, ((n - 1) // 8) * 8 + 1)), fps
 
 
 def _dur(path):
