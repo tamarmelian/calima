@@ -3188,7 +3188,7 @@ def op_portada(inp):
 
 def op_director(inp, avisa=lambda d: None):
     _HABLA[0] = bool(inp.get("habla"))
-    _TAGS_VOZ[0] = bool(inp.get("voces_pj"))
+    _TAGS_VOZ[0] = bool(inp.get("voces_pj") or inp.get("voces_todos"))
     pt = inp.get("parte")
     _PARTE[0] = None
     if isinstance(pt, list) and len(pt) == 2 and int(pt[1]) > 1:      # ×2 o ×3: esta gráfica es una de varias rodando el mismo proyecto
@@ -3411,15 +3411,17 @@ def op_director(inp, avisa=lambda d: None):
                 est["shots"][k_]["seed"] = int(est["shots"][k_].get("seed") or 0) + 7919      # otra semilla: otra imagen
     # voces propias (ElevenLabs): las frases las graba la app con la voz de cada personaje antes de animar los planos
     voces_pj = {str(k).strip().lower() for k, v in (inp.get("voces_pj") or {}).items() if v}
-    if voces_pj and not inp.get("voces_listas"):
+    voces_todos = bool(inp.get("voces_todos"))           # los que no tienen voz elegida también hablan con ElevenLabs (una voz fija para cada uno)
+    if (voces_pj or voces_todos) and not inp.get("voces_listas"):
         faltan = []
         for i_, s_ in enumerate(est["shots"]):
             m_ = re.match(r"^\s*([^:]{1,30}):\s*(.+)$", str(s_.get("say") or ""))
             if not m_ or s_.get("state") == "done":
                 continue
             quien = re.sub(r"^(?:the|el|la)\s+", "", m_.group(1).strip(), flags=re.I)
-            if quien.lower() in voces_pj and not os.path.isfile(_pfile(pid, "voz-%03d.mp3" % (i_ + 1))):
-                faltan.append({"n": i_ + 1, "quien": quien, "frase": m_.group(2).strip().strip('"«»')})
+            if (voces_todos or quien.lower() in voces_pj) and not os.path.isfile(_pfile(pid, "voz-%03d.mp3" % (i_ + 1))):
+                ch_ = next((x for x in c.get("chars") or [] if _norm(str(x.get("name") or "")) == _norm(quien)), None)
+                faltan.append({"n": i_ + 1, "quien": quien, "frase": m_.group(2).strip().strip('"«»'), "look": str((ch_ or {}).get("look") or "")[:160]})
         if faltan:
             _estado_write(pid, est)
             paso("voces", "Las frases van con la voz de cada personaje")
