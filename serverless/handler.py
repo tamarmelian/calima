@@ -2183,6 +2183,193 @@ def _dur(path):
         return 0.0
 
 
+_CARA = {}
+_CARA_URLS = {
+    "face_detection_yunet_2023mar.onnx": ("https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx",
+                                          "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx"),
+    "face_recognition_sface_2021dec.onnx": ("https://huggingface.co/opencv/face_recognition_sface/resolve/main/face_recognition_sface_2021dec.onnx",
+                                            "https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx")}
+CARA_UMBRAL = 0.30            # parecido (coseno de SFace) por debajo del cual es otra persona
+
+
+def _caras():
+    """Detector (YuNet) y reconocedor (SFace) de caras de OpenCV: los dos con licencia Apache 2.0, en CPU y en milisegundos.
+    La primera vez instala OpenCV en pylibs del volumen y baja los dos modelos (unos 40 MB). Devuelve (cv2, detector, reconocedor) o None."""
+    if "ok" in _CARA:
+        return _CARA["ok"]
+    _CARA["ok"] = None
+    libs = os.path.join(_AQUI, "pylibs")
+    try:
+        try:
+            import cv2
+            if not hasattr(cv2, "FaceDetectorYN"):
+                raise ImportError("OpenCV sin FaceDetectorYN")
+        except ImportError:
+            if not os.path.isdir(os.path.join(libs, "cv2")):
+                subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check", "--no-deps", "--target", libs,
+                                "opencv-python-headless==4.10.0.84"], capture_output=True, timeout=500)
+            if libs not in sys.path:
+                sys.path.insert(0, libs)
+            sys.modules.pop("cv2", None)
+            import importlib
+            importlib.invalidate_caches()
+            import cv2
+        carpeta = os.path.join(_AQUI, "caras")
+        os.makedirs(carpeta, exist_ok=True)
+        rutas = {}
+        for nombre, urls in _CARA_URLS.items():
+            dst = os.path.join(carpeta, nombre)
+            for u in urls:
+                if os.path.isfile(dst) and os.path.getsize(dst) > 100000:
+                    break
+                try:
+                    with urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "calima"}), timeout=120) as r, open(dst + ".part", "wb") as fh:
+                        shutil.copyfileobj(r, fh)
+                    if os.path.getsize(dst + ".part") > 100000:
+                        os.replace(dst + ".part", dst)
+                except Exception as exc:
+                    print("[calima] no bajó", u, exc)
+            rutas[nombre] = dst
+        det = cv2.FaceDetectorYN.create(rutas["face_detection_yunet_2023mar.onnx"], "", (320, 320), 0.7, 0.3, 50)
+        rec = cv2.FaceRecognizerSF.create(rutas["face_recognition_sface_2021dec.onnx"], "")
+        _CARA["ok"] = (cv2, det, rec)
+    except Exception as exc:
+        print("[calima] sin reconocedor de caras:", exc)
+    return _CARA["ok"]
+
+
+def _huellas(cara, img):
+    """Las caras de una imagen BGR con tamaño suficiente para reconocerlas: lista de (huella, lado en píxeles)."""
+    cv2, det, rec = cara
+    h, w = img.shape[:2]
+    if max(h, w) > 1280:
+        k = 1280.0 / max(h, w)
+        img = cv2.resize(img, (int(w * k), int(h * k)), interpolation=cv2.INTER_AREA)
+        h, w = img.shape[:2]
+    det.setInputSize((w, h))
+    _, caras = det.detect(img)
+    out = []
+    for f in (caras if caras is not None else [])[:8]:
+        lado = float(min(f[2], f[3]))
+        if lado < 40:                                # una cara diminuta no se puede juzgar
+            continue
+        try:
+            out.append((rec.feature(rec.alignCrop(img, f)).copy(), lado))
+        except Exception:
+            pass
+    return out
+
+
+def _fotogramas(cv2, ruta, n=3):
+    """n fotogramas repartidos por el plano (o la imagen misma si es una foto)."""
+    if re.search(r"\.(jpe?g|png|webp)$", ruta, re.I):
+        im = cv2.imread(ruta)
+        return [im] if im is not None else []
+    out = []
+    cap = cv2.VideoCapture(ruta)
+    try:
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        for k in range(n):
+            if total > 1:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, int((total - 1) * (0.1 + 0.8 * k / max(1, n - 1))))
+            ok, fr = cap.read()
+            if ok and fr is not None:
+                out.append(fr)
+    finally:
+        cap.release()
+    if not out:                                      # OpenCV sin lector de vídeo: los saca ffmpeg
+        tmp = os.path.join(COMFY, "input", "fot-%s" % uuid.uuid4().hex[:8])
+        try:
+            subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-i", ruta, "-vf", "fps=1/2", "-frames:v", str(n), "-q:v", "3", tmp + "-%02d.jpg"], capture_output=True, timeout=90)
+            for k in range(1, n + 1):
+                im = cv2.imread("%s-%02d.jpg" % (tmp, k))
+                if im is not None:
+                    out.append(im)
+                try:
+                    os.remove("%s-%02d.jpg" % (tmp, k))
+                except OSError:
+                    pass
+        except Exception:
+            pass
+    return out
+
+
+def _parecido(ref, ruta):
+    """Del 0 al 1: cuánto se parece la cara de la foto de referencia (la más grande) a la cara más parecida de cada fotograma del plano, de media.
+    None si no hay reconocedor, si la referencia no tiene cara o si en el plano no se ve ninguna cara que se pueda juzgar."""
+    cara = _caras()
+    if not cara:
+        return None
+    cv2, _det, rec = cara
+    refs = _CARA.setdefault("refs", {})
+    clave = (ref, os.path.getmtime(ref) if os.path.isfile(ref) else 0)
+    if clave not in refs:
+        im = cv2.imread(ref)
+        hs = _huellas(cara, im) if im is not None else []
+        refs[clave] = max(hs, key=lambda x: x[1])[0] if hs else None
+    base = refs[clave]
+    if base is None:
+        return None
+    notas = []
+    for fr in _fotogramas(cv2, ruta):
+        hs = _huellas(cara, fr)
+        if hs:
+            notas.append(max(float(rec.match(base, e, cv2.FaceRecognizerSF_FR_COSINE)) for e, _l in hs))
+    return round(sum(notas) / len(notas), 3) if notas else None
+
+
+def _en_plano(pid, c, s):
+    """Los personajes con foto de referencia que salen en el plano: lista de rutas de sus referencias."""
+    out = []
+    for k, ch in enumerate(c.get("chars") or []):
+        ref = _pfile(pid, ch["ref"]) if ch.get("ref") and os.path.isfile(_pfile(pid, ch["ref"])) else None
+        nom = re.sub(r"^(?:the|el|la)\s+", "", (ch.get("name") or "").strip(), flags=re.I)
+        if ref and ((k == 0 and (s.get("act") or "none") != "none") or (nom and re.search(r"\b" + re.escape(nom) + r"\b", s.get("image") or "", re.I))):
+            out.append(ref)
+    return out
+
+
+def _cara_plano(pid, c, s, clip):
+    """Parecido (0–1) del plano con sus personajes: el del que menos se parece. None si no se puede juzgar."""
+    notas = [x for x in (_parecido(ref, clip) for ref in _en_plano(pid, c, s)) if x is not None]
+    return min(notas) if notas else None
+
+
+def op_parecido(inp):
+    """Parecido de caras entre una referencia y varios planos o imágenes del proyecto: {"pid", "ref", "planos": [nombres]}."""
+    ref = _pfile(inp["pid"], inp["ref"])
+    if not os.path.isfile(ref):
+        return {"error": "missing", "detail": {"message": "No está la referencia"}}
+    t0 = time.time()
+    notas = {n: _parecido(ref, _pfile(inp["pid"], n)) for n in (inp.get("planos") or [])[:40] if os.path.isfile(_pfile(inp["pid"], n))}
+    return {"notas": notas, "umbral": CARA_UMBRAL, "reconocedor": bool(_caras()), "seconds": round(time.time() - t0, 2)}
+
+
+def _mejor_toma(pid, est, name, c):
+    """Después de repetir los planos en los que la cara no se parecía: de las dos tomas se queda la que más se parece a la referencia."""
+    for i, s in enumerate(est["shots"]):
+        clip = _pfile(pid, name(i))
+        viejo = clip + ".antes"
+        if not os.path.isfile(viejo):
+            continue
+        try:
+            antes = (s.get("antes") or {}).get("cara")
+            if s.get("state") != "done" or not os.path.isfile(clip):
+                os.replace(viejo, clip)                  # la toma nueva no salió: vuelve la primera
+                s.update(state="done", cara=antes, toma=1, rev=s.get("antes"))
+                continue
+            ahora = _cara_plano(pid, c, s, clip)
+            ahora = None if ahora is None else round(ahora * 100)
+            if antes is not None and ahora is not None and ahora < antes:
+                os.replace(viejo, clip)
+                s.update(cara=antes, toma=1, rev=s.get("antes"))
+            else:
+                os.remove(viejo)
+                s.update(cara=ahora, toma=2)
+        except Exception as exc:
+            print("[calima] mejor toma:", exc)
+
+
 def _supervisa(pid, est, inp, name, c):
     """Revisa cada plano hecho: ¿es la misma persona que la referencia?, ¿se parece a lo pedido?, ¿tiene defectos? Devuelve los que hay que repetir."""
     prota = c["chars"][0] if c.get("chars") else None
@@ -2190,6 +2377,7 @@ def _supervisa(pid, est, inp, name, c):
     nom = re.sub(r"^(?:the|el|la)\s+", "", ((prota or {}).get("name") or "").strip(), flags=re.I)
     malos, tope = [], max(1, len(est["shots"]) // 4)
     look_en = (inp.get("looks") or {}).get(c.get("look") or "", "")
+    foto = _clase_estilo(c.get("look"), look_en) == "foto"
     estilo_q = ("\nWanted visual style: %s. style_ok is false if the frame is clearly not in that style (a photo when a drawing or animation was wanted, a drawing when a photo was wanted, or a different art style) "
                "or if it MIXES styles (for example a real-looking person over a cartoon or painted background, or drawn characters over a photographic background)." % look_en[:300]) if look_en else ""
     for i, s in enumerate(est["shots"]):
@@ -2219,7 +2407,13 @@ def _supervisa(pid, est, inp, name, c):
             r = _llm_json(inp["llm"], pregunta, 200, tag)
             nota = float(r.get("score", 10))
             fuera = r.get("style_ok") is False
-            s["rev"] = {"nota": round(nota, 1), "igual": r.get("same_person") if sale else None, "estilo": None if r.get("style_ok") is None else bool(r.get("style_ok")), "defectos": (", ".join(map(str, r["defects"])) if isinstance(r.get("defects"), list) else str(r.get("defects") or ""))[:120]}
+            try:      # la cara la juzga un reconocedor facial de verdad (en los estilos de foto); el modelo de texto solo si no se puede
+                cara = _cara_plano(pid, c, s, clip) if foto else None
+            except Exception as exc:
+                print("[calima] reconocedor de caras:", exc)
+                cara = None
+            igual = (cara >= CARA_UMBRAL) if cara is not None else (r.get("same_person") if sale else None)
+            s["rev"] = {"nota": round(nota, 1), "igual": igual, "cara": None if cara is None else round(cara * 100), "estilo": None if r.get("style_ok") is None else bool(r.get("style_ok")), "defectos": (", ".join(map(str, r["defects"])) if isinstance(r.get("defects"), list) else str(r.get("defects") or ""))[:120]}
             try:      # el veredicto, con su fotograma, al archivo de opiniones: material para entrenar
                 _archiva([{"id": "sup-%s-%d-%d" % (pid, i + 1, int(time.time())), "fuente": "supervisor", "tipo": "plano", "pid": pid, "plano": i + 1,
                            "v": -1 if (nota < 5 or fuera) else (1 if nota >= 7.5 else 0), "nota": round(nota, 1), "estilo_ok": s["rev"]["estilo"],
@@ -2230,7 +2424,7 @@ def _supervisa(pid, est, inp, name, c):
                 s["estilo_fuerte"] = True       # al repetirlo, el estilo va delante de todo en la descripción
                 if _clase_estilo(c.get("look"), look_en) != "foto":
                     s["ancla"] = True           # y el final del clip se guía con su primera imagen: el dibujo no se escapa a foto
-            if (nota < 5 or (sale and r.get("same_person") is False) or fuera) and not s.get("retoma") and len(malos) < (len(est["shots"]) if fuera else tope):
+            if (nota < 5 or igual is False or fuera) and not s.get("retoma") and len(malos) < (len(est["shots"]) if fuera else tope):
                 malos.append(i)
         except Exception:
             pass
@@ -2242,7 +2436,10 @@ def _supervisa(pid, est, inp, name, c):
     for i in malos:                              # una sola retoma por plano, con otra semilla
         s = est["shots"][i]
         try:
-            os.remove(_pfile(pid, name(i)))
+            if (s.get("rev") or {}).get("cara") is not None:      # la primera toma se guarda: si la nueva se parece menos, vuelve esta
+                os.replace(_pfile(pid, name(i)), _pfile(pid, name(i)) + ".antes")
+            else:
+                os.remove(_pfile(pid, name(i)))
         except OSError:
             pass
         s.update(state="new", retoma=1, seed=int.from_bytes(os.urandom(5), "little"), antes=s.pop("rev", None))
@@ -2863,6 +3060,9 @@ def op_director(inp, avisa=lambda d: None):
                                                              " por falta de memoria en la gráfica (ya liberada)" if d.get("memoria") else ""))
             _alivia_memoria(0.0)
             continue
+        if pasada and inp.get("supervisar"):
+            _mejor_toma(pid, est, name, c)              # de las dos tomas de un plano repetido, la que más se parece
+            _estado_write(pid, est)
         if pasada or not inp.get("supervisar"):
             break
         paso("supervision", "El supervisor revisa los planos")
@@ -3498,7 +3698,7 @@ def op_leer_guion(inp):
     return {"texto": texto[:400000], "chars": len(texto), "formato": ext.lstrip(".") or "txt"}
 
 
-OPS = {"leer_guion": op_leer_guion, "muestras": op_muestras, "unir": op_unir, "copiar": op_copiar, "bajar": op_bajar, "voz": op_voz, "portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "nodos": op_nodos, "hoja_ref": op_hoja_ref, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra, "alfa": op_alfa, "minis": op_minis, "mejora": op_mejora}
+OPS = {"parecido": op_parecido, "leer_guion": op_leer_guion, "muestras": op_muestras, "unir": op_unir, "copiar": op_copiar, "bajar": op_bajar, "voz": op_voz, "portada": op_portada, "dictar": op_dictar, "buscar": op_buscar, "proyectos": op_proyectos, "estado": op_estado, "nodo": op_nodo, "nodos": op_nodos, "hoja_ref": op_hoja_ref, "modelos": op_modelos, "put": op_put, "get": op_get, "ls": op_ls, "rm": op_rm, "montar": op_montar, "letra": op_letra, "alfa": op_alfa, "minis": op_minis, "mejora": op_mejora}
 
 
 _viejo = {"t": 0.0, "si": False}
