@@ -2102,7 +2102,7 @@ def _p_planos(c, frm, count, total, sung, notes, antes, act=None, mem="", voc=No
     if _HABLA[0]:                                   # series, películas y shorts: los personajes dicen las frases del guion (LTX graba la voz con el plano)
         campo = ',"say":"NAME: line"'
         reglas_habla = ('- "say": the ONE line a character speaks aloud in this shot, in Spanish, under 12 words, written as NAME: line. Take the lines from the script in the director notes, '
-                        'in the same order, spreading them along the shots; use "" when nobody speaks. A shot where someone speaks must be a medium shot or close-up of that character with the face and mouth clearly visible.\n')
+                        'in the same order, spreading them along the shots; use "" when nobody speaks. A shot where someone speaks shows that character in a medium shot or medium close-up with the face and mouth clearly visible; when they talk to another character, keep that other person in the frame too (over-the-shoulder or two-shot) and alternate shot and reverse shot line by line, so it always reads who is talking to whom. Every character who speaks appears on screen.\n')
         if _TAGS_VOZ[0]:                            # la voz la pone ElevenLabs (Eleven v4): una etiqueta en inglés entre corchetes dirige la interpretación
             reglas_habla += ('- The voices are performed by a voice actor model that follows audio tags. When the scene calls for it, start the line (after NAME:) with ONE short tag in English '
                              'in square brackets that directs the delivery, e.g. [whispering], [shouting], [laughing], [sigh], [crying], [nervous], [angry], [sarcastic], [excited], [softly], '
@@ -3426,6 +3426,10 @@ def op_director(inp, avisa=lambda d: None):
             voz_say = "voz-%03d.mp3" % (i + 1)
             habla_voz = bool(s.get("say")) and puede_voz and os.path.isfile(_pfile(pid, voz_say)) and not s.get("sin_voz")
             canta = (act == "sing" and puede_voz and audio and not s.get("sin_voz")) or habla_voz
+            m_q = re.match(r"\s*([^:\[\]]{1,40}):", str(s.get("say") or ""))          # quién dice la frase: solo se le mueven los labios a esa persona
+            quien_n = re.sub(r"^(?:the|el|la)\s+", "", m_q.group(1).strip(), flags=re.I) if m_q else ""
+            ch_q = next((x for x in c.get("chars") or [] if quien_n and _norm(str(x.get("name") or "")) == _norm(quien_n)), None)
+            quien_txt = ("%s (%s)" % (quien_n, str(ch_q.get("look") or "").strip().rstrip(".")[:110]) if ch_q and (ch_q.get("look") or "").strip() else quien_n) or "The person who is speaking"
             if not inp.get("storyboard"):
                 paso("planos", "Generando el plano %d de %d%s" % (i + 1, total, " (canta)" if canta else " (baila)" if act == "dance" else ""))
             tag = "%s-%03d-%d" % (pid, i + 1, int(time.time()))
@@ -3459,7 +3463,7 @@ def op_director(inp, avisa=lambda d: None):
                     for k, v in list(node.get("inputs", {}).items()):
                         if isinstance(v, str) and "CALIMA_" in v:
                             node["inputs"][k] = (v.replace("CALIMA_IMG", image).replace("CALIMA_MOV", motion).replace("CALIMA_LOOK", look_en)
-                                                 .replace("CALIMA_NEG", solo_adultos).replace("CALIMA_AUD", tag + ".wav")
+                                                 .replace("CALIMA_NEG", solo_adultos).replace("CALIMA_AUD", tag + ".wav").replace("CALIMA_QUIEN", quien_txt)
                                                  .replace("CALIMA_REF1", tag + "-ref1.jpg").replace("CALIMA_REF2", tag + "-ref2.jpg").replace("CALIMA_GUIA", tag + "-guia.mp4").replace("CALIMA_TAG", tag))
                         elif k in ("seed", "noise_seed") and isinstance(v, (int, float)) and not isinstance(v, bool):
                             node["inputs"][k] = (s["seed"] + mas) % (2 ** 40)
@@ -3656,9 +3660,10 @@ def op_director(inp, avisa=lambda d: None):
                 motor = "ID entrenado + " + str(inp.get("motor") or "Wan 2.2")
                 if not out.get("saved"):                # si falla, sale por el camino de la foto de referencia
                     s["sin_pj"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
-            tpl_ref = inp.get("plano_voz_ref" if canta else "plano_ref")
+            # una frase grabada se dice hablando con el otro, en el encuadre de la escena (no cantada a cámara en primer plano)
+            tpl_ref = inp.get(("plano_habla_ref" if habla_voz and isinstance(inp.get("plano_habla_ref"), dict) else "plano_voz_ref") if canta else "plano_ref")
             if con_ref and isinstance(tpl_ref, dict) and not s.get("sin_ref") and not out.get("saved"):
-                out = lanza(tpl_ref, corte_voz, con_ref, elegir=not canta, usa_boceto=not canta)
+                out = lanza(tpl_ref, corte_voz, con_ref, elegir=not canta, usa_boceto=not canta or habla_voz)
                 motor = "Qwen Edit + " + ((inp.get("motor_voz") or "Wan S2V") if canta else str(inp.get("motor") or "Wan 2.2"))
                 if not out.get("saved"):                # si la referencia falla, el plano sale por el camino normal
                     s["sin_ref"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
@@ -3677,7 +3682,7 @@ def op_director(inp, avisa=lambda d: None):
                 else:
                     s["sin_baile"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
             if canta and not out.get("saved"):
-                out = lanza(inp["plano_voz"], corte_voz)
+                out = lanza(inp["plano_habla"] if habla_voz and isinstance(inp.get("plano_habla"), dict) else inp["plano_voz"], corte_voz, usa_boceto=habla_voz)
                 motor = inp.get("motor_voz") or "Wan S2V"
                 if not out.get("saved"):            # si el modelo de labios falla, el plano sale igual sin cantar
                     s["sin_voz"] = json.dumps(out.get("detail") or "", ensure_ascii=False)[:200]
