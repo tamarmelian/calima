@@ -1198,21 +1198,24 @@ export function initVideo(ctx) {
     ['lado', '➡ De lado', 'Show the same moment from the side.', 'right side view eye-level shot'], ['contra', '⬆ Contrapicado', 'Lower the camera and look up at the subject, low angle.', 'front view low-angle shot'],
     ['picado', '⬇ Picado', 'Raise the camera and look down at the subject, high angle.', 'front view high-angle shot'], ['detras', '🔄 Por detrás', 'Show the same moment from behind the subject.', 'back view eye-level shot'],
     ['cerca', '🔍 Más cerca', 'Move the camera closer, a close-up of the main subject.', 'front view eye-level shot', 'close-up'], ['lejos', '🔭 Más lejos', 'Pull the camera back to a wide shot of the whole place.', 'front view eye-level shot', 'wide shot']];
-  async function planoAngulo(i, ang) {
+  /** Rehace el fotograma de un plano con Qwen Edit (ángulo nuevo, un cambio pedido con palabras o la cara de alguien del reparto) y lo anima.
+   *  Parte de la imagen propia, del boceto del guion gráfico o del primer fotograma del clip ya hecho. */
+  async function qwenPlano(i, { prompt, angulos = false, ref2 = null, etiqueta = 'cambio' }) {
     const s = D.shots[i]; const q = qwenFiles();
     if (!q) return toast('Falta Qwen Image Edit en el volumen. Actualiza la lista de modelos en Ajustes.', 7000);
     const [w, hh] = SIZES[D.ratio] || SIZES['16:9'];
     const k = Math.sqrt(1048576 / (w * hh)); const qw = Math.round((w * k) / 16) * 16; const qh = Math.round((hh * k) / 16) * 16;
-    const g = {}; const input = { op: 'prompt', timeout: 900 };
+    const g = {}; const input = { op: 'prompt', timeout: 900, copias: [] };
     if (s.own && owns.has(i)) { g.q_in1 = { class_type: 'LoadImage', inputs: { image: owns.get(i).image } }; input.images = [owns.get(i).file]; }
-    else if (s.boceto) { g.q_in1 = { class_type: 'LoadImage', inputs: { image: `ang-${D.id}-${i}.jpg` } }; input.copias = [{ pid: D.id, name: s.boceto, as: `ang-${D.id}-${i}.jpg` }]; }
+    else if (s.boceto) { g.q_in1 = { class_type: 'LoadImage', inputs: { image: `ed-${D.id}-${i}.jpg` } }; input.copias.push({ pid: D.id, name: s.boceto, as: `ed-${D.id}-${i}.jpg` }); }
     else if (s.state === 'done') {
-      Object.assign(g, { q_v: { class_type: 'LoadVideo', inputs: { file: `ang-${D.id}-${i}.mp4` } }, q_vc: { class_type: 'GetVideoComponents', inputs: { video: ['q_v', 0] } },
+      Object.assign(g, { q_v: { class_type: 'LoadVideo', inputs: { file: `ed-${D.id}-${i}.mp4` } }, q_vc: { class_type: 'GetVideoComponents', inputs: { video: ['q_v', 0] } },
         q_in1: { class_type: 'ImageFromBatch', inputs: { image: ['q_vc', 0], batch_index: 0, length: 1 } } });
-      input.copias = [{ pid: D.id, name: clipName(i, D.ver), as: `ang-${D.id}-${i}.mp4` }];
-    } else return toast('Primero genera el plano (o su imagen en el guion gráfico) y luego le cambias el ángulo.', 6000);
-    const dist = ang[4] || ({ primer: 'close-up', detalle: 'close-up', general: 'wide shot', entero: 'wide shot' })[s.plano] || 'medium shot';
-    const la = lora(/multiple-angles/i);
+      input.copias.push({ pid: D.id, name: clipName(i, D.ver), as: `ed-${D.id}-${i}.mp4` });
+    } else return toast('Primero genera el plano (o su imagen en el guion gráfico) y luego lo retocas.', 6000);
+    if (ref2) { g.q_in2 = { class_type: 'LoadImage', inputs: { image: `ed2-${D.id}-${i}.jpg` } }; input.copias.push({ pid: D.id, name: ref2, as: `ed2-${D.id}-${i}.jpg` }); }
+    const la = angulos && lora(/multiple-angles/i);
+    const img2 = ref2 ? { image2: ['q_in2', 0] } : {};
     Object.assign(g, {
       q_un: { class_type: 'UNETLoader', inputs: { unet_name: q.unet, weight_dtype: 'default' } },
       q_lo: { class_type: 'LoraLoaderModelOnly', inputs: { model: ['q_un', 0], lora_name: q.lora, strength_model: 1 } },
@@ -1221,28 +1224,58 @@ export function initVideo(ctx) {
       q_cn: { class_type: 'CFGNorm', inputs: { model: ['q_ms', 0], strength: 1 } },
       q_te: { class_type: 'CLIPLoader', inputs: { clip_name: q.te, type: 'qwen_image' } },
       q_vae: { class_type: 'VAELoader', inputs: { vae_name: q.vae } },
-      q_pos: { class_type: 'TextEncodeQwenImageEditPlus', inputs: { clip: ['q_te', 0], vae: ['q_vae', 0], image1: ['q_in1', 0], prompt: la ? `<sks> ${ang[3]} ${dist}` : `${ang[2]} Keep exactly the same scene, people, faces, clothes, objects, colors and light.` } },
-      q_neg: { class_type: 'TextEncodeQwenImageEditPlus', inputs: { clip: ['q_te', 0], vae: ['q_vae', 0], image1: ['q_in1', 0], prompt: '' } },
+      q_pos: { class_type: 'TextEncodeQwenImageEditPlus', inputs: { clip: ['q_te', 0], vae: ['q_vae', 0], image1: ['q_in1', 0], ...img2, prompt: typeof prompt === 'function' ? prompt(la) : prompt } },
+      q_neg: { class_type: 'TextEncodeQwenImageEditPlus', inputs: { clip: ['q_te', 0], vae: ['q_vae', 0], image1: ['q_in1', 0], ...img2, prompt: '' } },
       q_posm: { class_type: 'FluxKontextMultiReferenceLatentMethod', inputs: { conditioning: ['q_pos', 0], reference_latents_method: 'index_timestep_zero' } },
       q_negm: { class_type: 'FluxKontextMultiReferenceLatentMethod', inputs: { conditioning: ['q_neg', 0], reference_latents_method: 'index_timestep_zero' } },
       q_lat: { class_type: 'EmptySD3LatentImage', inputs: { width: qw, height: qh, batch_size: 1 } },
       q_k: { class_type: 'KSampler', inputs: { model: ['q_cn', 0], seed: Math.floor(Math.random() * 2 ** 40), steps: 4, cfg: 1, sampler_name: 'euler', scheduler: 'simple', positive: ['q_posm', 0], negative: ['q_negm', 0], latent_image: ['q_lat', 0], denoise: 1 } },
       q_dec: { class_type: 'VAEDecode', inputs: { samples: ['q_k', 0], vae: ['q_vae', 0] } },
-      q_sv: { class_type: 'SaveImage', inputs: { images: ['q_dec', 0], filename_prefix: 'calima/angp-' + Date.now().toString(36) } } });
+      q_sv: { class_type: 'SaveImage', inputs: { images: ['q_dec', 0], filename_prefix: 'calima/edp-' + Date.now().toString(36) } } });
+    if (!input.copias.length) delete input.copias;
     input.workflow = g;
-    busy = `Plano ${i + 1}: otro ángulo (${ang[1].replace(/^\S+\s/, '')})…`; paint();
+    busy = `Plano ${i + 1}: ${etiqueta}…`; paint();
     try {
       const out = await runJob(input, 15 * 60000);
       const img = (out.images || []).find((x) => /^image\//.test(x.mime));
       if (!img) throw new Error(out.detail?.message || 'La gráfica no devolvió la imagen.');
       const fit = await fitImage(b64Blob(img.data, img.mime), w * 2, hh * 2);
-      owns.set(i, await uploadRef(fit, `plano-${D.id}-${pad(i + 1)}-ang.jpg`));
+      owns.set(i, await uploadRef(fit, `plano-${D.id}-${pad(i + 1)}-ed.jpg`));
       thumbs.set(i, URL.createObjectURL(fit));
-      s.own = true; s.angulo = ang[1]; s.state = 'new'; save();
+      s.own = true; s.retoque = etiqueta; s.state = 'new'; save();
       busy = ''; paint();
-      toast(`Nuevo ángulo listo (${ang[1].replace(/^\S+\s/, '')}). Animándolo…`, 5000);
+      toast(`Plano ${i + 1}: ${etiqueta}. Animándolo…`, 5000);
       generate(i);
     } catch (e) { busy = ''; paint(); toast(e.message || explain(e), 7000); }
+  }
+  const planoAngulo = (i, ang) => {
+    const s = D.shots[i];
+    const dist = ang[4] || ({ primer: 'close-up', detalle: 'close-up', general: 'wide shot', entero: 'wide shot' })[s.plano] || 'medium shot';
+    return qwenPlano(i, { angulos: true, etiqueta: 'otro ángulo (' + ang[1].replace(/^\S+\s/, '') + ')',
+      prompt: (la) => (la ? `<sks> ${ang[3]} ${dist}` : `${ang[2]} Keep exactly the same scene, people, faces, clothes, objects, colors and light.`) });
+  };
+  /** «Editar con una frase», como en una sala de montaje: un cambio concreto en el plano y lo demás igual. */
+  function planoFrase(i) {
+    const caja = h('textarea.inp', { placeholder: 'Qué cambio quieres. Ej.: que llueva · el coche rojo · quita la farola · que sonría · ponle gafas de sol', style: { minHeight: '70px' } });
+    ctx.sheet('Cambiar algo del plano', (sh) => {
+      sh.body.append(caja, h('p.note', 'Cambia solo eso y deja igual el encuadre, la gente y la luz. Luego se anima solo.'),
+        h('button.btn', { onclick: () => {
+          const t = caja.value.trim(); if (!t) return toast('Escribe qué quieres cambiar.');
+          const stop = ctx.limits(t, !!(D.shots[i].own || D.chars.some((c) => c.upload))); if (stop) return toast(stop, 6000);
+          sh.close(); qwenPlano(i, { etiqueta: 'cambio («' + t.slice(0, 40) + '»)', prompt: `${t}. Change only that; keep everything else exactly the same: framing, people, faces, clothes, place, colors and light.` });
+        } }, 'Hacer el cambio'));
+      setTimeout(() => caja.focus(), 50);
+    });
+  }
+  /** «Cambiar persona»: pone a alguien del reparto en el plano, en la misma postura y el mismo sitio. */
+  function planoPersona(i) {
+    const conFoto = D.chars.filter((c) => c.name && c.ref && c.refUp);
+    if (!conFoto.length) return toast('Nadie del reparto tiene imagen subida. Ponle una foto o imagen a un personaje y vuelve.', 6000);
+    ctx.sheet('¿Quién sale en este plano?', (sh) => {
+      sh.body.append(h('p.note', 'Se cambia la persona principal del plano por esta, con la misma postura, el mismo sitio y la misma luz.'),
+        ...conFoto.map((c) => h('button.btn.ghost', { onclick: () => { sh.close(); qwenPlano(i, { ref2: c.ref, etiqueta: `ahora sale ${c.name}`,
+          prompt: 'Replace the main person in image 1 with the person from image 2: same face, hair and build as image 2. Keep the pose, the framing, the place, the clothes style and the light of image 1.' }); } }, c.name)));
+    });
   }
   async function pjAngulo(p, ang) {
     const q = qwenFiles();
@@ -2664,6 +2697,9 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         h('div.row', h('span', 'Luz del plano'), h('select', { 'aria-label': 'Luz del plano', onchange: (e) => { s.luz = e.target.value; save(); } }, [['', 'La del proyecto'], ...LUCES.filter((l) => l[0])].map(([v, t]) => h('option', { value: v, selected: v === (s.luz || '') }, t)))),
         h('h3', 'Otro ángulo del mismo momento', h('small', { style: { display: 'block', fontWeight: 'normal' } }, 'Como una segunda cámara: misma escena y misma luz, mirada desde otro sitio.')),
         h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', margin: '0 0 8px' } }, ANG_PLANO.map((a) => h('button.chip', { disabled: s.state === 'running' || !!busy, onclick: () => { sh.close(); planoAngulo(i, a); } }, a[1]))),
+        h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', margin: '0 0 8px' } },
+          h('button.chip', { disabled: s.state === 'running' || !!busy, onclick: () => { sh.close(); planoFrase(i); } }, '✏️ Cambiar algo'),
+          D.chars.some((c) => c.ref && c.refUp) ? h('button.chip', { disabled: s.state === 'running' || !!busy, onclick: () => { sh.close(); planoPersona(i); } }, '👤 Cambiar persona') : null),
         s.own ? null : h('h3', 'Retoques rápidos'),
         s.own ? null : h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', margin: '0 0 8px' } },
           h('button.chip', { disabled: s.state === 'running', onclick: () => { const ang = ['general', 'medio', 'primer', 'contrapicado', 'picado', 'hombro', 'detalle', 'entero'].filter((x) => x !== (s.plano || '') && vocab(PLANOS)[x]); s.plano = ang[Math.floor(Math.random() * ang.length)] || s.plano; s.editado = true; s.seed = Math.floor(Math.random() * 2 ** 40); save(); sh.close(); toast(`Otro ángulo: ${(PLANOS.find((x) => x[0] === s.plano) || [])[1] || s.plano}.`); generate(i); } }, '🎥 Otro encuadre'),
