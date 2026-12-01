@@ -2426,7 +2426,7 @@ def op_entrena(inp, avisa):
     dibujo = bool(inp.get("dibujo"))
     prueba = inp.get("prueba") or {}
     lado = int(inp.get("lado") or 1024)
-    pasos = int(prueba.get("pasos") or inp.get("pasos") or 1000)
+    pasos = int(prueba.get("pasos") or inp.get("pasos") or 900)
     total = 3 + len(_PJ_DATASET)
 
     def aviso(fase, msg, hechos=0):
@@ -2520,7 +2520,7 @@ def op_entrena(inp, avisa):
     destino = "calima-pj/%s.safetensors" % slug
     n = lambda c, i: {"class_type": c, "inputs": i}
     tr = {"model": ["t_ms", 0], "latents": ["t_mk", 0], "positive": ["t_mk", 1], "batch_size": 1, "grad_accumulation_steps": 1, "steps": pasos,
-          "learning_rate": float(inp.get("lr") or 2e-4), "rank": int(inp.get("rango") or 16), "optimizer": "AdamW", "loss_function": "MSE", "seed": 42,
+          "learning_rate": float(inp.get("lr") or 2.5e-4), "rank": int(inp.get("rango") or 16), "optimizer": "AdamW", "loss_function": "MSE", "seed": 42,
           "training_dtype": "bf16", "lora_dtype": "bf16", "algorithm": "LoRA", "gradient_checkpointing": True, "checkpoint_depth": int(inp.get("profundidad") or 2),
           "existing_lora": "[None]", "bucket_mode": False, "bypass_mode": bool(inp.get("bypass")), "offloading": bool(inp.get("offloading", True)), "quantized_backward": bool(inp.get("q_bwd", True))}
     wf = {"t_un": n("UNETLoader", {"unet_name": qi["unet"], "weight_dtype": "default"}),
