@@ -2442,9 +2442,24 @@ def op_entrena(inp, avisa):
     if not dibujo and _parecido(ref, ref) is None:
         return {"error": "invalid", "detail": {"message": "En la foto no se ve una cara clara y de buen tamaño: usa un retrato o un plano medio de frente."}}
     shutil.copyfile(ref, os.path.join(COMFY, "input", "pj-ref.jpg"))
-    im = Image.open(ref).convert("RGB")                  # la foto también entra en el entreno: a 1024 como mucho y en múltiplos de 16
-    im.thumbnail((1024, 1024), Image.LANCZOS)
-    im = im.crop((0, 0, im.width - im.width % 16, im.height - im.height % 16))
+    im = Image.open(ref).convert("RGB")                  # la foto también entra en el entreno: cuadrada, centrada en la cara y a 1024
+    cx, cy = im.width / 2, im.height * 0.4
+    try:
+        cara = _caras()
+        if cara and not dibujo:
+            import numpy as np
+            bgr = np.array(im)[:, :, ::-1].copy()
+            cara[1].setInputSize((im.width, im.height))
+            _, fs = cara[1].detect(bgr)
+            if fs is not None and len(fs):
+                f = max(fs, key=lambda f: f[2] * f[3])
+                cx, cy = float(f[0] + f[2] / 2), float(f[1] + f[3] / 2)
+    except Exception as exc:
+        print("[calima] recorte de la referencia:", exc)
+    lado_r = min(im.width, im.height)
+    x0 = int(min(max(0, cx - lado_r / 2), im.width - lado_r))
+    y0 = int(min(max(0, cy - lado_r / 2), im.height - lado_r))
+    im = im.crop((x0, y0, x0 + lado_r, y0 + lado_r)).resize((1024, 1024), Image.LANCZOS)
 
     # 2. el dataset: el personaje en otros ángulos, gestos, sitios y ropas
     medio = "Keep the same art style as the image." if dibujo else "Realistic photo, natural skin texture, sharp focus on the face."
@@ -2507,7 +2522,7 @@ def op_entrena(inp, avisa):
     tr = {"model": ["t_ms", 0], "latents": ["t_mk", 0], "positive": ["t_mk", 1], "batch_size": 1, "grad_accumulation_steps": 1, "steps": pasos,
           "learning_rate": float(inp.get("lr") or 2e-4), "rank": int(inp.get("rango") or 16), "optimizer": "AdamW", "loss_function": "MSE", "seed": 42,
           "training_dtype": "bf16", "lora_dtype": "bf16", "algorithm": "LoRA", "gradient_checkpointing": True, "checkpoint_depth": int(inp.get("profundidad") or 2),
-          "existing_lora": "[None]", "bucket_mode": True, "bypass_mode": bool(inp.get("bypass")), "offloading": bool(inp.get("offloading", True)), "quantized_backward": bool(inp.get("q_bwd", True))}
+          "existing_lora": "[None]", "bucket_mode": False, "bypass_mode": bool(inp.get("bypass")), "offloading": bool(inp.get("offloading", True)), "quantized_backward": bool(inp.get("q_bwd", True))}
     wf = {"t_un": n("UNETLoader", {"unet_name": qi["unet"], "weight_dtype": "default"}),
           "t_ms": n("ModelSamplingAuraFlow", {"model": ["t_un", 0], "shift": 3.1}),
           "t_te": n("CLIPLoader", {"clip_name": qi.get("te") or q["te"], "type": "qwen_image"}),
@@ -2516,7 +2531,8 @@ def op_entrena(inp, avisa):
           "t_rs": n("ResizeImagesByLongerEdge", {"images": ["t_ds", 0], "longer_edge": int(inp.get("lado_entreno") or 768)}),
           "t_mk": n("MakeTrainingDataset", {"images": ["t_rs", 0], "texts": ["t_ds", 1], "clip": ["t_te", 0], "vae": ["t_vae", 0]}),
           "t_tr": n("TrainLoraNode", tr),
-          "t_sv": n("SaveLoRA", {"lora": ["t_tr", 0], "prefix": "loras/calima-pj/" + slug, "steps": ["t_tr", 2]})}
+          "t_sv": n("SaveLoRA", {"lora": ["t_tr", 0], "prefix": "loras/calima-pj/" + slug, "steps": ["t_tr", 2]}),
+          "t_loss": n("PreviewAny", {"source": ["t_tr", 1]})}
     import threading
     res, t1 = {}, time.time()
     hilo = threading.Thread(target=lambda: res.update(run_prompt({"workflow": wf, "timeout": int(inp.get("tope") or 6000), "con_nodo": True})), daemon=True)
@@ -2525,6 +2541,14 @@ def op_entrena(inp, avisa):
         hilo.join(20)
         aviso("entreno", "Entrenando el ID de %s: %d min" % (nombre, int((time.time() - t1) // 60)), len(lista) + 1)
     t_entreno = round(time.time() - t1, 1)
+    perdida = None
+    try:                                                # la curva de error del entreno: si no baja, no ha aprendido
+        vals = [float(v) for v in re.findall(r"[-+]?\d*\.\d+(?:[eE][-+]?\d+)?", " ".join(res.get("text") or []))]
+        if len(vals) >= 4:
+            k = max(1, len(vals) // 10)
+            perdida = [round(sum(vals[:k]) / k, 4), round(sum(vals[-k:]) / k, 4), len(vals)]
+    except Exception:
+        pass
     if res.get("error"):
         try:
             stats = rq("/system_stats", timeout=10).get("devices", [{}])[0]
@@ -2553,7 +2577,7 @@ def op_entrena(inp, avisa):
     for k, escena in enumerate(("close-up portrait, looking at the camera, soft window light", "medium shot, walking down a city street at night, neon lights")):
         texto = "%s, a %s, %s.%s" % (trig, clase, escena, "" if dibujo else " Realistic cinematic photo.")
         g = {"p_un": n("UNETLoader", {"unet_name": qi["unet"], "weight_dtype": "default"}),
-             "p_pj": n("LoraLoaderModelOnly", {"model": ["p_un", 0], "lora_name": destino, "strength_model": 1}),
+             "p_pj": n("LoraLoaderModelOnly", {"model": ["p_un", 0], "lora_name": destino, "strength_model": float(inp.get("fuerza_prueba") or 1)}),
              "p_te": n("CLIPLoader", {"clip_name": qi.get("te") or q["te"], "type": "qwen_image"}),
              "p_vae": n("VAELoader", {"vae_name": qi.get("vae") or q["vae"]}),
              "p_pos": n("CLIPTextEncode", {"clip": ["p_te", 0], "text": texto}),
@@ -2579,7 +2603,7 @@ def op_entrena(inp, avisa):
     validas = [x for x in notas if x is not None]
     return {"lora": destino, "trig": trig, "clase": clase, "slug": slug, "pid": pid, "dataset": len(buenas) + 1, "descartadas": len(hechas) - len(buenas),
             "notas_dataset": [x["nota"] for x in hechas], "parecido": round(sum(validas) / len(validas) * 100) if validas else None,
-            "images": fotos, "seconds_entreno": t_entreno, "pasos": pasos, "seconds": round(time.time() - t0, 1)}
+            "images": fotos, "seconds_entreno": t_entreno, "pasos": pasos, "perdida": perdida, "seconds": round(time.time() - t0, 1)}
 
 
 def _con_id(base, chars, pj):
