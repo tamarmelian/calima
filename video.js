@@ -1968,6 +1968,9 @@ Use one to three characters. All characters are adults.`;
   function mejoraIA() {
     if (!D.ia) return null;
     const alto = Number(D.ia);
+    if (D.iaEng === 'cq' && ltxFiles() && lora(/CQ-enhancer-lora-V2/i)) {      // CQ Enhancer: una pasada de LTX que limpia y afina el plano, sin texto
+      return { id: 'cq', fps: 24, wf: ltxFxGraph({ pos: '', neg: '', w: 1280, h: 704 }, { files: ltxFiles(), lora: lora(/CQ-enhancer-lora-V2/i), vertical: D.ratio === '9:16', cuadrado: D.ratio === '1:1' }) };
+    }
     if (D.iaEng === 'refine' && ltxFiles() && lora(/ic-lora-refine-details/i)) {      // el detalle lo rehace el propio LTX, por baldosas
       const salida = alto >= 2160 ? '4K' : 'FullHD';
       return { id: 'rf' + salida.toLowerCase(), fps: 24, wf: ltxRefineGraph({ files: ltxFiles(), lora: lora(/ic-lora-refine-details/i), salida }) };
@@ -3571,8 +3574,8 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
   let sVid = null;
   async function mejoraGo() {
     if (!sVid) return toast('Elige primero el vídeo.');
-    const modo = ['refine', 'foley', 'recrea'].includes(L.mejModo) ? L.mejModo : 'restore';
-    const lr = lora(modo === 'restore' ? /ic-lora-restore/i : modo === 'foley' ? /lora-foley/i : modo === 'recrea' ? /ic-lora-union-control/i : /ic-lora-refine-details/i);
+    const modo = ['refine', 'foley', 'recrea', 'cq'].includes(L.mejModo) ? L.mejModo : 'restore';
+    const lr = lora(modo === 'restore' ? /ic-lora-restore/i : modo === 'foley' ? /lora-foley/i : modo === 'recrea' ? /ic-lora-union-control/i : modo === 'cq' ? /CQ-enhancer-lora-V2/i : /ic-lora-refine-details/i);
     if (modo === 'recrea' && !(L.mejDesc || '').trim()) return toast('Escribe cómo quieres que se vea el vídeo nuevo.');
     if (!ltxFiles() || !lr) return toast('Falta LTX o su LoRA en el volumen. Actualiza la lista de modelos en Ajustes.', 7000);
     const sello = Date.now().toString(36); const pid = 'sueltos'; const name = `mio-${sello}.mp4`;
@@ -3582,6 +3585,10 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       const r = dim[0] / dim[1];
       g = ltxFxGraph({ pos: 'CALIMA_DESC', neg: 'outlines, line drawing, sketch, edge map, black background', canny: true, w: 1024, h: 576 },      // este LoRA trabaja con la referencia a la mitad: el tamaño tiene que ser múltiplo de 64
         { files: ltxFiles(), lora: lr, vertical: r < 0.8, cuadrado: r >= 0.8 && r <= 1.25 });
+    } else if (modo === 'cq') {      // CQ Enhancer: restaura y afina vídeos viejos, pequeños o borrosos; no necesita texto
+      const dim = await new Promise((ok) => { const v = document.createElement('video'); v.preload = 'metadata'; v.onloadedmetadata = () => { ok([v.videoWidth, v.videoHeight]); URL.revokeObjectURL(v.src); }; v.onerror = () => ok([16, 9]); v.src = URL.createObjectURL(sVid); setTimeout(() => ok([16, 9]), 8000); });
+      const r = dim[0] / dim[1];
+      g = ltxFxGraph({ pos: '', neg: '', w: 1280, h: 704 }, { files: ltxFiles(), lora: lr, vertical: r < 0.8, cuadrado: r >= 0.8 && r <= 1.25 });
     } else g = modo === 'foley' ? ltxFoleyGraph({ files: ltxFiles(), lora: lr }) : ltxRefineGraph({ files: ltxFiles(), lora: lr, salida: 'FullHD' });
     if (modo === 'restore') {      // lo que pide la ficha del LoRA: baldosa de 960×544, describir la escena y prohibir los defectos
       g.r_ts.inputs.tile_size = 'qHD';
@@ -3591,10 +3598,10 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
     sBusy = 'Subiendo el vídeo'; paint();
     try {
       await putFile(sVid, name, pid, 'el vídeo');
-      sBusy = modo === 'recrea' ? 'Recreando el vídeo: unos 3 minutos por cada 5 segundos' : modo === 'restore' ? 'Restaurando: unos 12 minutos por cada 5 segundos de vídeo' : modo === 'foley' ? 'Poniéndole sonido: unos 2 minutos por cada 5 segundos de vídeo' : 'Subiendo el detalle: unos 10 minutos por cada 5 segundos de vídeo'; paint();
+      sBusy = modo === 'cq' ? 'Mejorando la calidad: unos 2 minutos por cada 5 segundos de vídeo' : modo === 'recrea' ? 'Recreando el vídeo: unos 3 minutos por cada 5 segundos' : modo === 'restore' ? 'Restaurando: unos 12 minutos por cada 5 segundos de vídeo' : modo === 'foley' ? 'Poniéndole sonido: unos 2 minutos por cada 5 segundos de vídeo' : 'Subiendo el detalle: unos 10 minutos por cada 5 segundos de vídeo'; paint();
       let out = null;
       for (let intento = 0; intento < 6 && !out?.saved; intento++) {      // si la gráfica corta el trabajo, se relanza y sigue por el trozo que tocaba
-        try { out = await runJob({ op: 'mejora', pid, name, id: modo === 'restore' ? 'rest' : modo === 'foley' ? 'son' : modo === 'recrea' ? 'rec' : 'ref', wf: g, desc: (L.mejDesc || '').trim(), trozos: modo === 'foley' ? 12 : 6, audio_nuevo: modo === 'foley' }, 3 * 3600000); }
+        try { out = await runJob({ op: 'mejora', pid, name, id: modo === 'restore' ? 'rest' : modo === 'foley' ? 'son' : modo === 'recrea' ? 'rec' : modo === 'cq' ? 'cq' : 'ref', wf: g, desc: (L.mejDesc || '').trim(), trozos: modo === 'foley' ? 12 : 6, audio_nuevo: modo === 'foley' }, 3 * 3600000); }
         catch (e) { if (intento === 5) throw e; }
         if (out?.error && out.error !== 'ia') throw new Error(out.detail?.message || 'La gráfica devolvió un error');
         if (out?.error === 'ia' && intento >= 2) throw new Error(out.detail?.message || 'No salió');
@@ -3654,10 +3661,11 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         h('h3', 'Mejorar un vídeo tuyo'),
         h('p.note', 'Para metraje viejo, grabaciones malas o vídeos pequeños: la IA lo rehace en Full HD plano a plano. Tarda (unos 12 minutos de gráfica por cada 5 segundos) y de momento hace como mucho los primeros 30 segundos.'),
         h('button.row', { disabled: working, onclick: () => vidIn.click() }, h('span', sVid ? sVid.name : 'Elegir el vídeo', h('small', sVid ? `${(sVid.size / 1e6).toFixed(1)} MB` : 'Del móvil o del ordenador.')), h('em', sVid ? 'Cambiar' : 'Elegir')),
-        h('div.seg', [['restore', 'Restaurar'], ['refine', 'Más detalle'], ['foley', 'Ponerle sonido'], ['recrea', 'Recrear']].filter(([k]) => lora(k === 'restore' ? /ic-lora-restore/i : k === 'foley' ? /lora-foley/i : k === 'recrea' ? /ic-lora-union-control/i : /ic-lora-refine-details/i)).map(([k, t]) => h('button', { class: (L.mejModo || 'restore') === k ? 'on' : '', disabled: working, onclick: () => { L.mejModo = k; saveS(); paint(); } }, t))),
+        h('div.seg', [['cq', 'Mejorar calidad'], ['restore', 'Restaurar'], ['refine', 'Más detalle'], ['foley', 'Ponerle sonido'], ['recrea', 'Recrear']].filter(([k]) => lora(k === 'restore' ? /ic-lora-restore/i : k === 'foley' ? /lora-foley/i : k === 'recrea' ? /ic-lora-union-control/i : k === 'cq' ? /CQ-enhancer-lora-V2/i : /ic-lora-refine-details/i)).map(([k, t]) => h('button', { class: (L.mejModo || 'restore') === k ? 'on' : '', disabled: working, onclick: () => { L.mejModo = k; saveS(); paint(); } }, t))),
         h('p.note', L.mejModo === 'recrea' ? 'Recrear: del vídeo se copian solo las formas y el movimiento, y la IA pinta encima lo que escribas. Para convertir una grabación tuya en otra cosa: tú andando por casa pasa a ser un astronauta en una nave. Sale a 576p, unos 3 minutos de gráfica por cada 5 segundos.' : (L.mejModo || 'restore') === 'restore' ? 'Restaurar: quita compresión, rayas, parpadeo y tonos sepia, y da color y nitidez. Para cine viejo, VHS o vídeos de internet.' : L.mejModo === 'foley' ? 'Ponerle sonido: para vídeo mudo. La IA mira la imagen y le pone efectos de sonido sincronizados, sin música ni voces. Hasta un minuto de vídeo, a unos 2 minutos de gráfica por cada 5 segundos. La imagen no se toca.' : 'Más detalle: para vídeo que ya está limpio pero se ve blando o pequeño.'),
-        (L.mejModo || 'restore') !== 'refine' ? h('textarea.inp', { placeholder: L.mejModo === 'recrea' ? 'Cómo se ve el vídeo nuevo, mejor en inglés: quién sale, dónde, con qué luz y en qué estilo. «An astronaut in a white suit walking through a spaceship corridor, blue neon light, cinematic».' : L.mejModo === 'foley' ? 'Qué se oye, mejor en inglés: «footsteps on gravel, a door slams, distant traffic». Si lo dejas vacío, la IA se guía solo por la imagen.' : 'Describe la escena, mejor en inglés: época, sitio, luz, quién sale y de qué color son las cosas. La IA colorea y reconstruye a partir de esto.', value: L.mejDesc || '', style: { minHeight: '70px' }, disabled: working, oninput: (e) => { L.mejDesc = e.target.value; saveS(); } }) : null,
-        h('button.btn', { disabled: working || !sVid, style: { width: '100%' }, onclick: mejoraGo }, L.mejModo === 'recrea' ? 'Recrear el vídeo' : (L.mejModo || 'restore') === 'restore' ? 'Restaurar el vídeo' : L.mejModo === 'foley' ? 'Ponerle sonido' : 'Subirle el detalle'),
+        L.mejModo === 'cq' ? h('p.note', 'CQ Enhancer: limpia y afina vídeos viejos, pequeños o borrosos (grabaciones antiguas, clips de otras IA) sin cambiar lo que pasa. No hace falta escribir nada. Es el más rápido.') : null,
+        !['refine', 'cq'].includes(L.mejModo || 'restore') ? h('textarea.inp', { placeholder: L.mejModo === 'recrea' ? 'Cómo se ve el vídeo nuevo, mejor en inglés: quién sale, dónde, con qué luz y en qué estilo. «An astronaut in a white suit walking through a spaceship corridor, blue neon light, cinematic».' : L.mejModo === 'foley' ? 'Qué se oye, mejor en inglés: «footsteps on gravel, a door slams, distant traffic». Si lo dejas vacío, la IA se guía solo por la imagen.' : 'Describe la escena, mejor en inglés: época, sitio, luz, quién sale y de qué color son las cosas. La IA colorea y reconstruye a partir de esto.', value: L.mejDesc || '', style: { minHeight: '70px' }, disabled: working, oninput: (e) => { L.mejDesc = e.target.value; saveS(); } }) : null,
+        h('button.btn', { disabled: working || !sVid, style: { width: '100%' }, onclick: mejoraGo }, L.mejModo === 'cq' ? 'Mejorar la calidad' : L.mejModo === 'recrea' ? 'Recrear el vídeo' : (L.mejModo || 'restore') === 'restore' ? 'Restaurar el vídeo' : L.mejModo === 'foley' ? 'Ponerle sonido' : 'Subirle el detalle'),
       ] : null);
   }
 
@@ -3871,7 +3879,7 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
       fxsLtx().length ? h('div.row', h('span', 'Efecto con IA (LTX)', h('small', (fxsLtx().find((f) => f.id === D.fxIA) || {}).hint ? fxsLtx().find((f) => f.id === D.fxIA).hint + ' Cada plano se vuelve a pasar por LTX (unos 2 minutos de gráfica por plano) y sale a 540p; combínalo con «Mejora con IA» para subirlo.' : 'Retoca los planos ya rodados sin volver a generarlos: de día a noche, añadir agua, dar color, pasar a dibujo…')), sel([['', 'Ninguno'], ...fxsLtx().map((f) => [f.id, f.name])], D.fxIA || '', (v) => { D.fxIA = v; })) : null,
       fxsLtx().length && D.fxIA ? h('div.row', h('span', 'Fuerza del efecto'), sel([[0.8, 'Suave'], [1, 'Normal'], [1.2, 'Fuerte']], D.fxFuerza || 1, (v) => { D.fxFuerza = Number(v); })) : null,
       h('div.row', h('span', 'Mejora con IA', h('small', 'Escalador Real-ESRGAN y el doble de fotogramas (32 fps) en cada plano. Añade unos 4 minutos de gráfica por plano: úsalo para la versión final, no para pruebas.')), sel([['', 'No'], ['720', 'HD 720p'], ['1080', 'Full HD 1080p'], ...(D.iaEng === 'refine' ? [['2160', '4K (muy lento, sin probar)']] : [])], D.ia || '', (v) => { D.ia = v; })),
-      D.ia && seedFiles() ? h('div.row', h('span', 'Motor de mejora', h('small', 'SeedVR2 restaura mirando varios fotogramas a la vez (caras y texturas más limpias, sin parpadeo). Real-ESRGAN va fotograma a fotograma.')), sel([['', 'SeedVR2 (vídeo)'], ['esrgan', 'Real-ESRGAN'], ...(ltxFiles() && lora(/ic-lora-refine-details/i) ? [['refine', 'Refine Details (LTX)']] : [])], D.iaEng || '', (v) => { D.iaEng = v; })) : null,
+      D.ia && seedFiles() ? h('div.row', h('span', 'Motor de mejora', h('small', 'SeedVR2 restaura mirando varios fotogramas a la vez (caras y texturas más limpias, sin parpadeo). Real-ESRGAN va fotograma a fotograma.')), sel([['', 'SeedVR2 (vídeo)'], ['esrgan', 'Real-ESRGAN'], ...(ltxFiles() && lora(/CQ-enhancer-lora-V2/i) ? [['cq', 'CQ Enhancer (LTX, rápido)']] : []), ...(ltxFiles() && lora(/ic-lora-refine-details/i) ? [['refine', 'Refine Details (LTX)']] : [])], D.iaEng || '', (v) => { D.iaEng = v; })) : null,
       D.ia && D.iaEng === 'refine' ? h('p.note', 'Refine Details rehace el detalle fino con el propio LTX y deja el plano en Full HD a 24 fps. Es el más lento de los tres.') : null,
       D.ia ? null : h('div.row', h('span', 'Calidad', h('small', 'Escalado nítido al montar')), sel(QUAL, D.q, (v) => { D.q = Number(v); })),
       D.ia ? null : h('button.row', { disabled: working, onclick: () => { D.smooth = !D.smooth; save(); paint(); } }, h('span', 'Movimiento fluido con IA (RIFE)', h('small', 'Dobla los fotogramas calculando los intermedios con IA. El montaje tarda algo más.')), h('em', D.smooth ? 'Sí' : 'No')),
