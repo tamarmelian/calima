@@ -786,6 +786,26 @@ export function initVideo(ctx) {
   // Opciones de producción: lo que eliges aquí vale para todo lo que se ruede a partir de ahora (videoclips, series, películas, shorts y lo que venga de un cómic).
   const PERFILES = [['', 'A mi manera', null], ['borrador', 'Borrador rápido', { cont: false, cand: false, sup: false, q: 0, smooth: false }], ['equilibrado', 'Equilibrado', { cont: true, cand: false, sup: true, q: 720, smooth: false }], ['maxima', 'Máxima calidad', { cont: true, cand: true, sup: true, q: 1080, smooth: false }]];
   const PERFIL_NOTA = { '': 'Tú decides cada opción.', borrador: 'Para probar ideas: sin repasos ni tomas extra. Lo más rápido y barato.', equilibrado: 'Planos encadenados y supervisor, en HD. El punto medio para el día a día.', maxima: 'Planos encadenados, dos tomas por plano, supervisor y Full HD. Tarda más del doble: para la versión final.' };
+  // Plantillas de historia: [id, nombre, ajustes del proyecto, idea de ejemplo]. Solo ponen lo que existe en esta instalación.
+  const PLANTILLAS = [['trailer', '🎬 Tráiler de cine', { look: 'Cine', paleta: 'teal', luz: 'clave_baja', cuerpo: '35mm', lente: 'anamorfica', tempo: 'nervioso', genero: 'thriller', kind: 'trailer' }, 'El tráiler de una película: un secreto, una persecución y una última imagen que lo cambia todo.'],
+    ['noir', '🕵️ Noir canario', { look: 'Cine', paleta: 'blanqueado', luz: 'clave_baja', cuerpo: '35mm', lente: 'vintage', epoca: '50s', tempo: 'pausado', genero: 'policiaco', kind: 'historia' }, 'Un detective cansado busca a una cantante desaparecida en un puerto de Canarias.'],
+    ['infantil', '🧸 Cuento infantil', { look: 'Animación 3D', paleta: 'pastel', luz: 'clave_alta', tempo: 'pausado', genero: 'fantasia', kind: 'historia' }, 'Una cabra pequeña de Fuerteventura quiere ver el mar por primera vez.'],
+    ['anime', '⚔️ Anime épico', { look: 'Anime', paleta: 'crepusculo', luz: 'dorada', tempo: 'nervioso', genero: 'fantasia', kind: 'historia' }, 'Una guerrera guanche defiende su isla de una tormenta que tiene voluntad propia.'],
+    ['terror', '🩸 Terror', { look: 'Terror gótico', paleta: 'niebla', luz: 'fluor', cuerpo: '16mm', lente: 'tele', tempo: 'pausado', genero: 'terror', kind: 'historia' }, 'Un vigilante nocturno oye pasos en un hotel vacío fuera de temporada.'],
+    ['western', '🤠 Western volcánico', { look: 'Western', paleta: 'volcan', luz: 'dorada', cuerpo: '35mm', lente: 'anamorfica', epoca: '20s', genero: 'western', kind: 'historia' }, 'Dos hermanos se juegan un pozo de agua en un pueblo entre volcanes.'],
+    ['scifi', '🚀 Ciencia ficción retro', { look: 'Cine', paleta: 'lluvia_neon', luz: 'practica', cuerpo: 'digital', lente: 'anamorfica', epoca: '80s', genero: 'scifi', kind: 'historia' }, 'Una mecánica encuentra en el desguace un robot que recuerda el futuro.'],
+    ['documental', '🌋 Documental', { look: 'Documental', paleta: 'tierra', luz: 'suave', cuerpo: 'digital', lente: 'tele', apert: 'f4', tempo: 'pausado', genero: 'drama', kind: 'visual' }, 'Un día en la vida de un pastor de cabras en las montañas de la isla.'],
+    ['anuncio', '🛍️ Anuncio', { look: 'Cine', paleta: 'contraste', luz: 'estudio', cuerpo: 'digital', lente: 'nitida', apert: 'f14', tempo: 'nervioso', genero: 'comedia', kind: 'anuncio' }, 'Anuncio de un queso majorero: del pastor a la mesa, con una sola frase al final.'],
+    ['clip', '🎤 Videoclip urbano', { look: 'Cine', paleta: 'lluvia_neon', luz: 'practica', cuerpo: 'digital', lente: 'angular', tempo: 'nervioso', kind: 'actuacion' }, 'El artista canta por la ciudad de noche; cada estribillo cambia de sitio.']];
+  const ponPlantilla = (pl) => {
+    const a = pl[2]; const vale = (lista, v) => !v || lista.some((x) => x[0] === v);
+    if (a.look && LOOKS.includes(a.look)) D.look = a.look;
+    for (const [k, lista] of [['paleta', PALETAS], ['luz', LUCES], ['cuerpo', CUERPOS], ['lente', LENTES], ['apert', APERTURAS], ['epoca', EPOCAS], ['tempo', TEMPOS]]) D[k] = vale(lista, a[k]) ? (a[k] || '') : '';
+    D.genero = a.genero && GENEROS.some((g) => g[0] === a.genero) ? a.genero : '';
+    if (a.kind && KINDS.some((x) => x.id === a.kind)) D.kind = a.kind;
+    if (!D.idea.trim()) D.idea = pl[3];
+    D.plantilla = pl[0];
+  };
   const CLAVES_PROD = ['perfil', 'ratio', 'look', 'paleta', 'luz', 'cuerpo', 'lente', 'apert', 'epoca', 'tempo', 'genero', 'trans', 'transVel', 'color', 'fx', 'fx2', 'iguala', 'cont', 'cand', 'sup', 'rev', 'guiado', 'q', 'smooth', 'fade', 'sonidoLtx'];
   const prod = () => store.get('produccion', {});
   const notasFijas = () => String(prod().notas || '').trim();
@@ -1172,6 +1192,58 @@ export function initVideo(ctx) {
     ['cerca', 'Primer plano', 'Turn the camera to a close-up.', 'front view eye-level shot close-up'],
     ['lejos', 'Cuerpo entero', 'Turn the camera to a wide-angle lens showing the full body from head to toe.', 'front view eye-level shot wide shot'],
     ['cenital', 'Visto desde arriba', 'Turn the camera to a top-down view, looking straight down from above.', 'front view high-angle shot wide shot']];
+  /** Otro ángulo del mismo momento, como si hubiera una segunda cámara: Qwen Edit (con su LoRA de ángulos si está) sobre el fotograma del plano,
+   *  y ese fotograma nuevo se anima. La escena, la gente y la luz se quedan; solo cambia desde dónde se mira. */
+  const ANG_PLANO = [['izq', '↖ 3/4 izquierda', 'Rotate the camera 45 degrees to the left.', 'front-left quarter view eye-level shot'], ['der', '↗ 3/4 derecha', 'Rotate the camera 45 degrees to the right.', 'front-right quarter view eye-level shot'],
+    ['lado', '➡ De lado', 'Show the same moment from the side.', 'right side view eye-level shot'], ['contra', '⬆ Contrapicado', 'Lower the camera and look up at the subject, low angle.', 'front view low-angle shot'],
+    ['picado', '⬇ Picado', 'Raise the camera and look down at the subject, high angle.', 'front view high-angle shot'], ['detras', '🔄 Por detrás', 'Show the same moment from behind the subject.', 'back view eye-level shot'],
+    ['cerca', '🔍 Más cerca', 'Move the camera closer, a close-up of the main subject.', 'front view eye-level shot', 'close-up'], ['lejos', '🔭 Más lejos', 'Pull the camera back to a wide shot of the whole place.', 'front view eye-level shot', 'wide shot']];
+  async function planoAngulo(i, ang) {
+    const s = D.shots[i]; const q = qwenFiles();
+    if (!q) return toast('Falta Qwen Image Edit en el volumen. Actualiza la lista de modelos en Ajustes.', 7000);
+    const [w, hh] = SIZES[D.ratio] || SIZES['16:9'];
+    const k = Math.sqrt(1048576 / (w * hh)); const qw = Math.round((w * k) / 16) * 16; const qh = Math.round((hh * k) / 16) * 16;
+    const g = {}; const input = { op: 'prompt', timeout: 900 };
+    if (s.own && owns.has(i)) { g.q_in1 = { class_type: 'LoadImage', inputs: { image: owns.get(i).image } }; input.images = [owns.get(i).file]; }
+    else if (s.boceto) { g.q_in1 = { class_type: 'LoadImage', inputs: { image: `ang-${D.id}-${i}.jpg` } }; input.copias = [{ pid: D.id, name: s.boceto, as: `ang-${D.id}-${i}.jpg` }]; }
+    else if (s.state === 'done') {
+      Object.assign(g, { q_v: { class_type: 'LoadVideo', inputs: { file: `ang-${D.id}-${i}.mp4` } }, q_vc: { class_type: 'GetVideoComponents', inputs: { video: ['q_v', 0] } },
+        q_in1: { class_type: 'ImageFromBatch', inputs: { image: ['q_vc', 0], batch_index: 0, length: 1 } } });
+      input.copias = [{ pid: D.id, name: clipName(i, D.ver), as: `ang-${D.id}-${i}.mp4` }];
+    } else return toast('Primero genera el plano (o su imagen en el guion gráfico) y luego le cambias el ángulo.', 6000);
+    const dist = ang[4] || ({ primer: 'close-up', detalle: 'close-up', general: 'wide shot', entero: 'wide shot' })[s.plano] || 'medium shot';
+    const la = lora(/multiple-angles/i);
+    Object.assign(g, {
+      q_un: { class_type: 'UNETLoader', inputs: { unet_name: q.unet, weight_dtype: 'default' } },
+      q_lo: { class_type: 'LoraLoaderModelOnly', inputs: { model: ['q_un', 0], lora_name: q.lora, strength_model: 1 } },
+      ...(la ? { q_la: { class_type: 'LoraLoaderModelOnly', inputs: { model: ['q_lo', 0], lora_name: la, strength_model: 1 } } } : {}),
+      q_ms: { class_type: 'ModelSamplingAuraFlow', inputs: { model: [la ? 'q_la' : 'q_lo', 0], shift: 3.1 } },
+      q_cn: { class_type: 'CFGNorm', inputs: { model: ['q_ms', 0], strength: 1 } },
+      q_te: { class_type: 'CLIPLoader', inputs: { clip_name: q.te, type: 'qwen_image' } },
+      q_vae: { class_type: 'VAELoader', inputs: { vae_name: q.vae } },
+      q_pos: { class_type: 'TextEncodeQwenImageEditPlus', inputs: { clip: ['q_te', 0], vae: ['q_vae', 0], image1: ['q_in1', 0], prompt: la ? `<sks> ${ang[3]} ${dist}` : `${ang[2]} Keep exactly the same scene, people, faces, clothes, objects, colors and light.` } },
+      q_neg: { class_type: 'TextEncodeQwenImageEditPlus', inputs: { clip: ['q_te', 0], vae: ['q_vae', 0], image1: ['q_in1', 0], prompt: '' } },
+      q_posm: { class_type: 'FluxKontextMultiReferenceLatentMethod', inputs: { conditioning: ['q_pos', 0], reference_latents_method: 'index_timestep_zero' } },
+      q_negm: { class_type: 'FluxKontextMultiReferenceLatentMethod', inputs: { conditioning: ['q_neg', 0], reference_latents_method: 'index_timestep_zero' } },
+      q_lat: { class_type: 'EmptySD3LatentImage', inputs: { width: qw, height: qh, batch_size: 1 } },
+      q_k: { class_type: 'KSampler', inputs: { model: ['q_cn', 0], seed: Math.floor(Math.random() * 2 ** 40), steps: 4, cfg: 1, sampler_name: 'euler', scheduler: 'simple', positive: ['q_posm', 0], negative: ['q_negm', 0], latent_image: ['q_lat', 0], denoise: 1 } },
+      q_dec: { class_type: 'VAEDecode', inputs: { samples: ['q_k', 0], vae: ['q_vae', 0] } },
+      q_sv: { class_type: 'SaveImage', inputs: { images: ['q_dec', 0], filename_prefix: 'calima/angp-' + Date.now().toString(36) } } });
+    input.workflow = g;
+    busy = `Plano ${i + 1}: otro ángulo (${ang[1].replace(/^\S+\s/, '')})…`; paint();
+    try {
+      const out = await runJob(input, 15 * 60000);
+      const img = (out.images || []).find((x) => /^image\//.test(x.mime));
+      if (!img) throw new Error(out.detail?.message || 'La gráfica no devolvió la imagen.');
+      const fit = await fitImage(b64Blob(img.data, img.mime), w * 2, hh * 2);
+      owns.set(i, await uploadRef(fit, `plano-${D.id}-${pad(i + 1)}-ang.jpg`));
+      thumbs.set(i, URL.createObjectURL(fit));
+      s.own = true; s.angulo = ang[1]; s.state = 'new'; save();
+      busy = ''; paint();
+      toast(`Nuevo ángulo listo (${ang[1].replace(/^\S+\s/, '')}). Animándolo…`, 5000);
+      generate(i);
+    } catch (e) { busy = ''; paint(); toast(e.message || explain(e), 7000); }
+  }
   async function pjAngulo(p, ang) {
     const q = qwenFiles();
     if (!q) { toast('Falta Qwen Image Edit en el volumen. Actualiza la lista de modelos en Ajustes.', 7000); return false; }
@@ -2590,9 +2662,11 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         h('div.row', h('span', 'Cámara'), h('select', { 'aria-label': 'Cámara', onchange: (e) => { s.cam = e.target.value; s.editado = true; save(); } }, CAMARAS.map(([v, t]) => h('option', { value: v, selected: v === (s.cam || '') }, t)))),
         h('div.row', h('span', 'Y luego', h('small', 'Un segundo movimiento en el mismo plano, por orden.')), h('select', { 'aria-label': 'Segundo movimiento', onchange: (e) => { s.cam2 = e.target.value; save(); } }, [['', 'Nada más'], ...CAMARAS.filter((c) => c[0])].map(([v, t]) => h('option', { value: v, selected: v === (s.cam2 || '') }, t)))),
         h('div.row', h('span', 'Luz del plano'), h('select', { 'aria-label': 'Luz del plano', onchange: (e) => { s.luz = e.target.value; save(); } }, [['', 'La del proyecto'], ...LUCES.filter((l) => l[0])].map(([v, t]) => h('option', { value: v, selected: v === (s.luz || '') }, t)))),
+        h('h3', 'Otro ángulo del mismo momento', h('small', { style: { display: 'block', fontWeight: 'normal' } }, 'Como una segunda cámara: misma escena y misma luz, mirada desde otro sitio.')),
+        h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', margin: '0 0 8px' } }, ANG_PLANO.map((a) => h('button.chip', { disabled: s.state === 'running' || !!busy, onclick: () => { sh.close(); planoAngulo(i, a); } }, a[1]))),
         s.own ? null : h('h3', 'Retoques rápidos'),
         s.own ? null : h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', margin: '0 0 8px' } },
-          h('button.chip', { disabled: s.state === 'running', onclick: () => { const ang = ['general', 'medio', 'primer', 'contrapicado', 'picado', 'hombro', 'detalle', 'entero'].filter((x) => x !== (s.plano || '') && vocab(PLANOS)[x]); s.plano = ang[Math.floor(Math.random() * ang.length)] || s.plano; s.editado = true; s.seed = Math.floor(Math.random() * 2 ** 40); save(); sh.close(); toast(`Otro ángulo: ${(PLANOS.find((x) => x[0] === s.plano) || [])[1] || s.plano}.`); generate(i); } }, '🎥 Otro ángulo'),
+          h('button.chip', { disabled: s.state === 'running', onclick: () => { const ang = ['general', 'medio', 'primer', 'contrapicado', 'picado', 'hombro', 'detalle', 'entero'].filter((x) => x !== (s.plano || '') && vocab(PLANOS)[x]); s.plano = ang[Math.floor(Math.random() * ang.length)] || s.plano; s.editado = true; s.seed = Math.floor(Math.random() * 2 ** 40); save(); sh.close(); toast(`Otro ángulo: ${(PLANOS.find((x) => x[0] === s.plano) || [])[1] || s.plano}.`); generate(i); } }, '🎥 Otro encuadre'),
           h('button.chip', { disabled: s.state === 'running', onclick: () => { const movs = ['acercar', 'alejar', 'truck_izq', 'truck_der', 'grua', 'orbita', 'arco'].filter((x) => x !== (s.cam || '')); s.cam = movs[Math.floor(Math.random() * movs.length)]; s.editado = true; s.seed = Math.floor(Math.random() * 2 ** 40); save(); sh.close(); toast(`Mueve la cámara: ${(CAMARAS.find((x) => x[0] === s.cam) || [])[1]}.`); generate(i); } }, '↔️ Mover la cámara'),
           h('button.chip', { disabled: s.state === 'running', onclick: () => { s.luz = s.luz === 'luna' ? 'dorada' : 'luna'; s.seed = Math.floor(Math.random() * 2 ** 40); save(); sh.close(); toast(s.luz === 'luna' ? 'Reiluminado de noche.' : 'Reiluminado a la hora dorada.'); generate(i); } }, s.luz === 'luna' ? '🌅 Hora dorada' : '🌙 De noche'),
           (D.places || []).filter((x) => x.id && x.look.trim()).length > 1 ? h('button.chip', { disabled: s.state === 'running', onclick: () => { const sitios = D.places.filter((x) => x.id && x.look.trim() && x.id !== s.place); const nuevo = sitios[Math.floor(Math.random() * sitios.length)]; if (!nuevo) return; s.place = nuevo.id; s.editado = true; s.seed = Math.floor(Math.random() * 2 ** 40); save(); sh.close(); toast(`Cambia de sitio: ${nuevo.id}.`); generate(i); } }, '📍 Otro sitio') : null),
@@ -3186,6 +3260,8 @@ Answer with JSON only: {"questions":["...","...","...","...","..."]}`;
         h('p.note', 'Un fotograma de cada plano. Si alguno no te cuadra, tócalo en la lista de «Planos» de abajo para verlo o sacar otra toma; el resto no se vuelve a generar.'),
         h('button.btn', { disabled: working, style: { background: 'var(--calima)' }, onclick: () => assemble() }, 'Montar el videoclip'), h('button.btn.ghost', { disabled: working, onclick: editor }, 'Abrir el editor')] : null,
       D.gasto ? h('p.note', `Gasto real de este proyecto hasta ahora: ${gasto(D.gasto)}.`) : null,
+      !D.shots.length ? h('p.tit', 'Plantillas', h('small', 'Un toque y queda puesta la dirección: estilo, paleta, luz, cámara, género y ritmo. Luego cambias lo que quieras.')) : null,
+      !D.shots.length ? h('div.tira', PLANTILLAS.map((pl) => h('button.chip', { disabled: working, style: { whiteSpace: 'nowrap' }, onclick: () => { ponPlantilla(pl); save(); paint(); toast(`Plantilla «${pl[1]}» puesta.${D.idea.trim() ? '' : ' Te dejo una idea de ejemplo: cámbiala por la tuya.'}`, 5000); } }, pl[1]))) : null,
       h('h3', 'De qué va'),
       h('textarea.inp', { placeholder: 'De qué va la canción y qué quieres ver. Dos o tres frases.', value: D.idea, style: { minHeight: '90px' }, oninput: (e) => { D.idea = e.target.value; save(); } }),
       h('textarea.inp', { placeholder: 'Letra (opcional). El guion sigue la letra plano a plano.', value: D.lyrics, style: { minHeight: '90px' }, oninput: (e) => { D.lyrics = e.target.value; const L = D.lyrics.split('\n').map((l) => l.trim()).filter(Boolean); if (D.segs?.length === L.length) D.segs.forEach((x, k) => { x.t = L[k]; }); else delete D.segs; save(); } }),
