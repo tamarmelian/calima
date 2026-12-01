@@ -1033,6 +1033,7 @@ function vocesSheet(again) {
       h('label', { style: { display: 'flex', gap: '8px', alignItems: 'center', margin: '8px 0' } }, 'Idioma por defecto', lang),
       h('button.btn', { onclick: async () => { store.set('elevenKey', k.value.trim()); store.set('elevenLang', lang.value); await comprueba(); again?.(); } }, 'Guardar y comprobar'),
       info,
+      h('label.row', h('span', 'Voz automática para el resto', h('small', 'Quien habla sin voz elegida (el camarero, un vecino…) recibe una voz fija de tu cuenta o de la biblioteca, del mismo género, y la mantiene en todo el vídeo.')), h('input.sw', { type: 'checkbox', checked: store.get('vocesTodos', true), onchange: (e) => store.set('vocesTodos', e.target.checked) })),
       voces.clave() ? h('button.link', { onclick: () => { store.set('elevenKey', ''); s.close(); toast('Clave de ElevenLabs quitada de este dispositivo.'); again?.(); } }, 'Quitar la clave') : null,
       h('p.note', 'La clave se guarda solo en este dispositivo y las voces se piden directamente a ElevenLabs, sin pasar por tu gráfica. Clona solo tu voz o voces con permiso de su dueño.'));
     if (voces.clave()) comprueba();
@@ -1053,7 +1054,7 @@ async function showSettings() {
       try { await loadCaps(true); muestras(); toast(`${models().usable.length} modelos disponibles`); again(); } catch (e) { toast(explain(e), 6000); }
     } }, h('span', 'Actualizar la lista de modelos', h('small', caps.ready ? `${models().usable.length} modelos` : 'Aún sin cargar'))) : null,
     h('p.note', 'La gráfica se enciende sola al generar y se suelta al terminar. Solo pagas los segundos que trabaja.'),
-    h('button.row', { onclick: () => cerebroSheet(again) }, h('span', 'Cerebro del director', h('small', cerebro.listo() ? `${cerebro.nombreProv()} · ${cerebro.enUso() ? 'en uso' : 'apagado: usa el local'}` : 'Local (Qwen en tu gráfica). Pon Gemini o Claude para guiones de verdad')), h('em', cerebro.listo() ? 'Ver' : 'Poner')),
+    h('button.row', { onclick: () => cerebroSheet(again) }, h('span', 'Cerebro del director', h('small', (cerebro.listo() ? `${cerebro.nombreProv()} · ${cerebro.enUso() ? 'en uso' : 'apagado: usa el local'}` : 'Pon Gemini o Claude para guiones de verdad') + ` · Local: ${(caps.clipsSingle || []).some((n) => /qwen3\.?5.*9b/i.test(n)) ? 'Qwen 9B' : (caps.clipsSingle || []).some((n) => /qwen3\.?5.*4b/i.test(n)) ? 'Qwen 4B (el 9B no está en tu volumen)' : 'sin modelo de texto'}`)), h('em', cerebro.listo() ? 'Ver' : 'Poner')),
     h('button.row', { onclick: () => vocesSheet(again) }, h('span', 'Voces (ElevenLabs)', h('small', voces.conVoces() ? 'Conectado: los personajes pueden tener voz propia' : 'Sin conectar')), h('em', voces.conVoces() ? 'Ver' : 'Conectar')),
     h('button.row', { onclick: () => verGasto(again) }, h('span', 'Gasto y tope diario', h('small', (() => { const g = gastoResumen(); return `Hoy ${g.hoy.toFixed(2)} $ · mes ${g.mes.toFixed(2)} $${g.tope ? ` · tope ${g.tope.toFixed(2)} $/día` : ''}`; })())), h('em', 'Ver')),
     h('h3', 'Producción'),

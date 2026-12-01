@@ -1277,7 +1277,8 @@ export function initVideo(ctx) {
     return c.ref && (refs.has(c.ref) || c.pj) ? h('button.btn.ghost', { disabled: working, onclick: () => entrenaId(c) }, '🧬 Entrenar su ID (≈1 $, 30–60 min)') : null;
   }
   // ---------------------------------------------------------------- voces propias (ElevenLabs, siempre el modelo más nuevo)
-  const hayVoces = () => voces.conVoces() && !!D.habla && D.chars.some((c) => c.voz?.id);
+  const vocesTodos = () => store.get('vocesTodos', true);      // los que no tienen voz elegida, con una automática de ElevenLabs
+  const hayVoces = () => voces.conVoces() && !!D.habla && (D.chars.some((c) => c.voz?.id) || vocesTodos());
   const sinTilde = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/^(the|el|la)\s+/, '').trim();
   let sonando = null;
   const suena = (src) => { try { sonando?.pause(); sonando = new Audio(src); sonando.play(); } catch { toast('No pude reproducirla.'); } };
@@ -1362,11 +1363,46 @@ export function initVideo(ctx) {
     });
   }
   /** La gráfica ha escrito el guion de planos: cada frase se graba con la voz de su personaje y se sigue rodando. */
+  /** Una voz fija para quien habla sin voz elegida: de tu cuenta, del mismo género y que no use otro personaje; si no tienes ninguna en español, una de la biblioteca. */
+  const generoDe = (nombre, look) => { const t = `${look || ''}`.toLowerCase();
+    if (/\b(woman|female|girl|lady|mujer|chica|señora|madre|abuela)\b/.test(t)) return 'female';
+    if (/\b(man|male|boy|guy|hombre|chico|señor|padre|abuelo)\b/.test(t)) return 'male';
+    return /a$/i.test(sinTilde(nombre).trim()) ? 'female' : 'male'; };
+  async function vozAuto(nombre, look) {
+    D.vozAuto = D.vozAuto || {};
+    const k = sinTilde(nombre);
+    if (D.vozAuto[k]) return D.vozAuto[k];
+    const g = generoDe(nombre, look);
+    const usadas = new Set([...D.chars.map((c) => c.voz?.id), ...Object.values(D.vozAuto).map((v) => v.id)].filter(Boolean));
+    let cache = store.get('vocesCuenta', null);
+    if (!cache || Date.now() - cache.t > 86400000) { cache = { t: Date.now(), v: await voces.misVoces() }; store.set('vocesCuenta', cache); }
+    const es = (v) => /spanish|español|castilian|spain|canar|latino/i.test(`${v.labels?.language || ''} ${v.labels?.accent || ''} ${v.desc} ${v.nombre}`);
+    const cands = cache.v.filter((v) => String(v.labels?.gender || '').toLowerCase() === g).sort((a, b) => es(b) - es(a));
+    let v = cands.find((x) => es(x) && !usadas.has(x.id));
+    if (!v) {
+      try {
+        const fijas = store.get('vocesAutoEs', {});
+        const libres = (fijas[g] || []).filter((x) => !usadas.has(x.id));
+        if (libres.length) v = libres[0];
+        else if ((fijas[g] || []).length < 3) {
+          const lib = await voces.biblioteca('', voces.idiomaDef(), g);
+          const el = lib.find((x) => !usadas.has(x.id));
+          if (el) { v = await voces.anadirBiblioteca(el); store.set('vocesAutoEs', { ...fijas, [g]: [...(fijas[g] || []), v] }); }
+        }
+      } catch { /* sin biblioteca: la que haya en tu cuenta */ }
+    }
+    v = v || cands.find((x) => !usadas.has(x.id)) || cands[0];
+    if (!v) return null;
+    D.vozAuto[k] = { id: v.id, nombre: v.nombre, idioma: voces.idiomaDef() };
+    save();
+    return D.vozAuto[k];
+  }
   async function grabaVoces(lista) {
     let ok = 0;
     try {
       for (const x of lista) {
-        const c = D.chars.find((y) => y.voz?.id && sinTilde(y.name) === sinTilde(x.quien));
+        let c = D.chars.find((y) => y.voz?.id && sinTilde(y.name) === sinTilde(x.quien));
+        if (!c && vocesTodos()) { const v = await vozAuto(x.quien, x.look).catch(() => null); if (v) c = { name: x.quien, voz: v }; }
         if (!c) continue;
         busy = `Grabando la voz de ${c.name} (plano ${x.n})…`; paint();
         try {
@@ -2270,7 +2306,7 @@ ${resumen}`, 1100, null, true, true);
     });
   }
   let autoSong = null;          // { file, name, duration } solo para Auto Shorts
-  const autoCfg = () => ({ look: 'Dark fantasy 1984', len: 30, n: 1, lyr: '', idea: '', ...store.get('autoShorts', {}) });
+  const autoCfg = () => ({ look: 'Dark fantasy 1984', len: 30, n: 1, lyr: '', idea: '', pj: '', ...store.get('autoShorts', {}) });
   const cancionAuto = () => autoSong || (audio && D.song ? { file: audio, name: D.song.name, duration: D.song.duration } : null);
   function cargaAuto(file) {
     if (!file) return;
@@ -2291,6 +2327,9 @@ ${resumen}`, 1100, null, true, true);
       h('button.row', { disabled: working, onclick: () => songIn.click() }, h('span', c ? c.name : 'Subir la canción', h('small', c ? `${Math.round(c.duration)} s${autoSong ? '' : ' · la del videoclip'}` : 'MP3, M4A o WAV')), h('em', c ? 'Cambiar' : 'Elegir')),
       h('h3', 'Estilo'),
       h('select', { disabled: working, 'aria-label': 'Estilo', onchange: (e) => set('look', e.target.value) }, [['auto', 'Lo elige la IA'], ...LOOKS_IA().map((l) => [l, l])].map(([v, t]) => h('option', { value: v, selected: v === A.look }, t))),
+      h('h3', 'Protagonista'),
+      h('select', { disabled: working, 'aria-label': 'Protagonista', onchange: (e) => set('pj', e.target.value) }, [['', 'Que lo invente la IA'], ...pjLista.map((p) => [p.id, p.name + (p.lora ? ' · con su ID' : '')])].map(([v, t]) => h('option', { value: v, selected: v === A.pj }, t))),
+      h('p.note', A.pj ? 'Sale en todos los shorts con su cara de tus personajes guardados.' : 'Para salir tú o tu personaje en todos, guárdalo antes en «Mis personajes».'),
       h('h3', 'Duración de cada short'),
       segA([15, 30, 45, 60], A.len, 'len', (x) => x + ' s'),
       h('h3', 'Cuántos shorts'),
@@ -2319,6 +2358,8 @@ ${resumen}`, 1100, null, true, true);
       kind: 'short', auto: { kind: false, look: autoLook }, ...(autoLook ? {} : { look: A.look }), idea: A.idea || '', lyr: A.lyr || '', asked: true, rev: false,
       nombre: nombre + (starts.length > 1 ? ' · short 1' : ' · short') });
     thumbs.clear(); owns.clear(); hoja = null;
+    const prota = A.pj && pjLista.find((p) => p.id === A.pj);
+    if (prota) await pjUse(prota);
     store.set('cola', starts.slice(1).map((st, k) => ({ tipo: 'short', start: st, custom: len, n: k + 2, idea: A.idea || '', autoLook })));
     save(); mode = 'clip'; store.set('videoMode', 'clip'); show();
     autopilot(false);
@@ -2367,7 +2408,7 @@ ${resumen}`, 1100, null, true, true);
       plano_ref: conLtx() ? aLtx(plantillaRef(false)) : plantillaRef(false), plano_voz_ref: (D.song && D.lips !== 'no') || hayVoces() ? plantillaRef(true) : null,
       plano_baile: D.song && D.dance !== 'no' ? plantillaBaile(false) : null, plano_baile_ref: D.song && D.dance !== 'no' ? plantillaBaile(true) : null, fade: D.fade ? 0.6 : 0,
       kinds: KINDS, looks: looksFijos(), llm: llmGraph({ llm: llmGrande(), prompt: 'x', maxLength: 1200, seed: 1 }), plano: conLtx() ? aLtx(t.workflow) : t.workflow, motor: conLtx() ? 'LTX-2.5' : 'Wan 2.2',
-      plano_voz: (D.song && D.lips !== 'no') || hayVoces() ? plantillaVoz() : null, plano_habla: hayVoces() ? plantillaVoz(true) : null, plano_habla_ref: hayVoces() ? plantillaRef(true, false, true) : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), planos: vocab(PLANOS), camaras: vocab(CAMARAS), places: (D.places || []).filter((x) => x.look.trim() && x.id.trim()), props: (D.props || []).filter((x) => x.look.trim() && x.id.trim()), palette: (PALETAS.find((x) => x[0] === (D.paleta || '')) || [])[2] || D.palette || '', ...montaje(), shot: SHOT, revisar: !!D.rev, storyboard: !!D.guiado && D.storyOk !== D.ver, rebocetar: D.rebocetar || [], compas: !!D.beatOn && !!D.song, plano_mov: D.song && D.dance !== 'no' ? plantillaMov(false) : null, plano_mov_ref: D.song && D.dance !== 'no' ? plantillaMov(true) : null, supervisar: D.sup !== false, ancla: D.ancla !== 'no', voces: D.voz !== false, auto_ref: D.autoRef !== false && !!qwenFiles(), habla: !!D.habla, voces_pj: hayVoces() ? Object.fromEntries(D.chars.filter((c) => c.voz?.id).map((c) => [c.name, true])) : null, voces_listas: D.vocesOk === D.ver,
+      plano_voz: (D.song && D.lips !== 'no') || hayVoces() ? plantillaVoz() : null, plano_habla: hayVoces() ? plantillaVoz(true) : null, plano_habla_ref: hayVoces() ? plantillaRef(true, false, true) : null, labios: D.lips, baile: D.dance, memoria: ctx.memoria(), planos: vocab(PLANOS), camaras: vocab(CAMARAS), places: (D.places || []).filter((x) => x.look.trim() && x.id.trim()), props: (D.props || []).filter((x) => x.look.trim() && x.id.trim()), palette: (PALETAS.find((x) => x[0] === (D.paleta || '')) || [])[2] || D.palette || '', ...montaje(), shot: SHOT, revisar: !!D.rev, storyboard: !!D.guiado && D.storyOk !== D.ver, rebocetar: D.rebocetar || [], compas: !!D.beatOn && !!D.song, plano_mov: D.song && D.dance !== 'no' ? plantillaMov(false) : null, plano_mov_ref: D.song && D.dance !== 'no' ? plantillaMov(true) : null, supervisar: D.sup !== false, ancla: D.ancla !== 'no', voces: D.voz !== false, auto_ref: D.autoRef !== false && !!qwenFiles(), habla: !!D.habla, voces_todos: hayVoces() && vocesTodos(), voces_pj: hayVoces() ? Object.fromEntries(D.chars.filter((c) => c.voz?.id).map((c) => [c.name, true])) : null, voces_listas: D.vocesOk === D.ver,
     };
   }
 
